@@ -6,9 +6,36 @@
       "**/.*",
       "**/node_modules/**"
     ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          { "key": "X-Content-Type-Options", "value": "nosniff" },
+          { "key": "X-Frame-Options", "value": "SAMEORIGIN" },
+          { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+          { "key": "Strict-Transport-Security", "value": "max-age=31536000; includeSubDomains" },
+          { "key": "Permissions-Policy", "value": "camera=(self), microphone=(), geolocation=(self)" },
+          { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.tailwindcss.com https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://*.google.com https://*.googleapis.com https://*.gstatic.com https://server.arcgisonline.com https://*.tile.openstreetmap.org http://192.168.* http://10.* http://localhost:* http://127.0.0.1:*; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://cdn.jsdelivr.net https://unpkg.com https://*.google.com https://server.arcgisonline.com https://*.tile.openstreetmap.org http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:* http://192.168.* ws://192.168.* http://10.* ws://10.*; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self'" }
+        ]
+      },
+      {
+        "source": "/sw.js",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+        ]
+      }
+    ],
     "rewrites": [
       {
         "source": "/map",
+        "destination": "/map.html"
+      },
+      {
+        "source": "/gps",
+        "destination": "/map.html"
+      },
+      {
+        "source": "/satellite",
         "destination": "/map.html"
       },
       {
@@ -16,16 +43,56 @@
         "destination": "/water_map_3d.html"
       },
       {
+        "source": "/3d.html",
+        "destination": "/water_map_3d.html"
+      },
+      {
+        "source": "/model3d",
+        "destination": "/hardware_3d.html"
+      },
+      {
+        "source": "/hardware3d",
+        "destination": "/hardware_3d.html"
+      },
+      {
         "source": "/sentinel",
-        "destination": "/sentinel.html"
+        "destination": "/index.html"
+      },
+      {
+        "source": "/sentinel.html",
+        "destination": "/index.html"
       },
       {
         "source": "/cloud",
         "destination": "/cloud_dashboard_mobile.html"
       },
       {
+        "source": "/cloud.html",
+        "destination": "/cloud_dashboard_mobile.html"
+      },
+      {
+        "source": "/mobile",
+        "destination": "/cloud_dashboard_mobile.html"
+      },
+      {
         "source": "/console",
         "destination": "/console.html"
+      },
+      {
+        "source": "/cockpit",
+        "destination": "/cockpit.html"
+      },
+      {
+        "source": "/pilot",
+        "destination": "/cockpit.html"
+      },
+      {
+        "source": "/diag",
+        "destination": "/diag.html"
+      },
+      {
+        "source": "/xray",
+        "destination": "/diag.html"
       },
       {
         "source": "**",

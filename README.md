@@ -1,7 +1,7 @@
-# ChemStation AI v4.3-AUDIT-PRO — Hệ thống Phao quan trắc nước tự hành (USV) & Trạm bờ (GCS)
+# ChemStation AI v5.0-SOLAR-SONAR-PRO — Hệ thống Phao quan trắc nước tự hành (USV) & Trạm bờ (GCS)
 
 Firmware ESP32-S3 (phao) + ESP32 (trạm bờ) cho đề tài KHKT: đo pH / TDS / EC / NTU / DO / nhiệt độ,
-điều khiển L298N bằng joystick, tự đo 3 tầng nước, tự hành về Home GPS, và đẩy dữ liệu lên
+điều khiển L298N/BTS7960 bằng joystick, tự đo 3 tầng nước, tránh vật cản 3× Sonar/ToF, giám sát Solar/Boost INA219, tự hành về Home GPS, và đẩy dữ liệu lên
 Google Sheets qua Wi-Fi hoặc SIM 4G.
 
 > **Nguyên tắc dữ liệu:** Không bao giờ báo giá trị ảo. Linh kiện chưa cắm → hiển thị
@@ -16,13 +16,13 @@ Google Sheets qua Wi-Fi hoặc SIM 4G.
 | Đo nước | pH (PH-4502C), TDS, EC, độ đục NTU, DO ước lượng, nhiệt độ DS18B20, chỉ số VN-WQI |
 | Điện | Đo pin chính xác theo từng cell (tự nhận diện 1S/2S/3S), dòng ACS712, công suất W, điện năng Wh |
 | Cơ khí | L298N + joystick vô cấp, 7 công tắc, servo bánh lái, servo tời MG996R, chống kẹt chân vịt, chống đứt cáp |
-| Tự động | Auto đo 3 tầng (0.3 m – 1.0 m – 1.8 m), nhích tời `INCH_DOWN`/`INCH_UP` 10 cm, sục rửa đầu dò 30 s (`CLEAN_SENSOR`), bơm lấy mẫu 20 s (`TAKE_SAMPLE`) |
-| Autopilot | PID giữ hướng la bàn, Neo Ảo `VIRTUAL_ANCHOR` (Dynamic Positioning), `GOTO_HOME` FSM 6 bước theo GPS (Median-3 + EMA + HDOP), `STOP_ALL`, `SET_HEADING` |
+| Tự động | Auto đo 3 tầng (0.3 m – 1.0 m – 1.8 m), nhích tời `INCH_DOWN`/`INCH_UP` 10 cm, sục rửa đầu dò 30 s (`CLEAN_SENSOR`), bơm lấy mẫu 20 s (`TAKE_SAMPLE`), tránh vật cản 3× HC-SR04/VL53L0X |
+| Autopilot | PID giữ hướng la bàn, Neo Ảo `VIRTUAL_ANCHOR` (Dynamic Positioning 0.5–10 m), `GOTO_HOME` FSM 6 bước theo GPS (Median-3 + EMA + HDOP), `STOP_ALL`, `SET_HEADING` |
 | GPS & IMU | NEO-6M (vệ tinh, tốc độ, độ cao, HDOP, khoảng cách Home) + MPU6050 & La bàn GY-271 (Hiệu chuẩn Hard-Iron/Soft-Iron 3D) |
-| Liên lạc | LoRa Ra-02 433 MHz (bắt buộc CRC-8 có khóa, RSSI & SNR, gói < 250 B, chu kỳ 1 Hz), dự phòng 4G SSL/TLS (`AT+HTTPSSL=1`), RTH sau 25 s mất sóng |
-| Bản đồ 3D | Không gian 3D WebGL (`/3d`) hiển thị trực tiếp cột nước 3 tầng, địa hình lòng hồ, thanh trượt lịch sử (`Time Slider /api/history`), tách biệt hoàn toàn chế độ Demo |
-| Bảo mật & Cloud | Xác thực Quản trị (`X-GCS-Token` / `/api/login`), OTA kiểm tra Magic Byte `0xE9` + MD5 + Rollback, xoay vòng tự động `gsheets_offline.csv` (5 MB) & `gsheets_bridge.log` (2 MB), hàng đợi Retry bền vững `gsheets_retry_queue.json` |
-| Chẩn đoán | Bitmask 11 linh kiện, phát hiện ADC vượt dải, nhiệt độ chip S3/GCS, log Serial |
+| Liên lạc | LoRa Ra-02 433 MHz (CRC-8 có khóa, RSSI & SNR, gói 45 trường < 250 B, chu kỳ cấu hình 500–5000 ms), dự phòng 4G SSL/TLS (`AT+HTTPSSL=1`), RTH sau 25 s mất sóng |
+| Bản đồ 3D | Không gian 3D WebGL (`/3d`) hiển thị trực tiếp cột nước 3 tầng, địa hình lòng hồ, thanh trượt lịch sử (`Time Slider /api/history`), bản đồ vệ tinh (`/map`), tách biệt hoàn toàn chế độ Demo |
+| Bảo mật & Cloud | Xác thực Quản trị (`X-GCS-Token` / `/api/login`), OTA kiểm tra Magic Byte `0xE9` + MD5 + Rollback, xoay vòng tự động `gsheets_offline.csv` (5 MB) & `gsheets_bridge.log` (2 MB), hàng đợi Retry bền vững `gsheets_retry_queue.json`, AI cố vấn thủy văn |
+| Chẩn đoán | Bitmask **14 linh kiện** (`HW_TOTAL_COMPONENTS = 14`), phát hiện ADC vượt dải & mV thô 5 kênh, nhiệt độ chip S3/GCS, Free Heap S3, log Serial |
 
 ---
 
@@ -30,12 +30,18 @@ Google Sheets qua Wi-Fi hoặc SIM 4G.
 
 ```
 .
-├─ include/usv_common.h        # Giao thức, bitmask, helper dùng chung 2 firmware
-├─ src/usv_buoy/main.cpp       # Firmware phao ESP32-S3
-├─ src/ground_station/main.cpp # Firmware trạm bờ ESP32 + TFT
-├─ platformio.ini              # 2 môi trường build
-├─ google_sheets_script.gs     # Google Apps Script (Web App + email cảnh báo)
-├─ gsheets_live_bridge.py      # Cầu nối Serial -> Google Sheets trên PC
+├─ include/usv_common.h            # Giao thức 45 trường, LoRa SF7/500kHz Turbo mặc định (5 cấp 500kHz–SF10), QCVN 08:2023, RTCA, CRC-8
+├─ src/usv_buoy/                   # Firmware Phao ESP32-S3 (mô-đun hóa: config_pins, sensors_water, winch_ctrl, nav_pid, comms_lora_4g, failsafe_power, usv_globals, main)
+├─ src/ground_station/             # Firmware Trạm bờ ESP32 + TFT (gcs_config, gcs_globals, gcs_comms, gcs_ui_tft, gcs_web, web_3d_map.h, web_vision_js.h, main)
+├─ src/esp32_cam/main.cpp          # Firmware Camera AI-Thinker OV2640 (anti-FB-OVF, anti-brownout, /stream :81)
+├─ public/                         # Nguồn chuẩn duy nhất (Single Source of Truth) cho Web Dashboard, Map 3D WebGL & OmniVision AI
+├─ tests/test_all_suite.py         # Bộ kiểm thử tự động unittest (CRC-8, USV/PRF, QCVN A/B/C/D, Coulomb, RTCA, Lawnmower Grid, Public SSOT)
+├─ docs/                           # Sơ đồ nối dây (SO_DO_DAY.md) & BOM chuẩn (Danh_Sach_Linh_Kien_USV_Chemstations.xlsx)
+├─ archive/robot_orc/              # Lưu trữ tách biệt mã nguồn dự án Robot ORC
+├─ data/ & logs/                   # CSV offline & log xoay vòng (không đóng gói vào Git)
+├─ platformio.ini                  # 3 môi trường build: esp32-s3-devkitc-1, esp32dev_gcs, esp32cam
+├─ google_sheets_script.gs         # Google Apps Script (Web App + Discord Webhook + cảnh báo QCVN)
+├─ gcs_web_server.py               # Máy chủ & cầu nối PC Serial -> Web Dashboard (public/) -> Google Sheets
 └─ README.md
 ```
 
@@ -53,30 +59,34 @@ Google Sheets qua Wi-Fi hoặc SIM 4G.
 | DS18B20 | 6 | 1-Wire, trở 4.7k lên 3.3 V |
 | pH | 7 | ADC1 (Po) |
 | ACS712 | 8 | ADC1 |
-| I2C SDA / SCL | 1 / 2 | MPU6050 0x68 + GY-271 0x0D |
+| I2C SDA / SCL | 1 / 2 | MPU6050 `0x68`, GY-271 `0x0D`, VL53L0X `0x29`, INA219 Solar/Boost `0x40`/`0x41`, *(tùy chọn MS5837 `0x76`, AS5600 `0x36`)* |
+| 3× Siêu âm HC-SR04 (TRIG / ECHO) | 35 / 36, 37, 47 | Dùng chung `TRIG=35`; ECHO Trước=36, Trái=37, Phải=47 qua cầu phân áp 10k/20k |
 | CT1 chống chùng bùn | 38 | NO → GND |
 | CT2 Home | 39 | NO → GND |
 | LoRa NSS / SCK / MISO / MOSI | 15 / 11 / 13 / 14 | Ra-02 433 MHz |
-| LoRa RST / DIO0 | 21 / 47 | |
+| LoRa RST / DIO0 | 21 / -1 | Đọc IRQ qua SPI, nhường GPIO 47 cho Sonar Phải |
 | Servo tời | 9 | MG996R 360° |
 | Servo bánh lái | 10 | MG90S |
+| CO2 Solenoid / Còi cứu hộ | 45 / 46 | Có thể dời sang 43 / 44 với `-D USE_SAFE_ALT_PINOUT` (tránh USB 19/20 & Sonar 35/36) |
 | L298N ENA / IN1 / IN2 | 16 / 40 / 12 | PWM LEDC ch 4 |
 | SIM4G TX2 / RX2 | 41 / 42 | Chéo TX↔RX với module |
 | GPS TX1 / RX1 | 17 / 18 | Chéo với NEO-6M |
 | LED RGB WS2812 | 48 | Báo trạng thái |
 
+> **Ghi chú Solar/Boost ADC:** Nếu bật `-D ENABLE_SOLAR_BOOST_ADC`, bắt buộc khai báo `PIN_SOLAR_ADC` và `PIN_BOOST_ADC` sang chân ADC trống khác `GPIO 1/2` (firmware có `#error` bảo vệ bus I2C).
+
 ### 3.2 Trạm bờ — ESP32 DevKit + TFT 240×320 (ILI9342)
 
-| Chức năng | GPIO |
-|---|---|
-| TFT CS / DC / RST | 5 / 2 / 4 |
-| TFT MOSI / MISO / SCLK | 23 / 19 / 18 |
-| LoRa NSS / RST / DIO0 | 15 / 16 / 17 |
-| Joystick VRY / VRX | 34 / 35 |
-| Joystick 2 VRY (tời) | 36 |
-| Nút joystick | 39 |
-| SW1…SW7 | 32, 33, 25, 26, 27, 14, 13 |
-| SIM4G RX2 / TX2 | 21 / 22 |
+| Chức năng | GPIO | Ghi chú |
+|---|---|---|
+| TFT CS / DC / RST | 5 / 2 / 4 | |
+| TFT MOSI / MISO / SCLK | 23 / 19 / 18 | VSPI chung |
+| LoRa NSS / RST / DIO0 | 15 / 16 / 17 | |
+| Joystick 1 VRY / VRX / SW | 34 / 35 / 39 | `GPIO 39 (VN)` cần trở kéo lên ngoài 10kΩ |
+| Joystick 2 VRY (tời) | 36 | `VP` |
+| SW1…SW7 | 32, 33, 25, 26, 27, 14, 13 | Nối GND (`INPUT_PULLUP`) |
+| BTN1 / BTN2 / BTN3 / BTN4 | 0 / 12 / 21 / 22 | `BTN3/BTN4` chỉ hoạt động khi `USE_GCS_LOCAL_SIM4G == 0` |
+| SIM4G RX2 / TX2 *(Tùy chọn)* | 21 / 22 | Chỉ dùng khi đặt `USE_GCS_LOCAL_SIM4G == 1` |
 
 ---
 
@@ -92,6 +102,10 @@ pio run -e esp32-s3-devkitc-1 -t upload
 # Trạm bờ ESP32
 pio run -e esp32dev_gcs
 pio run -e esp32dev_gcs -t upload
+
+# Camera AI-Thinker ESP32-CAM (OV2640)
+pio run -e esp32cam
+pio run -e esp32cam -t upload
 ```
 
 > **Quan trọng (trạm bờ):** `platformio.ini` dùng `board_build.partitions = min_spiffs.csv`
@@ -143,7 +157,13 @@ bấm **BẮT ĐẦU NẠP**. Không tắt nguồn trong lúc nạp.
 | Endpoint | Method | Mô tả |
 |---|---|---|
 | `/api/telemetry` | GET | JSON đầy đủ (telemetry + GPS + cloud + system) |
-| `/api/cmd?m=&r=&w=` | GET | Điều khiển L298N (m: -255..255, r: 45..135, w: 0..9) |
+| `/api/cmd?m=&r=&w=` | GET | Điều khiển L298N (m: -255..255, r: 45..135, w: 0..36) |
+| `/api/cmd?siren=<0..99>` / `find_buoy=1` | GET | Kích hoạt còi FSM (`1`=Tìm phao, `2`=SOS, `6`=Bíp OK, `7`=Hú 60s, `8`=Đèn/còi đêm, `9`=Hoàn tất NV, `10`=Ô nhiễm QCVN D, `11`=Mất sóng, `98`=Im Auto, `99`=Bật âm) |
+| `/api/cmd?lora_pwr=<10..20>` / `lora_prof=<0..4>` | GET | Chỉnh công suất LoRa PA_BOOST (`10..20 dBm`) & hồ sơ tốc độ (`0`=SF7/500kHz Turbo mặc định, `1`=SF7/250kHz, `2`=SF8/125kHz, `3`=SF9, `4`=SF10) |
+| `/api/cmd?mag_mount=<0..12>` / `mag_north=1` / `mag_spin=1` | GET | Chọn góc đặt la bàn dọc/ngang (`10`=đảo cực ±180°), chuẩn Bắc 0° & quét xoay 360° |
+| `/api/survey_grid` | POST | Nạp danh sách tọa độ lưới Lawnmower (`WP_CLEAR`, `WP_ADD`, `WP_START`) |
+| `/api/cmd?wp_abort=1` | GET | Hủy nhiệm vụ khảo sát lưới Lawnmower Grid hiện tại |
+| `/api/vision_report` & `/api/sar_victim` | GET/POST | Báo cáo vật thể AI 4 miền & phát tín hiệu cứu hộ nạn nhân SAR |
 | `/api/cmd?page=0..2` | GET | Đổi trang TFT |
 | `/api/cmd?gear=0..2` | GET | ECO / CRUISE / TURBO |
 | `/api/cmd?caljoy=1` | GET | Hiệu chuẩn tâm joystick |
@@ -155,8 +175,13 @@ bấm **BẮT ĐẦU NẠP**. Không tắt nguồn trong lúc nạp.
 | `/api/cmd?hdg_on=1` / `hdg_off=1` | GET | Bật/tắt giữ hướng |
 | `/api/cmd?hdg=<0..359>` | GET | Đặt hướng mục tiêu |
 | `/api/cmd?report=1` | GET | Yêu cầu phao báo trạng thái |
+| `/api/cmd?clean=1` / `sample=1` | GET | Sục rửa đầu dò 30 s / bơm lấy mẫu 20 s |
+| `/api/cmd?winch_down=1` / `winch_stop=1` / `winch_home=1` | GET | Hạ tời / dừng tời (không ngắt động cơ đẩy) / thu tời |
+| `/api/cmd?cal_ph=<400\|700\|...>` | GET | Hiệu chuẩn pH 2 điểm |
+| `/api/cmd?tx_int=<500..5000>` | GET | Đặt chu kỳ phát LoRa & timeout Trạm bờ |
 | `/api/cmd?push=tele` / `push=profile` | GET | Đẩy Google Sheets |
 | `/api/cmd?sync=1` | GET | Đồng bộ URL xuống phao |
+| `/api/history` | GET | Mảng lịch sử đầy đủ (`labels`, `ph`, `do`, `tds`, `ntu`, `temp`, `wqi`, `depth`, `lat`, `lng`) |
 | `/api/config` | GET/POST | Đọc/lưu URL + Wi-Fi STA (form-urlencoded) |
 | `/api/reboot` | GET | Khởi động lại |
 | `/api/factory_reset` | GET | Xóa NVS cấu hình trạm bờ |
@@ -228,10 +253,10 @@ python gsheets_live_bridge.py --url "..." --print-only
 
 ## 8. Giao thức LoRa
 
-### 8.1 Telemetry `USV:` — 30 trường, phân cách dấu phẩy
+### 8.1 Telemetry `USV:` — 45 trường, phân cách dấu phẩy
 
 ```
-USV:ph,tds,ntu,temp,amp,bat,roll,ct1,ct2,pitch,hdg,lat,lng,stage,alerts,seq,do,hw,wqi,mpuT,ec,depth,adcFault,s3ChipT,sats,gpsSpeed,gpsAlt,homeDist,flags2,targetHeading*XX
+USV:ph,tds,ntu,temp,amp,bat,roll,ct1,ct2,pitch,hdg,lat,lng,stage,alerts,seq,do,hw,wqi,mpuT,ec,depth,adcFault,s3ChipT,sats,gpsSpeed,gpsAlt,homeDist,flags2,targetHeading,distF,solV,bstV,solW,solAmp,pwrState,distL,distR,phMv,tdsMv,ntuMv,acsMv,batMv,s3HeapKb,boardFlags*XX
 ```
 
 | # | Trường | Ý nghĩa |
@@ -240,38 +265,54 @@ USV:ph,tds,ntu,temp,amp,bat,roll,ct1,ct2,pitch,hdg,lat,lng,stage,alerts,seq,do,h
 | 7–10 | roll, ct1, ct2, pitch | IMU + công tắc hành trình |
 | 11–13 | hdg, lat, lng | La bàn + GPS |
 | 14–16 | stage, alerts, seq | Trạng thái auto, cờ cảnh báo, số gói |
-| 17–19 | do, hw, wqi | DO ước lượng, bitmask 11 linh kiện, VN-WQI |
+| 17–19 | do, hw, wqi | DO ước lượng, bitmask **14 linh kiện**, VN-WQI |
 | 20–23 | mpuT, ec, depth, adcFault | Nhiệt MPU, EC, độ sâu tời, ADC vượt dải |
 | 24 | s3ChipT | Nhiệt chip ESP32-S3 |
 | 25–28 | sats, gpsSpeed, gpsAlt, homeDist | GPS mở rộng |
-| 29–30 | flags2, targetHeading | Cờ trạng thái 2 + hướng mục tiêu |
+| 29–30 | flags2, targetHeading | Cờ trạng thái 16-bit + hướng mục tiêu |
+| 31–38 | distF, solV, bstV, solW, solAmp, pwrState, distL, distR | 3× Sonar/ToF (cm) & năng lượng Solar/Boost (INA219) |
+| 39–45 | phMv, tdsMv, ntuMv, acsMv, batMv, s3HeapKb, boardFlags | Chẩn đoán điện áp mV thô 5 kênh, RAM ESP32-S3, cờ bo mạch (`OTA/ObsAvoid/SolarEco`) |
 
-Trạm bờ vẫn đọc được gói 24 trường của firmware cũ (các trường mới = 0).
+Trạm bờ vẫn đọc tương thích ngược được gói 24 / 30 / 38 trường của firmware cũ.
 
-### 8.2 Bảng 3 tầng `PRF:`
+### 8.2 Bảng 3 tầng `PRF:` (15 trường kèm DO từng tầng)
 
 ```
-PRF:ph1,tds1,ntu1,t1;ph2,tds2,ntu2,t2;ph3,tds3,ntu3,t3*XX
+PRF:ph1,tds1,ntu1,t1,do1;ph2,tds2,ntu2,t2,do2;ph3,tds3,ntu3,t3,do3*XX
 ```
+*(Tương thích ngược cả gói 12 trường cũ không có `do1..do3` — Trạm bờ/Cloud tự ước lượng DO theo Henry).*
 
 ### 8.3 Lệnh điều khiển `CMD:m,r,w`
 
-`m` = PWM động cơ (-255…255), `r` = góc bánh lái (45…135), `w` = mã tời/đặc biệt:
+`m` = PWM động cơ (-255…255), `r` = góc bánh lái (45…135), `w` = mã lệnh `WinchCmdCode` (`0..30`):
 
 | w | Lệnh |
 |---|---|
-| 0 | Dừng tời |
-| 1 | Hạ tời |
-| 2 | Thu tời về Home |
-| 3 | Auto đo 3 tầng |
-| 4 / 5 | Bật / tắt giữ hướng PID |
-| 6 | Lưu Home GPS |
-| 8 | Dừng khẩn cấp + thu lồng |
-| 9 | Tare MPU6050 |
-| 10 | GOTO_HOME |
-| 11 | STOP_ALL |
-| 12 | SET_HEADING (`m` = 0…359) |
-| 13 | REPORT_STATUS |
+| 0 | Dừng tời (`WINCH_CMD_STOP`) |
+| 1 | Hạ tời (`WINCH_CMD_DOWN`) |
+| 2 | Thu tời về Home (`WINCH_CMD_HOME`) |
+| 3 | Auto đo 3 tầng (`WINCH_CMD_AUTO_3LVL`) |
+| 4 / 5 | Bật / tắt giữ hướng PID (`HEADING_HOLD_ON/OFF`) |
+| 6 | Lưu Home GPS (`SET_HOME_GPS`) |
+| 7 | Dừng tời thủ công — không ngắt động cơ đẩy (`WINCH_STOP_MANUAL`) |
+| 8 | Dừng khẩn cấp + thu lồng (`EMERGENCY_STOP`) |
+| 9 | Tare MPU6050 (`TARE_IMU`) |
+| 10 | Tự hành về Home GPS (`GOTO_HOME`) |
+| 11 | Dừng toàn bộ (`STOP_ALL`) |
+| 12 | Đặt hướng mục tiêu (`m` = 0…359) |
+| 13 | Gửi báo cáo telemetry ngay (`REPORT_STATUS`) |
+| 14 / 15 | Nhích tời xuống / lên 10 cm (`INCH_DOWN / INCH_UP`) |
+| 16 / 17 | Bật / tắt Neo Ảo DP (`VIRTUAL_ANCHOR_ON/OFF`) |
+| 18 / 19 | Bơm lấy mẫu 20 s (`TAKE_SAMPLE`) / sục rửa 30 s (`CLEAN_SENSOR`) |
+| 20 | Hiệu chuẩn pH 2 điểm (`m` = pH × 100) |
+| 21 / 22 | Đặt bán kính DP (`m` = dm, 5..100) / chu kỳ TX (`m` = 500..5000 ms) |
+| 23 / 24 | Bật / tắt né vật cản Sonar (`OBSTACLE_AVOID_ON/OFF`) |
+| 25 / 26 | Tắt còi hú khẩn cấp (`SIREN_OFF`) / Ping LoRa RTT (`LORA_PING`) |
+| 27 / 28 | Khóa số cell Pin (`0..4`) / Solar Eco (`0/1`) |
+| 29 / 30 | Bật / tắt Wi-Fi OTA từ xa (`WIFI_OTA_ON/OFF`) |
+| 31 / 32 / 33 | Chọn góc đặt la bàn dọc (`0..4`, `10`=đảo cực) / Chuẩn Bắc 0° / Quét 360° tự bù sắt cứng & chiều CW/CCW |
+| 34 / 35 / 36 | Phát còi kịch bản (`0..11`, `98/99`=Stealth) / Chỉnh công suất LoRa (`10..20 dBm`) / Hủy lưới (`WP_ABORT`) |
+| 37 | Đổi hồ sơ LoRa 2 chiều (`0`=SF7/500kHz Turbo mặc định, `1`=SF7/250kHz, `2`=SF8/125kHz, `3`=SF9, `4`=SF10) |
 
 Lệnh khác: `GURL:<url>` (đồng bộ URL), `CBAT:<volt>` (hiệu chuẩn pin).
 
@@ -284,16 +325,18 @@ for each byte b: crc ^= b; 8 lần: crc = (crc & 0x80) ? (crc<<1)^0x31 : crc<<1;
 
 Gói có dạng `<payload>*XX` (XX = hex). Sai CRC → bỏ gói, tăng `crcErrorCnt`.
 
-### 8.5 Bitmask phần cứng (11 bit)
+### 8.5 Bitmask phần cứng (14 bit)
 
-| Bit | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Linh kiện | DS18B20 | pH | TDS | NTU | ACS712 | Pin3S | MPU6050 | GY271 | LoRa | SIM4G | GPS |
+| Bit | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Linh kiện | DS18B20 | pH | TDS | NTU | ACS712 | Pin | MPU6050 | GY271 | LoRa | SIM4G | GPS | Sonar/ToF | Solar | Boost |
 
-### 8.6 `flags2`
+### 8.6 `flags2` (16-bit)
 
-`0x01` RETURN_HOME · `0x02` GPS_FIX · `0x04` HOME_SAVED · `0x08` SIM_ONLINE ·
-`0x10` AUTO_RUNNING · `0x20` MUD_LATCHED · `0x40` LOW_BAT_CRIT · `0x80` CALIBRATED
+`0x0001` RETURN_HOME · `0x0002` GPS_FIX · `0x0004` HOME_SAVED · `0x0008` SIM_ONLINE ·
+`0x0010` AUTO_RUNNING · `0x0020` MUD_LATCHED · `0x0040` LOW_BAT_CRIT · `0x0080` CALIBRATED ·
+`0x0100` VIRTUAL_ANCHOR · `0x0200` HEADING_HOLD · `0x0400` DEPTH_REAL_MS5837 · `0x0800` DEPTH_REAL_ENCODER ·
+`0x1000` DEPTH_ESTIMATED · `0x2000` OBSTACLE_ALERT · `0x4000` SOLAR_CHARGING · `0x8000` BOOST_OK
 
 ---
 
@@ -347,18 +390,9 @@ Gói có dạng `<payload>*XX` (XX = hex). Sai CRC → bỏ gói, tăng `crcErro
 
 ---
 
-## 11. Thay đổi chính v4.2
+## 11. Thay đổi chính v5.0-SOLAR-SONAR-PRO
 
-- Giao thức telemetry mở rộng 24 → **30 trường** (GPS, Home, flags2, hướng mục tiêu),
-  vẫn tương thích ngược.
-- Thêm lệnh `GOTO_HOME`, `STOP_ALL`, `SET_HEADING`, `REPORT_STATUS`.
-- Phao: bỏ `LoRa.parsePacket()` sau TX (tránh nuốt lệnh), tự khởi tạo lại LoRa sau
-  10 lần TX lỗi, bật CRC phần cứng, NVS khôi phục đúng mẫu 3 tầng.
-- Pin: ngưỡng theo từng cell (1S/2S/3S), sửa cảnh báo pin yếu và Deep Sleep.
-- Phao: hiệu chuẩn TDS/NTU, lưu Home GPS, báo cáo STATUS qua Serial, APN 4G đầy đủ.
-- Trạm bờ: parser 30 trường + `PRF:`, đẩy profile đúng 1 lần/chu trình, scheduler
-  Wi-Fi/4G không mất gói, tự kết nối lại Wi-Fi, mDNS, OTA, `/api/config`.
-- Dashboard: thẻ GPS/Autopilot, nút điều khiển từ xa, cấu hình Wi-Fi/URL, trạng thái cloud.
-- Apps Script: bỏ toàn bộ giá trị mặc định ảo, chống ghi trùng, email cảnh báo,
-  hỗ trợ JSON POST, `mode=status`.
-- Python bridge: argparse, tự dò cổng, không `shell=True`, CRC, retry, CSV dự phòng.
+- Giao thức telemetry mở rộng lên **45 trường (`TELEMETRY_FIELD_COUNT = 45`)**, bitmask **14 linh kiện (`0x3FFF`)**, `flags2` **16-bit**, và `PRF:` **15 trường** kèm `do1..do3` từng tầng (vẫn tương thích ngược 12/24/30/38 trường).
+- Bổ sung hệ thống **3× Siêu âm HC-SR04** (`TRIG=35`, `ECHO=36/37/47`), Laser ToF `VL53L0X (0x29)`, cảm biến năng lượng **Solar/Boost `INA219 (0x40/0x41)`**, guard chống trùng chân ADC Solar/Boost với bus I2C, và tùy chọn `-D USE_SAFE_ALT_PINOUT` (GPIO 43/44).
+- Hoàn thiện trọn vẹn lệnh `WinchCmdCode 0..30` trên cả Phao, Trạm bờ, Web UI, và Python bridge (`WINCH_STOP_MANUAL=7`, `CLEAN_SENSOR=19`, `TAKE_SAMPLE=18`, `CALIB_PH_2PT=20`, DP radius `0.5..10m`, `SET_TX_INTERVAL`).
+- Khắc phục xung đột nút `BTN3/BTN4` (GPIO 21/22) với `USE_GCS_LOCAL_SIM4G`, sửa khóa homing tời/giữ động cơ khi heartbeat nhàn rỗi, sửa xung nhả van CO2 độc lập 600 ms, đồng bộ `/api/history` & 3D map WebGL (`web_3d_map.h`), và kiểm tra toàn bộ syntax/build tự động.

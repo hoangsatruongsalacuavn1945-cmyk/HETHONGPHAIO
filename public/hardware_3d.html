@@ -1,0 +1,1521 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mô Hình 3D Phần Cứng USV ChemStation AI v5.0</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='12' y='12' width='76' height='76' rx='16' fill='%230f172a' stroke='%2338bdf8' stroke-width='6'/><path d='M30 62 L50 28 L70 62 Z' fill='%2338bdf8'/></svg>" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #0b1120; color: #e2e8f0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    #viewport { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; }
+
+    .panel {
+      background: rgba(15, 23, 42, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 12px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      z-index: 10;
+    }
+
+    #topbar {
+      position: fixed; top: 10px; left: 12px; right: 12px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 8px 12px; z-index: 12;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 9px; }
+    .brand-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #22c55e; box-shadow: 0 0 10px #22c55e;
+    }
+    .brand h1 { font-size: 13px; font-weight: 700; letter-spacing: 0.2px; color: #f8fafc; }
+    .brand p { font-size: 10.5px; color: #94a3b8; margin-top: 1px; }
+
+    .top-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .btn {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      color: #cbd5e1; font-size: 11px; font-weight: 600;
+      padding: 5px 8px; border-radius: 7px; cursor: pointer;
+      transition: all 0.15s ease; white-space: nowrap;
+    }
+    .btn:hover { background: rgba(56, 189, 248, 0.2); border-color: #38bdf8; color: #fff; }
+    .btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .btn.green { border-color: rgba(34, 197, 94, 0.45); color: #86efac; }
+    .btn.green.active { background: #15803d; border-color: #22c55e; color: #fff; }
+
+    #leftPanel {
+      position: fixed; top: 76px; left: 12px; bottom: 84px; width: 295px;
+      display: flex; flex-direction: column; overflow: hidden;
+      transition: transform 0.22s ease, opacity 0.22s ease;
+    }
+    #rightPanel {
+      position: fixed; top: 76px; right: 12px; width: 315px; max-height: calc(100vh - 165px);
+      display: flex; flex-direction: column; overflow: hidden;
+      transition: transform 0.22s ease, opacity 0.22s ease;
+    }
+    .ui-hidden #leftPanel, .ui-hidden #rightPanel {
+      opacity: 0; pointer-events: none; transform: translateY(10px);
+    }
+
+    .panel-head {
+      padding: 10px 12px; border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .filter-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+    .search-box {
+      width: 100%; background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.26); border-radius: 8px;
+      color: #f1f5f9; font-size: 12px; padding: 6px 9px; outline: none;
+    }
+    .search-box:focus { border-color: #38bdf8; }
+
+    .part-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 5px; }
+    .part-list::-webkit-scrollbar, .detail-body::-webkit-scrollbar { width: 5px; }
+    .part-list::-webkit-scrollbar-thumb, .detail-body::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.3); border-radius: 99px;
+    }
+    .part-item {
+      padding: 8px 10px; border-radius: 8px; cursor: pointer;
+      background: rgba(30, 41, 59, 0.52); border: 1px solid rgba(148, 163, 184, 0.12);
+      transition: all 0.14s ease;
+    }
+    .part-item:hover { background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.45); }
+    .part-item.selected { background: rgba(2, 132, 199, 0.35); border-color: #38bdf8; }
+    .part-item .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .part-name { font-size: 12px; font-weight: 600; color: #f1f5f9; }
+    .part-sub { font-size: 11px; color: #94a3b8; margin-top: 3px; }
+    .badge {
+      font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 99px; white-space: nowrap;
+    }
+    .badge-existing { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.4); }
+    .badge-new { background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45); }
+    .badge-frame { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
+
+    .detail-body { padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+    .detail-title { font-size: 15px; font-weight: 700; color: #f8fafc; line-height: 1.3; }
+    .kv { background: rgba(30, 41, 59, 0.55); border-radius: 8px; padding: 8px 10px; border: 1px solid rgba(148, 163, 184, 0.12); }
+    .kv label { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px; color: #94a3b8; margin-bottom: 3px; }
+    .kv div { font-size: 12px; color: #e2e8f0; line-height: 1.45; }
+    .kv code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: #7dd3fc; font-size: 11px; }
+
+    .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 11px; padding: 8px 12px; border-top: 1px solid rgba(148, 163, 184, 0.16); }
+    .leg-item { display: flex; align-items: center; gap: 6px; color: #cbd5e1; }
+    .leg-dot { width: 10px; height: 4px; border-radius: 2px; flex-shrink: 0; }
+
+    #bottomBar {
+      position: fixed; left: 12px; right: 12px; bottom: 12px;
+      padding: 10px 14px; display: flex; align-items: center;
+      justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .view-group, .slider-group, .toggle-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .slider-wrap { display: flex; align-items: center; gap: 7px; font-size: 11px; color: #cbd5e1; }
+    .slider-wrap input[type="range"] { width: 105px; accent-color: #38bdf8; cursor: pointer; }
+    .val-pill {
+      min-width: 40px; text-align: center; font-size: 11px; font-weight: 700;
+      color: #38bdf8; background: rgba(2, 132, 199, 0.18); padding: 2px 6px; border-radius: 6px;
+    }
+
+    #loader {
+      position: fixed; inset: 0; z-index: 50; background: #0b1120;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      font-size: 14px; color: #cbd5e1;
+    }
+    .spinner {
+      width: 36px; height: 36px; border: 3px solid rgba(56, 189, 248, 0.2);
+      border-top-color: #38bdf8; border-radius: 50%; animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    #tooltip3d {
+      position: fixed; z-index: 25; pointer-events: none; display: none;
+      background: rgba(15, 23, 42, 0.94); border: 1px solid #38bdf8;
+      color: #f8fafc; font-size: 11px; font-weight: 600;
+      padding: 4px 8px; border-radius: 6px; white-space: nowrap;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    }
+
+    @media (max-width: 960px) {
+      #leftPanel { width: 230px; }
+      #rightPanel { width: 250px; }
+    }
+    @media (max-width: 720px) {
+      #leftPanel { display: none; }
+      #rightPanel { top: auto; bottom: 115px; right: 8px; left: 8px; width: auto; max-height: 36vh; }
+    }
+  </style>
+</head>
+<body>
+  <div id="loader">
+    <div class="spinner"></div>
+    <div id="loaderText">Đang khởi tạo mô hình 3D phần cứng ChemStation AI...</div>
+  </div>
+
+  <div id="viewport"></div>
+  <div id="tooltip3d"></div>
+
+  <div id="topbar" class="panel">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>MÔ HÌNH 3D PHẦN CỨNG — USV CHEMSTATION AI v5.0</h1>
+        <p id="statsLine">Khung Catamaran PVC thực tế • Đủ mạch hiện có &amp; mạch nâng cấp mới</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="btn active" id="btnWires" onclick="toggleGroup('wires', this)">Dây nối</button>
+      <button class="btn active" id="btnZones" onclick="toggleGroup('zones', this)">Phân khu</button>
+      <button class="btn active" id="btnLidar" onclick="toggleGroup('lidarBeams', this)">Tia LiDAR</button>
+      <button class="btn active" id="btnSolar" onclick="toggleGroup('solar', this)">Tấm Solar</button>
+      <button class="btn active" id="btnLid" onclick="toggleGroup('lid', this)">Nắp IP67</button>
+      <button class="btn active" id="btnWater" onclick="toggleGroup('water', this)">Mặt nước</button>
+      <button class="btn active" id="btnGcs" onclick="toggleGroup('gcs', this)">Trạm bờ GCS</button>
+      <button class="btn" id="btnRotate" onclick="toggleAutoRotate(this)">Tự xoay</button>
+      <button class="btn" id="btnToggleUi" onclick="togglePanels(this)">Ẩn bảng</button>
+      <button class="btn green" onclick="exportPng()">Chụp PNG</button>
+    </div>
+  </div>
+
+  <aside id="leftPanel" class="panel">
+    <div class="panel-head">
+      <div class="filter-row">
+        <button class="btn active" id="fltAll" onclick="setFilter('all', this)">Tất cả (<span id="cntAll">0</span>)</button>
+        <button class="btn" id="fltExisting" onclick="setFilter('existing', this)">Hiện có (<span id="cntEx">0</span>)</button>
+        <button class="btn green" id="fltNew" onclick="setFilter('new', this)">Mạch mới (<span id="cntNew">0</span>)</button>
+      </div>
+      <input id="searchInput" class="search-box" type="text" placeholder="Tìm mạch (VD: ADS1115, LoRa, tời, BTS7960)..." oninput="renderPartList()" />
+    </div>
+    <div id="partList" class="part-list"></div>
+    <div class="legend">
+      <div class="leg-item"><span class="leg-dot" style="background:#ef4444"></span>Nguồn 12V / Solar</div>
+      <div class="leg-item"><span class="leg-dot" style="background:#f97316"></span>Nguồn 5V / 3.3V Buck</div>
+      <div class="leg-item"><span class="leg-dot" style="background:#22c55e"></span>Bus I2C (GPIO 1,2)</div>
+      <div class="leg-item"><span class="leg-dot" style="background:#a855f7"></span>SPI LoRa SX1278</div>
+      <div class="leg-item"><span class="leg-dot" style="background:#38bdf8"></span>UART GPS / SIM 4G</div>
+      <div class="leg-item"><span class="leg-dot" style="background:#eab308"></span>Cảm biến &amp; PWM</div>
+    </div>
+  </aside>
+
+  <aside id="rightPanel" class="panel">
+    <div class="panel-head" style="flex-direction:row; align-items:center; justify-content:space-between;">
+      <span style="font-size:12px; font-weight:700; color:#94a3b8;">CHI TIẾT LINH KIỆN</span>
+      <span id="detBadge" class="badge badge-existing">Mạch hiện có</span>
+    </div>
+    <div class="detail-body">
+      <div id="detTitle" class="detail-title">ESP32-S3-DevKitC-1 + Shield mở rộng</div>
+      <div class="kv"><label>Chân GPIO / Giao tiếp</label><div id="detPins"><code>ADC1 3..8, I2C 1/2, SPI 11..21, UART1 17/18, UART2 41/42</code></div></div>
+      <div class="kv"><label>Nguồn cấp</label><div id="detPower">5V ổn áp từ Buck #1 (2A) hoặc USB-C khi nạp code</div></div>
+      <div class="kv"><label>Chức năng &amp; Vị trí lắp trên phao</label><div id="detDesc">Click bất kỳ linh kiện nào trên mô hình 3D hoặc danh sách bên trái để phóng to và xem hướng dẫn lắp đặt.</div></div>
+      <div class="kv"><label>Lưu ý kỹ thuật thực tế</label><div id="detNote">Đặt gọn trong hộp IP67 trên tấm sàn trước giếng thả tời.</div></div>
+    </div>
+  </aside>
+
+  <div id="bottomBar" class="panel">
+    <div class="view-group">
+      <button class="btn active" onclick="setCameraPreset('overview', this)">Toàn cảnh</button>
+      <button class="btn" onclick="setCameraPreset('electronics', this)">Khoang mạch IP67</button>
+      <button class="btn" onclick="setCameraPreset('moonpool', this)">Giếng thả tời</button>
+      <button class="btn" onclick="setCameraPreset('stern', this)">Đuôi động cơ</button>
+      <button class="btn" onclick="setCameraPreset('bow', this)">Mũi &amp; Camera</button>
+      <button class="btn" onclick="setCameraPreset('gcs', this)">Trạm bờ GCS</button>
+    </div>
+    <div class="slider-group">
+      <div class="slider-wrap">
+        <span>Tách lớp:</span>
+        <input id="explodeSlider" type="range" min="0" max="100" value="0" oninput="setExplode(this.value)" />
+        <span id="explodeVal" class="val-pill">0%</span>
+      </div>
+      <div class="slider-wrap">
+        <span>Hạ tời:</span>
+        <input id="winchSlider" type="range" min="0" max="180" value="45" oninput="setWinchDepth(this.value)" />
+        <span id="winchVal" class="val-pill">0.45 m</span>
+      </div>
+      <div class="slider-wrap">
+        <span>Cầu H:</span>
+        <button class="btn green active" id="btnDriverMode" onclick="toggleDriverHighlight(this)">BTS7960 + L298N</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function loadScriptSeq(urls) {
+      return urls.reduce((p, url) => p.catch(() => new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = url;
+        s.onload = res;
+        s.onerror = rej;
+        document.head.appendChild(s);
+      })), Promise.reject());
+    }
+
+    (async () => {
+      try {
+        await loadScriptSeq([
+          'https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js',
+          'https://unpkg.com/three@0.147.0/build/three.min.js'
+        ]);
+        await loadScriptSeq([
+          'https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js',
+          'https://unpkg.com/three@0.147.0/examples/js/controls/OrbitControls.js'
+        ]);
+        initHardware3D();
+      } catch (err) {
+        document.getElementById('loaderText').textContent = 'Không tải được thư viện Three.js từ CDN. Hãy kiểm tra kết nối mạng.';
+      }
+    })();
+
+    let scene, camera, renderer, controls;
+    let partRegistry = {};
+    let partOrder = [];
+    let clickableMeshes = [];
+    let selectedPartId = 'esp32_s3';
+    let activeFilter = 'all';
+    let explodeFactor = 0;
+    let winchDepthM = 0.45;
+    let autoRotate = false;
+    let showBothDrivers = true;
+
+    const groups = {
+      wires: null,
+      zones: null,
+      lidarBeams: null,
+      solar: null,
+      lid: null,
+      water: null,
+      gcs: null
+    };
+
+    const animRefs = {
+      propellerL: null,
+      propellerR: null,
+      cageGroup: null,
+      cableMesh: null,
+      spoolMesh: null,
+      winchTopY: 1.55,
+      camTargetLerp: null,
+      camPosLerp: null
+    };
+
+    const explodedOffsets = [];
+
+    function initHardware3D() {
+      const container = document.getElementById('viewport');
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0b1120);
+      scene.fog = new THREE.Fog(0x0b1120, 26, 60);
+
+      camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 120);
+      camera.position.set(8.6, 5.8, 9.2);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      container.appendChild(renderer.domElement);
+
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.07;
+      controls.target.set(0.4, 1.2, 0.0);
+      controls.minDistance = 2.0;
+      controls.maxDistance = 32.0;
+
+      // Lighting
+      const hemi = new THREE.HemisphereLight(0xe2e8f0, 0x1e293b, 0.85);
+      scene.add(hemi);
+
+      const sun = new THREE.DirectionalLight(0xffffff, 1.05);
+      sun.position.set(9, 14, 10);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.near = 1;
+      sun.shadow.camera.far = 36;
+      const d = 10;
+      sun.shadow.camera.left = -d;
+      sun.shadow.camera.right = d;
+      sun.shadow.camera.top = d;
+      sun.shadow.camera.bottom = -d;
+      scene.add(sun);
+
+      const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.42);
+      fillLight.position.set(-8, 6, -9);
+      scene.add(fillLight);
+
+      // Reference floor grid (subtle technical CAD style)
+      const grid = new THREE.GridHelper(28, 28, 0x334155, 0x1e293b);
+      grid.position.y = -2.3;
+      scene.add(grid);
+
+      groups.water = new THREE.Group();
+      groups.solar = new THREE.Group();
+      groups.lid = new THREE.Group();
+      groups.wires = new THREE.Group();
+      groups.zones = new THREE.Group();
+      groups.lidarBeams = new THREE.Group();
+      groups.gcs = new THREE.Group();
+      scene.add(groups.water, groups.solar, groups.lid, groups.wires, groups.zones, groups.lidarBeams, groups.gcs);
+
+      buildEnvironmentWater();
+      buildCatamaranFrame();
+      buildElectronicsBoxBase();
+      buildAllComponents();
+      buildAllWires();
+      buildGcsStation();
+
+      document.getElementById('loader').style.display = 'none';
+      updateFilterCounts();
+      renderPartList();
+      selectPart('esp32_s3', false);
+
+      setupInteractions();
+      window.addEventListener('resize', onResize);
+      animate();
+    }
+
+    function mat(color, roughness = 0.45, metalness = 0.15, extra = {}) {
+      return new THREE.MeshStandardMaterial(Object.assign({ color, roughness, metalness }, extra));
+    }
+
+    function addBox(parent, w, h, d, material, x = 0, y = 0, z = 0) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+      m.position.set(x, y, z);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      parent.add(m);
+      return m;
+    }
+
+    function addCyl(parent, rt, rb, h, material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, seg = 24) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), material);
+      m.position.set(x, y, z);
+      m.rotation.set(rx, ry, rz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      parent.add(m);
+      return m;
+    }
+
+    function registerPart(id, meta, group, focusPos, focusOffset, explodeVec = [0, 0, 0]) {
+      partRegistry[id] = Object.assign({ id, group, focusPos, focusOffset }, meta);
+      partOrder.push(id);
+      group.traverse(obj => {
+        if (obj.isMesh) {
+          obj.userData.partId = id;
+          clickableMeshes.push(obj);
+        }
+      });
+      if (explodeVec[0] || explodeVec[1] || explodeVec[2]) {
+        explodedOffsets.push({
+          obj: group,
+          base: group.position.clone(),
+          vec: new THREE.Vector3(explodeVec[0], explodeVec[1], explodeVec[2])
+        });
+      }
+      return group;
+    }
+
+    // 1. Water layer & depth markers
+    function buildEnvironmentWater() {
+      const waterGeo = new THREE.PlaneGeometry(18, 16, 24, 24);
+      const waterMat = new THREE.MeshPhysicalMaterial({
+        color: 0x0ea5e9,
+        transparent: true,
+        opacity: 0.26,
+        roughness: 0.15,
+        metalness: 0.1,
+        side: THREE.DoubleSide
+      });
+      const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+      waterMesh.rotation.x = -Math.PI / 2;
+      waterMesh.position.set(0, -0.15, 0);
+      groups.water.add(waterMesh);
+
+      // Depth guide rings under moonpool (0.3m, 1.0m, 1.8m)
+      const depths = [
+        { y: -0.45, color: 0x38bdf8 },
+        { y: -1.15, color: 0xfbbf24 },
+        { y: -1.95, color: 0xef4444 }
+      ];
+      depths.forEach(dp => {
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.62, 0.68, 32),
+          new THREE.MeshBasicMaterial({ color: dp.color, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(0, dp.y, 2.25);
+        groups.water.add(ring);
+      });
+    }
+
+    // 2. Exact Catamaran Frame from user's photo:
+    //    - 2 large grey PVC pontoons (x = +/-2.55, z = -4.2..+4.2)
+    //    - White PVC/PPR deck frame & 4 vertical posts holding 2 top crossbars
+    //    - White deck plate with rear rectangular moonpool cutout (z = 1.05..2.65, x = -0.95..+0.95)
+    function buildCatamaranFrame() {
+      const frameGrp = new THREE.Group();
+      scene.add(frameGrp);
+
+      const pvcGrey = mat(0x64748b, 0.42, 0.08);
+      const pvcCap = mat(0x475569, 0.48, 0.1);
+      const pvcWhite = mat(0xf1f5f9, 0.35, 0.05);
+      const jointWhite = mat(0xe2e8f0, 0.32, 0.05);
+      const deckWhite = mat(0xe5e7eb, 0.65, 0.02);
+
+      // Two grey PVC pontoons
+      [-2.55, 2.55].forEach(px => {
+        addCyl(frameGrp, 0.56, 0.56, 7.8, pvcGrey, px, 0.0, 0.0, Math.PI / 2, 0, 0, 28);
+        // End caps (bow -Z, stern +Z)
+        const bowCap = new THREE.Mesh(new THREE.SphereGeometry(0.56, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2), pvcCap);
+        bowCap.rotation.x = -Math.PI / 2;
+        bowCap.position.set(px, 0.0, -3.9);
+        bowCap.castShadow = true;
+        frameGrp.add(bowCap);
+
+        const sternCap = new THREE.Mesh(new THREE.SphereGeometry(0.56, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2), pvcCap);
+        sternCap.rotation.x = Math.PI / 2;
+        sternCap.position.set(px, 0.0, 3.9);
+        sternCap.castShadow = true;
+        frameGrp.add(sternCap);
+
+        // Pipe clamps holding upper frame
+        [-3.2, -1.1, 1.1, 3.2].forEach(cz => {
+          addCyl(frameGrp, 0.60, 0.60, 0.22, pvcCap, px, 0.0, cz, Math.PI / 2, 0, 0, 24);
+          addBox(frameGrp, 0.22, 0.45, 0.22, pvcWhite, px, 0.48, cz);
+        });
+      });
+
+      // Lower white PVC perimeter pipes (y = 0.72)
+      const rPipe = 0.11;
+      addCyl(frameGrp, rPipe, rPipe, 7.0, pvcWhite, -2.55, 0.72, 0, Math.PI / 2, 0, 0);
+      addCyl(frameGrp, rPipe, rPipe, 7.0, pvcWhite, 2.55, 0.72, 0, Math.PI / 2, 0, 0);
+      [-3.5, -1.1, 1.1, 3.5].forEach(cz => {
+        addCyl(frameGrp, rPipe, rPipe, 5.1, pvcWhite, 0, 0.72, cz, 0, 0, Math.PI / 2);
+      });
+
+      // White deck plate with open-back U-shaped cutout matching user's photo!
+      // Front solid deck: x=[-2.4..+2.4] (w=4.8), z=[-3.40..+1.35] (d=4.75)
+      // Left U-arm: x=[-2.40..-0.95] (w=1.45), z=[+1.35..+3.40] (d=2.05)
+      // Right U-arm: x=[+0.95..+2.40] (w=1.45), z=[+1.35..+3.40] (d=2.05)
+      // Center rear z=[+1.35..+3.40], x=[-0.95..+0.95] is COMPLETELY OPEN to the rear white PVC pipe!
+      addBox(frameGrp, 4.8, 0.08, 4.75, deckWhite, 0, 0.84, -1.025);
+      addBox(frameGrp, 1.45, 0.08, 2.05, deckWhite, -1.675, 0.84, 2.375);
+      addBox(frameGrp, 1.45, 0.08, 2.05, deckWhite, 1.675, 0.84, 2.375);
+
+      // 3-sided U-cutout edge trim (open on +Z rear side)
+      const trimMat = mat(0x94a3b8, 0.4, 0.2);
+      addBox(frameGrp, 1.96, 0.10, 0.05, trimMat, 0, 0.86, 1.35);
+      addBox(frameGrp, 0.05, 0.10, 2.05, trimMat, -0.95, 0.86, 2.375);
+      addBox(frameGrp, 0.05, 0.10, 2.05, trimMat, 0.95, 0.86, 2.375);
+
+      // Four vertical white PVC uprights + 2 top horizontal crossbars (solar gantry)
+      const postPositions = [[-2.55, -2.5], [2.55, -2.5], [-2.55, 2.2], [2.55, 2.2]];
+      postPositions.forEach(([px, pz]) => {
+        addCyl(frameGrp, rPipe, rPipe, 2.45, pvcWhite, px, 1.95, pz);
+        addCyl(frameGrp, 0.14, 0.14, 0.26, jointWhite, px, 0.72, pz);
+        addCyl(frameGrp, 0.14, 0.14, 0.26, jointWhite, px, 3.16, pz);
+      });
+      // Top side rails & two white horizontal crossbars supporting the solar panel
+      addCyl(frameGrp, rPipe, rPipe, 4.7, pvcWhite, -2.55, 3.16, -0.15, Math.PI / 2, 0, 0);
+      addCyl(frameGrp, rPipe, rPipe, 4.7, pvcWhite, 2.55, 3.16, -0.15, Math.PI / 2, 0, 0);
+      addCyl(frameGrp, rPipe, rPipe, 5.1, pvcWhite, 0, 3.16, -2.5, 0, 0, Math.PI / 2);
+      addCyl(frameGrp, rPipe, rPipe, 5.1, pvcWhite, 0, 3.16, 2.2, 0, 0, Math.PI / 2);
+
+      // Solar Panel assembly (mounted atop the 2 white crossbars)
+      const solarPart = new THREE.Group();
+      const aluMat = mat(0xcbd5e1, 0.3, 0.85);
+      const cellMat = mat(0x0f294a, 0.2, 0.55);
+      addBox(solarPart, 4.7, 0.12, 4.1, aluMat, 0, 3.36, -0.15);
+      addBox(solarPart, 4.46, 0.13, 3.86, cellMat, 0, 3.36, -0.15);
+      // Grid lines on solar cells
+      const lineMat = mat(0x94a3b8, 0.25, 0.7);
+      for (let gx = -1.6; gx <= 1.65; gx += 0.8) {
+        addBox(solarPart, 0.03, 0.14, 3.84, lineMat, gx, 3.36, -0.15);
+      }
+      for (let gz = -1.5; gz <= 1.25; gz += 0.65) {
+        addBox(solarPart, 4.44, 0.14, 0.03, lineMat, 0, 3.36, gz);
+      }
+      groups.solar.add(solarPart);
+      registerPart('solar_panel', {
+        name: 'Tấm pin Mặt trời Solar PV 12–18V',
+        category: 'existing',
+        pins: 'Ngõ ra PV -> Mạch sạc MPPT -> INA219 (0x40)',
+        power: '12V – 18V DC (Sạc bổ sung ngoài hiện trường)',
+        desc: 'Đặt trên hai thanh ngang ống trắng phía trên khung phao đúng theo cấu trúc thực tế, vừa sạc pin 3S vừa che nắng và mưa cho hộp mạch bên dưới.',
+        note: 'Có thể ẩn tấm pin hoặc dùng thanh trượt Tách lớp để quan sát rõ hộp điện tử phía dưới.'
+      }, solarPart, [0, 3.35, -0.15], [5.8, 2.5, 5.8], [0, 2.6, 0]);
+    }
+
+    // 3. IP67 Waterproof Electronics Box (front deck z = -3.05 .. +0.75)
+    function buildElectronicsBoxBase() {
+      const boxGrp = new THREE.Group();
+      scene.add(boxGrp);
+
+      const enclosureMat = mat(0x334155, 0.5, 0.15);
+      const trayMat = mat(0x1e293b, 0.65, 0.1);
+      const gasketMat = mat(0x06b6d4, 0.4, 0.0);
+      const lidMat = new THREE.MeshPhysicalMaterial({
+        color: 0xe0f2fe, transparent: true, opacity: 0.24, roughness: 0.1, metalness: 0.05
+      });
+
+      // Bottom tray & 4 enclosure walls (open top so internals are crisp)
+      addBox(boxGrp, 4.1, 0.08, 3.6, enclosureMat, 0, 0.93, -1.15);
+      addBox(boxGrp, 4.0, 0.05, 3.5, trayMat, 0, 0.99, -1.15);
+      addBox(boxGrp, 4.1, 0.66, 0.08, enclosureMat, 0, 1.27, -2.91);
+      addBox(boxGrp, 4.1, 0.66, 0.08, enclosureMat, 0, 1.27, 0.61);
+      addBox(boxGrp, 0.08, 0.66, 3.52, enclosureMat, -2.01, 1.27, -1.15);
+      addBox(boxGrp, 0.08, 0.66, 3.52, enclosureMat, 2.01, 1.27, -1.15);
+      // Blue IP67 hollow silicone gasket rim (4 perimeter strips only - open inside!)
+      addBox(boxGrp, 4.10, 0.04, 0.08, gasketMat, 0, 1.61, -2.91);
+      addBox(boxGrp, 4.10, 0.04, 0.08, gasketMat, 0, 1.61, 0.61);
+      addBox(boxGrp, 0.08, 0.04, 3.52, gasketMat, -2.01, 1.61, -1.15);
+      addBox(boxGrp, 0.08, 0.04, 3.52, gasketMat, 2.01, 1.61, -1.15);
+
+      // Transparent polycarbonate lid (toggleable & explodes upward)
+      const lidPart = new THREE.Group();
+      addBox(lidPart, 4.14, 0.07, 3.64, lidMat, 0, 1.66, -1.15);
+      // 4 stainless corner screws
+      const screwMat = mat(0xe2e8f0, 0.2, 0.9);
+      [[-1.92, -2.82], [1.92, -2.82], [-1.92, 0.52], [1.92, 0.52]].forEach(([sx, sz]) => {
+        addCyl(lidPart, 0.06, 0.06, 0.1, screwMat, sx, 1.68, sz);
+      });
+      groups.lid.add(lidPart);
+      explodedOffsets.push({ obj: lidPart, base: lidPart.position.clone(), vec: new THREE.Vector3(0, 1.5, 0) });
+
+      // 3-Zone functional layout floor pads (Left: Clean RF/Analog, Center: CG & MCU, Right: High-Current Power)
+      const makeZonePad = (x, w, colorHex) => {
+        const pad = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, 3.36),
+          new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.16, side: THREE.DoubleSide })
+        );
+        pad.rotation.x = -Math.PI / 2;
+        pad.position.set(x, 1.022, -1.15);
+        groups.zones.add(pad);
+      };
+      makeZonePad(-1.33, 1.24, 0x22c55e); // Left: Clean RF & Analog Zone
+      makeZonePad(0.0,   1.16, 0x38bdf8); // Center: CG Pin + MCU + IMU Zone
+      makeZonePad(1.33,  1.24, 0xf97316); // Right: High-Current Power & Driver Zone
+    }
+
+    // 4. All Existing + New Hardware Modules
+    function buildAllComponents() {
+      const pcbGreen = mat(0x15803d, 0.45, 0.1);
+      const pcbBlue = mat(0x1d4ed8, 0.42, 0.1);
+      const pcbPurple = mat(0x7e22ce, 0.4, 0.12);
+      const pcbRed = mat(0xb91c1c, 0.42, 0.1);
+      const pcbBlack = mat(0x0f172a, 0.4, 0.15);
+      const metalSilver = mat(0xcbd5e1, 0.25, 0.88);
+      const metalDark = mat(0x1e293b, 0.35, 0.8);
+      const chipBlack = mat(0x111827, 0.5, 0.1);
+      const brass = mat(0xd97706, 0.3, 0.85);
+      const plasticYellow = mat(0xfacc15, 0.4, 0.05);
+      const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.65, roughness: 0.08 });
+
+      // --- [EXISTING] ESP32-S3 + Red IO Expansion Shield (Center-Front Bus Hub) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 1.00, 0.04, 0.84, pcbRed, 0, 1.05, -2.02); // Expansion Shield Red
+        addBox(g, 0.86, 0.04, 0.44, pcbBlack, 0, 1.15, -2.02); // ESP32-S3 DevKitC-1
+        addBox(g, 0.34, 0.06, 0.30, metalSilver, -0.22, 1.19, -2.02); // WROOM-1 shield
+        addBox(g, 0.12, 0.05, 0.16, metalSilver, 0.38, 1.18, -2.02); // USB-C
+        addBox(g, 0.07, 0.04, 0.07, mat(0x22c55e, 0.2, 0.1, { emissive: 0x16a34a, emissiveIntensity: 0.9 }), 0.1, 1.19, -1.90); // WS2812
+        scene.add(g);
+        registerPart('esp32_s3', {
+          name: 'ESP32-S3-DevKitC-1 + Shield Đỏ [Trục Giữa]',
+          category: 'existing',
+          pins: 'ADC1(3..8), 1-Wire(6), I2C(1,2), SPI(11..15,21), UART1(17,18), UART2(41,42), PWM(9,10,12,16,34,40,43)',
+          power: '5V ổn áp từ Buck #1 + nguồn nội 3.3V',
+          desc: 'Đặt tại trung tâm phía trước hộp IP67 giúp dây tín hiệu tỏa ngắn nhất sang 3 hướng: RF/Analog bên trái, IMU/Pin ở giữa và Nguồn/Cầu H bên phải. Tích hợp Wi-Fi Direct 20 Hz qua UDP 4210 & HTTP API (/api/live, /api/joy) để điều khiển trực tiếp và theo dõi telemetry độ trễ thấp.',
+          note: 'Nếu dùng bản N16R8 có Octal PSRAM cần dời chân siêu âm khỏi GPIO 35-37 bằng #ifndef trong config_pins.h.'
+        }, g, [0, 1.15, -2.02], [2.4, 2.2, 2.2], [0, 0.9, 0]);
+      }
+
+      // --- [EXISTING] LoRa Ra-02 SX1278 + High Mast Whip Antenna (Left Clean RF Zone) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.56, 0.04, 0.48, pcbBlue, -1.40, 1.06, -1.65);
+        addBox(g, 0.34, 0.06, 0.34, metalSilver, -1.40, 1.10, -1.65); // SX1278 shield
+        addCyl(g, 0.05, 0.05, 0.16, brass, -1.68, 1.14, -1.65); // SMA connector
+        // Tall 433MHz whip antenna mounted on rear-left gantry post above solar panel!
+        addCyl(g, 0.06, 0.06, 0.14, brass, -2.55, 3.24, 2.20);
+        addCyl(g, 0.05, 0.07, 1.25, chipBlack, -2.55, 3.92, 2.20);
+        scene.add(g);
+        registerPart('lora_ra02', {
+          name: 'Module LoRa Ra-02 + Ăng-ten Mái Cao 433 MHz [Khu RF Trái]',
+          category: 'existing',
+          pins: 'NSS=15, SCK=11, MISO=13, MOSI=14, RST=21, DIO0=-1 (SPI Polling)',
+          power: '3.3V sạch (tối đa +20 dBm PA_BOOST)',
+          desc: 'Module đặt tại dải RF sạch bên trái tách xa dòng xung động cơ; ăng-ten roi đưa lên đỉnh trụ sau-trái vượt cao hơn tấm pin mặt trời để phát sóng 360° không bị khung nhôm che chắn.',
+          note: 'Cáp đồng trục mảnh nối từ cổng SMA trong hộp ra trụ mái sau-trái.'
+        }, g, [-1.40, 1.25, -1.65], [2.6, 2.2, 2.6], [-0.9, 1.0, -0.3]);
+      }
+
+      // --- [EXISTING] SIM 4G LTE A7680C + Right-Pillar Patch Antenna (Left Clean RF Zone) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.68, 0.04, 0.56, pcbBlue, -1.40, 1.06, -0.82);
+        addBox(g, 0.40, 0.07, 0.40, metalSilver, -1.40, 1.11, -0.82); // A7680C chip
+        // 4G patch antenna mounted cleanly on outer surface of front-right pillar (outside 0.11 radius pipe)
+        addBox(g, 0.06, 0.62, 0.18, chipBlack, 2.68, 2.35, -2.50);
+        addBox(g, 0.07, 0.14, 0.14, mat(0xef4444, 0.4, 0.1), 2.69, 2.52, -2.50); // Red 4G badge
+        scene.add(g);
+        registerPart('sim_a7680c', {
+          name: 'Module SIM 4G LTE A7680C [Khu RF Trái]',
+          category: 'existing',
+          pins: 'UART2: TX2=GPIO 41 -> RXD, RX2=GPIO 42 <- TXD (115200 baud)',
+          power: 'Nhánh riêng Buck #3 (4.2V – 5.0V / 3A) + tụ 1000µF',
+          desc: 'Đặt cạnh LoRa ở dải RF trái; ăng-ten dán 4G đưa sang trụ trước-phải nhằm cách ly vật lý khỏi ăng-ten LoRa 433 MHz, giảm suy hao giao thoa giữa 2 băng tần.',
+          note: 'Kênh dự phòng tự bật sau > 5.0s mất LoRa; cấp nguồn riêng từ Buck #3.'
+        }, g, [-1.40, 1.15, -0.82], [2.4, 1.8, 2.2], [-0.9, 0.9, 0.2]);
+      }
+
+      // --- [EXISTING] GPS NEO-6M + Ceramic Antenna atop Front-Left Gantry Post (Clear Sky) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.44, 0.06, 0.44, metalDark, -2.55, 3.24, -2.50);
+        addBox(g, 0.40, 0.04, 0.40, pcbBlue, -2.55, 3.29, -2.50);
+        addBox(g, 0.34, 0.08, 0.34, mat(0xd6b88d, 0.6, 0.05), -2.55, 3.35, -2.50); // Ceramic antenna skyward
+        scene.add(g);
+        registerPart('gps_neo6m', {
+          name: 'GPS NEO-6M (Đỉnh Trụ Trước-Trái Thoáng Trời)',
+          category: 'existing',
+          pins: 'UART1: TX1=GPIO 17 -> RX, RX1=GPIO 18 <- TX (9600 baud)',
+          power: '3.3V / 5V từ Buck #1',
+          desc: 'Được đưa lên đỉnh trụ trước-trái bên ngoài vùng che khuất của tấm pin mặt trời, giúp ăng-ten gốm hướng thẳng bầu trời 180° để khóa vệ tinh nhanh và ổn định HDOP <= 3.0.',
+          note: 'Nếu đặt dưới tấm pin mặt trời sẽ bị phản xạ đa đường và mất vệ tinh.'
+        }, g, [-2.55, 3.32, -2.50], [2.2, 1.6, 2.2], [-0.4, 0.8, -0.4]);
+      }
+
+      // --- [EXISTING] Battery LiPo 3S 5200mAh (Exact Longitudinal Center of Gravity) + Fuse + E-Stop ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.68, 0.34, 1.15, mat(0x1d4ed8, 0.45, 0.1), 0.0, 1.18, -0.18); // Centered 3S LiPo pack
+        addBox(g, 0.16, 0.12, 0.20, plasticYellow, 0.38, 1.10, -0.35); // XT60 side exit
+        addBox(g, 0.18, 0.12, 0.14, mat(0xeab308, 0.35, 0.2), 0.72, 1.10, -0.25); // 20A Fuse
+        // Red E-Stop mushroom button on outer right wall of IP67 box
+        addBox(g, 0.22, 0.24, 0.24, plasticYellow, 2.15, 1.32, -0.25);
+        addCyl(g, 0.11, 0.09, 0.14, mat(0xdc2626, 0.35, 0.05), 2.30, 1.32, -0.25, 0, 0, Math.PI / 2);
+        scene.add(g);
+        registerPart('battery_3s', {
+          name: 'Pin LiPo 3S (5200 mAh) + Cầu chì 20A + E-Stop [Trọng Tâm Giữa]',
+          category: 'existing',
+          pins: 'Đo áp qua cầu phân áp 33kΩ/10kΩ -> GPIO 3 (ADC1_CH2)',
+          power: '11.1V – 12.6V DC (Đặt dọc trục giữa cân bằng 2 mạn)',
+          desc: 'Khối nặng nhất (~400g) được đặt dọc chính giữa đáy hộp (x=0) để cân bằng hoàn toàn trọng tâm ngang và đối trọng với cụm tời/motor ở đuôi. Cầu chì 20A & nút E-Stop đặt ngay cạnh mạn phải.',
+          note: 'Bảo vệ 4 tầng (3.40V -> 3.26V RTH -> 3.15V cắt tải -> 3.10V Deep Sleep).'
+        }, g, [0.1, 1.20, -0.18], [2.8, 2.2, 2.8], [0, 0.85, 0.2]);
+      }
+
+      // --- [EXISTING] 3x Buck DC-DC (LM2596S + Voltmeter) Stacked along Right Power Zone ---
+      {
+        const g = new THREE.Group();
+        [-1.52, -1.05, -0.58].forEach((bz, idx) => {
+          addBox(g, 0.62, 0.04, 0.38, idx === 2 ? pcbRed : pcbBlue, 1.38, 1.05, bz);
+          addCyl(g, 0.09, 0.09, 0.12, chipBlack, 1.24, 1.12, bz); // Inductor
+          addBox(g, 0.20, 0.08, 0.12, mat(0xef4444, 0.2, 0.1, { emissive: 0x991b1b, emissiveIntensity: 0.5 }), 1.52, 1.10, bz);
+        });
+        scene.add(g);
+        registerPart('buck_boost_power', {
+          name: 'Hệ 3 Mạch Buck (LM2596S) + Boost DC-DC [Dải Nguồn Phải]',
+          category: 'existing',
+          pins: 'Buck #1 Logic (5V/2A) • Buck #2 Servo (5–6V/5A) • Buck #3 SIM 4G (4.2–5V/3A)',
+          power: 'Đầu vào từ Pin 3S qua cầu chì 20A & E-Stop',
+          desc: 'Xếp thẳng hàng theo trục dọc bên phải ngay cạnh cực nguồn pin, tách biệt hoàn toàn cuộn cảm xung đóng cắt khỏi dải cảm biến Analog & RF bên trái.',
+          note: 'Giữ khoảng thoáng tản nhiệt giữa 3 bo mạch và gắn tụ lọc 1000µF.'
+        }, g, [1.38, 1.1, -1.05], [2.6, 2.2, 2.6], [0.9, 0.8, 0]);
+      }
+
+      // --- [EXISTING] ACS712 20A (Power Zone Right) + Analog Divider Array (Clean Zone Rear-Left) ---
+      {
+        const g = new THREE.Group();
+        // ACS712 in right power strip right before BTS7960/L298N
+        addBox(g, 0.40, 0.04, 0.26, pcbBlue, 1.55, 1.06, -0.05);
+        addBox(g, 0.13, 0.06, 0.13, chipBlack, 1.55, 1.10, -0.05);
+        addBox(g, 0.14, 0.11, 0.14, mat(0x16a34a, 0.4, 0.1), 1.68, 1.12, -0.05);
+        // Divider & PH-4502C clean analog signal conditioning at rear-left closest to moonpool
+        addBox(g, 0.68, 0.03, 0.26, mat(0xd97706, 0.6, 0.05), -1.35, 1.05, 0.38);
+        scene.add(g);
+        registerPart('acs712_dividers', {
+          name: 'Cảm biến dòng ACS712 (Phải) & Bo Phân Áp/pH Sạch (Sau-Trái)',
+          category: 'existing',
+          pins: 'ACS712 -> GPIO 8 (A3 ADS1115) • Pin 3S 33k/10k -> GPIO 3 • pH/TDS/NTU phân áp 10k/20k',
+          power: '5V (mọi ngõ ra hạ về <= 3.3V bảo vệ ADC ESP32-S3)',
+          desc: 'ACS712 đặt trực tiếp trên nhánh nguồn 12V bên phải trước cầu H để bắt kẹt chân vịt (> 2.80A), trong khi bo phân áp & PH-4502C đặt tại góc sau-trái sát giếng thả tời cho dây đầu dò ngắn nhất.',
+          note: 'Tách riêng vị trí đo dòng lớn và mạch điều hòa tín hiệu yếu.'
+        }, g, [-1.35, 1.1, 0.38], [2.8, 2.2, 2.8], [0.3, 0.9, 0.4]);
+      }
+
+      // --- [EXISTING] MPU6050 6-Axis IMU (Exact Geometric Center of Hull) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.28, 0.03, 0.22, pcbBlue, 0.0, 1.05, -1.08);
+        addBox(g, 0.08, 0.03, 0.08, chipBlack, 0.0, 1.08, -1.08);
+        scene.add(g);
+        registerPart('mpu6050', {
+          name: 'Cảm biến quán tính 6 trục MPU6050 (Đúng Tâm Hình Học)',
+          category: 'existing',
+          pins: 'I2C chung: SDA=GPIO 1, SCL=GPIO 2 (ADDR = 0x68)',
+          power: '3.3V',
+          desc: 'Gắn phẳng ngay tâm hình học phao trên trục dọc giữa để triệt tiêu sai số gia tốc ly tâm khi phao rẽ hướng, hỗ trợ đo Roll/Pitch 3D & cảnh báo lật > 60°.',
+          note: 'Bề mặt chip song song tuyệt đối với mặt sàn phao (trục Z hướng lên +1g).'
+        }, g, [0.0, 1.08, -1.08], [1.8, 1.8, 1.8], [0, 0.7, 0]);
+      }
+
+      // --- [EXISTING] GY-271 3-Axis Compass on Front-Left Anti-EMI Mast (Farthest from Motor & 12V) ---
+      {
+        const g = new THREE.Group();
+        addCyl(g, 0.04, 0.05, 1.08, mat(0xf1f5f9, 0.4, 0.05), -1.65, 1.38, -3.22); // Front-left mast
+        addBox(g, 0.28, 0.24, 0.04, pcbBlue, -1.65, 1.96, -3.22);
+        addBox(g, 0.08, 0.08, 0.03, chipBlack, -1.65, 1.96, -3.19);
+        scene.add(g);
+        registerPart('gy271_compass', {
+          name: 'La bàn 3 trục GY-271 (Cột Chống Nhiễu Từ Trước-Trái)',
+          category: 'existing',
+          pins: 'I2C chung: SDA=GPIO 1, SCL=GPIO 2 (Tự nhận 0x0D hoặc 0x1E)',
+          power: '3.3V',
+          desc: 'Đặt trên cọc nâng cao ở góc trước-trái, đạt khoảng cách tối đa khỏi động cơ đẩy 775 ở đuôi (> 65 cm) và tránh xa bó dây dòng 12V bên mạn phải.',
+          note: 'Vị trí lý tưởng để góc phương vị 0–360° không bị trôi khi tăng ga động cơ.'
+        }, g, [-1.65, 1.92, -3.22], [2.2, 1.8, 2.2], [-0.4, 0.9, -0.6]);
+      }
+
+      // --- [EXISTING] L298N H-Bridge (Rear-Right Power Exit Zone) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.50, 0.04, 0.48, pcbRed, 0.82, 1.06, 0.34);
+        addBox(g, 0.34, 0.26, 0.16, metalDark, 0.82, 1.21, 0.34);
+        addBox(g, 0.26, 0.12, 0.14, mat(0x2563eb, 0.4, 0.1), 0.82, 1.12, 0.14);
+        scene.add(g);
+        registerPart('l298n', {
+          name: 'Mạch cầu H L298N [Góc Động Lực Sau-Phải]',
+          category: 'existing',
+          pins: 'Kênh A Trái: ENA=16, IN1=40, IN2=12 • Kênh B Phải: ENB=10, IN3=43, IN4=34 (LEDC 5kHz)',
+          power: '12V từ Pin 3S qua ACS712 bên phải',
+          desc: 'Điều khiển độc lập 2 kênh cầu H (Kênh A Trái + Kênh B Phải) cho cặp động cơ đẩy vi sai với dead-time 220ms độc lập từng kênh khi đảo chiều và đường cong tăng tốc mượt S-Curve 50Hz. Đặt ngay góc sau-phải cạnh cửa thoát dây, tách xa hoàn toàn khu đo pH/TDS ở góc sau-trái.',
+          note: 'Bật USE_DUAL_MOTOR_L298N=1 (giới hạn an toàn 65% PWM mỗi kênh) hoặc chuyển qua BTS7960 43A cho 1 motor công suất lớn.'
+        }, g, [0.82, 1.18, 0.34], [2.2, 1.8, 2.2], [0.5, 0.8, 0.6]);
+      }
+
+      // --- [NEW] BTS7960 43A High-Power H-Bridge + TVS SMBJ15A (Rear-Right Power Exit Zone) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.62, 0.04, 0.50, pcbGreen, 1.48, 1.06, 0.34);
+        addBox(g, 0.56, 0.30, 0.34, metalSilver, 1.48, 1.23, 0.34);
+        addBox(g, 0.48, 0.13, 0.14, mat(0x16a34a, 0.4, 0.1), 1.48, 1.13, 0.53);
+        scene.add(g);
+        registerPart('bts7960', {
+          name: 'Cầu H công suất BTS7960 43A + TVS SMBJ15A [Sau-Phải - MỚI]',
+          category: 'new',
+          pins: 'Dùng chung chân PWM/IN1/IN2 (bật -DUSE_BTS7960_DRIVER=1)',
+          power: '12V trực tiếp từ ACS712 tới 43A',
+          desc: 'Lắp ngay sát thành sau-phải của hộp IP67 để tản nhiệt nhanh và rút ngắn dây 12V xuống motor đẩy 775 ở đuôi tàu.',
+          note: 'Mở 100% PWM (255/255) kèm diode TVS dập xung cảm ứng.'
+        }, g, [1.48, 1.20, 0.34], [2.2, 1.8, 2.2], [0.9, 1.0, 0.6]);
+      }
+
+      // --- [NEW] ADS1115 16-Bit ADC (0x48) (Rear-Left Clean Analog Zone) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.38, 0.04, 0.28, pcbPurple, -1.06, 1.06, 0.02);
+        addBox(g, 0.12, 0.04, 0.12, chipBlack, -1.06, 1.10, 0.02);
+        scene.add(g);
+        registerPart('ads1115', {
+          name: 'ADC 16-bit vi sai ADS1115 (0x48) [Khu Analog Sạch - MỚI]',
+          category: 'new',
+          pins: 'I2C: SDA=GPIO 1, SCL=GPIO 2 • A0=pH, A1=TDS, A2=NTU, A3=ACS712',
+          power: '3.3V (dải đo ±4.096V)',
+          desc: 'Bố trí ngay góc sau-trái cạnh cụm MOSFET cách ly và bo phân áp, tạo cụm thu thập Analog siêu sạch sát rãnh thả tời và tránh xa hoàn toàn nhiễu từ cầu H bên phải.',
+          note: 'Rút ngắn tối đa chiều dài dây tín hiệu analog mV từ đầu dò.'
+        }, g, [-1.06, 1.08, 0.02], [2.0, 1.8, 2.0], [-0.5, 1.0, 0.2]);
+      }
+
+      // --- [NEW] Dual MOSFET Power Isolation Board (Rear-Left Clean Analog Zone) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.50, 0.04, 0.34, pcbGreen, -1.62, 1.06, 0.02);
+        [-0.14, 0.0, 0.14].forEach(ox => {
+          addBox(g, 0.09, 0.11, 0.06, chipBlack, -1.62 + ox, 1.13, 0.02);
+        });
+        scene.add(g);
+        registerPart('mosfet_iso', {
+          name: 'Cụm 3× MOSFET Cách Ly Nguồn pH/TDS & Cắt CAM [Sau-Trái - MỚI]',
+          category: 'new',
+          pins: '-D PIN_PH_PWR_EN, -D PIN_TDS_PWR_EN, -D PIN_CAM_PWR_EN',
+          power: 'Đóng cắt nguồn luân phiên pH/TDS và cắt nguồn Camera khi pin < 30%',
+          desc: 'Đặt cạnh ADS1115 ở dải sạch sau-trái để ngắt hẳn điện đầu dò TDS khi đang đọc điện cực thủy tinh pH, triệt tiêu dòng rò vòng đất.',
+          note: 'Cáp cảm biến từ lồng tời đi qua lỗ kín nước góc sau-trái vào thẳng cụm mạch này.'
+        }, g, [-1.62, 1.12, 0.02], [2.0, 1.8, 2.0], [-0.9, 1.1, 0.2]);
+      }
+
+      // --- [NEW] 2x INA219 Current/Power Monitors (Front-Right Solar Entry Corner) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.36, 0.04, 0.30, pcbPurple, 1.42, 1.06, -2.48); // 0x40 Solar
+        addBox(g, 0.36, 0.04, 0.30, pcbPurple, 1.42, 1.06, -2.05); // 0x41 Boost
+        addBox(g, 0.12, 0.04, 0.08, chipBlack, 1.42, 1.10, -2.48);
+        addBox(g, 0.12, 0.04, 0.08, chipBlack, 1.42, 1.10, -2.05);
+        scene.add(g);
+        registerPart('ina219_pair', {
+          name: 'Cặp cảm biến công suất INA219 (0x40 Solar & 0x41 Boost) [Trước-Phải - MỚI]',
+          category: 'new',
+          pins: 'I2C chung: SDA=GPIO 1, SCL=GPIO 2 (ADDR 0x40 & 0x41)',
+          power: '3.3V (shunt 0.1Ω đo dòng tấm Solar & nhánh Boost)',
+          desc: 'Đặt ngay tại góc trước-phải phía dưới trụ dẫn dây tấm pin mặt trời đi xuống và nằm đầu hàng cột Buck DC-DC, tiện đi dây công suất và bus I2C.',
+          note: 'Xuất công suất thực tế từng khối cho Thực nghiệm 06.'
+        }, g, [1.42, 1.08, -2.26], [2.2, 1.8, 2.2], [0.9, 1.0, -0.5]);
+      }
+
+      // --- [NEW] IP67 Water Leak Sensor Electrodes (Rear-Center Lowest Drainage Point) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.40, 0.02, 0.14, pcbGreen, 0.0, 1.02, 0.48);
+        [-0.12, 0.12].forEach(lx => addCyl(g, 0.025, 0.025, 0.06, brass, lx, 1.04, 0.48));
+        scene.add(g);
+        registerPart('leak_sensor', {
+          name: 'Điện cực Phát hiện Rò Nước IP67 (Điểm Trũng Giữa-Sau) [MỚI]',
+          category: 'new',
+          pins: '-D PIN_LEAK_SENSOR (INPUT_PULLUP Active-LOW)',
+          power: '3.3V nội kéo lên',
+          desc: 'Đặt sát mép sau trục giữa hộp (nơi nước thường tụ trước nhất nếu gioăng hoặc lỗ cáp giếng tời bị thấm), phát cảnh báo tức thì khi phát hiện ẩm.',
+          note: 'Cách xa pin LiPo nhưng cùng vùng giữa để phát hiện sớm rò rỉ từ phía tời.'
+        }, g, [0, 1.04, 0.48], [1.8, 1.6, 1.8], [0, 0.7, 0.3]);
+      }
+
+      // --- [NEW] Dual Differential DC 775 Thrusters + Waterproof Shafts + 3-Blade Propellers (L298N) ---
+      {
+        const g = new THREE.Group();
+        [-2.55, 2.55].forEach(px => {
+          const thr = new THREE.Group();
+          thr.position.set(px, -0.05, 4.18);
+
+          // Bracket clamped to rear pontoon end cap and rear PVC frame crossbar (z = 3.50, y = 0.72)
+          addBox(thr, 0.24, 0.82, 0.18, metalDark, 0, 0.38, -0.62);
+          addBox(thr, 0.28, 0.20, 0.56, metalDark, 0, 0.28, -0.32);
+          addCyl(thr, 0.27, 0.27, 0.16, metalDark, 0, 0, -0.10, Math.PI / 2, 0, 0);
+
+          // 775 Motor housing + rear cap
+          addCyl(thr, 0.22, 0.22, 0.66, metalSilver, 0, 0, 0.0, Math.PI / 2, 0, 0);
+          addCyl(thr, 0.20, 0.20, 0.08, chipBlack, 0, 0, 0.35, Math.PI / 2, 0, 0);
+
+          // Waterproof shaft seal + propeller shaft
+          addCyl(thr, 0.05, 0.05, 0.42, brass, 0, 0, 0.56, Math.PI / 2, 0, 0);
+          addCyl(thr, 0.035, 0.035, 0.54, metalSilver, 0, 0, 0.64, Math.PI / 2, 0, 0);
+
+          // Rotating 3-blade propeller
+          const propGrp = new THREE.Group();
+          propGrp.position.set(0, 0, 0.88);
+          addCyl(propGrp, 0.09, 0.07, 0.16, brass, 0, 0, 0, Math.PI / 2, 0, 0);
+          for (let b = 0; b < 3; b++) {
+            const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.12), mat(0xf59e0b, 0.35, 0.3));
+            const ang = (b * Math.PI * 2) / 3;
+            blade.position.set(Math.cos(ang) * 0.20, Math.sin(ang) * 0.20, 0);
+            blade.rotation.z = ang;
+            blade.rotation.x = px < 0 ? 0.45 : -0.45;
+            propGrp.add(blade);
+          }
+          thr.add(propGrp);
+          if (px < 0) animRefs.propellerL = propGrp;
+          else animRefs.propellerR = propGrp;
+
+          g.add(thr);
+        });
+
+        scene.add(g);
+        registerPart('dual_thrusters_l298n', {
+          name: 'Cặp 2 Động cơ Đẩy Vi sai L298N (Trái + Phải) [MỚI]',
+          category: 'new',
+          pins: 'Kênh A Trái: ENA=16, IN1=40, IN2=12 • Kênh B Phải: ENB=10, IN3=43, IN4=34',
+          power: '12V từ L298N 2 kênh (tối đa 2A/kênh, giới hạn an toàn 65% PWM mỗi mạn)',
+          desc: 'Hai động cơ DC 775 12V + trục chân vịt chống nước + chân vịt 3 cánh gắn đối xứng ngay sau nắp đuôi 2 phao PVC trái/phải (x=±2.55, y=-0.05, z=+4.18). Điều hướng lái vi sai (USE_DUAL_MOTOR_L298N=1) bằng chênh lệch tốc độ/chiều quay 2 chân vịt, loại bỏ hoàn toàn servo lái MG90S giữa đuôi và nhường GPIO 10 từ servo lái sang ENB Motor Phải.',
+          note: 'Cho phép xoay tại chỗ bán kính bằng 0, hỗ trợ dead-time 220ms độc lập từng kênh và gia tốc S-Curve 50Hz.'
+        }, g, [0, 0.1, 4.45], [4.2, 2.2, 4.2], [0, 0, 1.0]);
+      }
+
+      // --- [EXISTING] Winch Servo MG996R + CT2 Top Limit + [NEW] AS5600 Encoder ---
+      {
+        const winchTopGrp = new THREE.Group();
+        // Gantry arch over U-cutout moonpool (z = 2.25)
+        addBox(winchTopGrp, 2.15, 0.10, 0.16, metalDark, 0, 1.55, 2.25);
+        addBox(winchTopGrp, 0.10, 0.72, 0.16, metalDark, -1.02, 1.20, 2.25);
+        addBox(winchTopGrp, 0.10, 0.72, 0.16, metalDark, 1.02, 1.20, 2.25);
+        // MG996R 360° Servo
+        addBox(winchTopGrp, 0.42, 0.40, 0.22, chipBlack, -0.38, 1.55, 2.25);
+        // Cable spool
+        const spool = addCyl(winchTopGrp, 0.20, 0.20, 0.34, mat(0x94a3b8, 0.4, 0.3), 0, 1.55, 2.25, 0, 0, Math.PI / 2);
+        animRefs.spoolMesh = spool;
+        // CT2 Top Home switch (GPIO 39)
+        addBox(winchTopGrp, 0.22, 0.12, 0.10, mat(0xdc2626, 0.4, 0.1), 0.25, 1.02, 2.25);
+        scene.add(winchTopGrp);
+        registerPart('winch_servo_ct2', {
+          name: 'Cụm Tời 360° MG996R + Công tắc gốc CT2',
+          category: 'existing',
+          pins: 'Servo tời=GPIO 9 (50Hz) • CT2 Home=GPIO 39 (INPUT_PULLUP ngắt 45ms)',
+          power: '5–6V / 5A từ Buck #2 riêng biệt',
+          desc: 'Đặt ngang qua rãnh chữ U phía sau tấm sàn để nâng hạ lồng 4 cảm biến theo 3 tầng sâu (0.3m / 1.0m / 1.8m). Khi lồng lên chạm CT2 sẽ dừng ngay chống đứt cáp.',
+          note: 'Giới hạn timeout mỗi hành trình 25s và tự bù thời gian theo điện áp pin thật.'
+        }, winchTopGrp, [0, 1.45, 2.25], [2.6, 1.8, 2.6], [0, 0.9, 0]);
+
+        // [NEW] AS5600 Magnetic Encoder coaxially mounted on spool
+        const encGrp = new THREE.Group();
+        addBox(encGrp, 0.24, 0.24, 0.04, pcbGreen, 0.24, 1.55, 2.25);
+        addCyl(encGrp, 0.06, 0.06, 0.06, metalSilver, 0.19, 1.55, 2.25, 0, 0, Math.PI / 2);
+        scene.add(encGrp);
+        registerPart('as5600_encoder', {
+          name: 'Encoder từ AS5600 (0x36) đo vòng tời [MỚI]',
+          category: 'new',
+          pins: 'I2C chung: SDA=GPIO 1, SCL=GPIO 2 (ADDR = 0x36)',
+          power: '3.3V',
+          desc: 'Đo trực tiếp góc quay và số vòng trục cuốn cáp của tang tời, thay thế ước lượng theo thời gian nhằm tăng độ chính xác độ sâu tầng đo 0.3m/1.0m/1.8m.',
+          note: 'Gắn đồng trục với nam châm đường kính trên đầu trục tang tời.'
+        }, encGrp, [0.24, 1.55, 2.25], [1.8, 1.4, 1.8], [0.5, 1.0, 0]);
+      }
+
+      // --- Winch Cable + Submerged Sensor Cage (Water Probes + CT1 + MS5837 + Optical DO) ---
+      {
+        const cableGeo = new THREE.CylinderGeometry(0.018, 0.018, 1.0, 8);
+        const cableMesh = new THREE.Mesh(cableGeo, mat(0xe2e8f0, 0.5, 0.2));
+        scene.add(cableMesh);
+        animRefs.cableMesh = cableMesh;
+
+        // Cage group at x=0, z=2.25, y controlled by winchSlider
+        const cage = new THREE.Group();
+        cage.position.set(0, 1.55 - 0.85, 2.25);
+        scene.add(cage);
+        animRefs.cageGroup = cage;
+
+        // Stainless protective cage frame
+        const cageMat = mat(0x94a3b8, 0.35, 0.75);
+        addCyl(cage, 0.44, 0.44, 0.04, cageMat, 0, 0.36, 0); // Top ring
+        addCyl(cage, 0.44, 0.44, 0.04, cageMat, 0, -0.32, 0); // Bottom ring
+        [[-0.38, 0], [0.38, 0], [0, -0.38], [0, 0.38]].forEach(([rx, rz]) => {
+          addCyl(cage, 0.025, 0.025, 0.68, cageMat, rx, 0.02, rz);
+        });
+
+        // [EXISTING] 4 Water Quality Probes + PH-4502C & CT1 Bottom Switch
+        const probesGrp = new THREE.Group();
+        // pH glass probe E-201-C
+        addCyl(probesGrp, 0.06, 0.06, 0.48, mat(0x0284c7, 0.35, 0.1), -0.18, 0.04, -0.14);
+        addCyl(probesGrp, 0.045, 0.045, 0.10, glassMat, -0.18, -0.22, -0.14);
+        // TDS 2 titanium pins
+        addBox(probesGrp, 0.10, 0.28, 0.05, mat(0x0f172a, 0.4, 0.1), 0.18, 0.10, -0.14);
+        addCyl(probesGrp, 0.015, 0.015, 0.18, metalSilver, 0.15, -0.10, -0.14);
+        addCyl(probesGrp, 0.015, 0.015, 0.18, metalSilver, 0.21, -0.10, -0.14);
+        // Turbidity NTU infrared 940nm U-slot
+        addBox(probesGrp, 0.16, 0.26, 0.12, mat(0x334155, 0.5, 0.1), -0.16, 0.02, 0.16);
+        // DS18B20 stainless probe
+        addCyl(probesGrp, 0.03, 0.03, 0.38, metalSilver, 0.18, 0.0, 0.16);
+        // CT1 bottom mud limit switch
+        addBox(probesGrp, 0.24, 0.06, 0.12, mat(0xef4444, 0.4, 0.1), 0.0, -0.35, 0.0);
+        cage.add(probesGrp);
+
+        registerPart('water_probes_ct1', {
+          name: 'Lồng 4 Cảm Biến Nước (pH/TDS/NTU/DS18B20) + CT1 Đáy Bùn',
+          category: 'existing',
+          pins: 'pH=GPIO 7 (hoặc ADS A0) • TDS=GPIO 4 • NTU=GPIO 5 • DS18B20=GPIO 6 (4.7kΩ) • CT1=GPIO 38',
+          power: '5V/3.3V qua MOSFET cách ly + chia áp bảo vệ',
+          desc: 'Đo 4 thông số nước tại 3 tầng (0.3m, 1.0m, 1.8m), xử lý bằng Kalman 1D + lọc bọt khí RTCA + hiệu chuẩn pH 3 điểm (4.01/6.86/9.18) có cảnh báo trôi điện cực. Công tắc CT1 dưới đáy tự nhấc 5cm khi chạm bùn.',
+          note: 'Kéo thanh trượt "Hạ tời" ở thanh dưới để xem lồng cảm biến chìm xuống rãnh chữ U.'
+        }, probesGrp, [0, 0.3, 2.25], [2.8, 1.8, 2.8]);
+
+        // [NEW] MS5837 Pressure Depth Sensor (0x76) on cage top
+        const msGrp = new THREE.Group();
+        addCyl(msGrp, 0.09, 0.09, 0.12, metalSilver, 0.0, 0.26, 0.0);
+        addBox(msGrp, 0.14, 0.04, 0.14, pcbGreen, 0.0, 0.32, 0.0);
+        cage.add(msGrp);
+        registerPart('ms5837_depth', {
+          name: 'Cảm biến áp suất thủy tĩnh MS5837 (0x76) [MỚI]',
+          category: 'new',
+          pins: 'I2C chung: SDA=GPIO 1, SCL=GPIO 2 (ADDR = 0x76)',
+          power: '3.3V (vỏ kín keo chống nước độ sâu cao)',
+          desc: 'Đo áp suất nước trực tiếp để tính độ sâu thực tế của lồng cảm biến tại các tầng 0.3m, 1.0m và 1.8m kể cả khi cáp bị dòng nước xô nghiêng.',
+          note: 'Firmware đã tích hợp sẵn driver MS5837 trên bus I2C chung.'
+        }, msGrp, [0, 0.6, 2.25], [2.2, 1.6, 2.2]);
+
+        // [NEW] Optical DO Probe (Roadmap $30-$50)
+        const optDoGrp = new THREE.Group();
+        addCyl(optDoGrp, 0.055, 0.055, 0.42, mat(0x16a34a, 0.35, 0.2), 0.0, 0.0, -0.26);
+        addCyl(optDoGrp, 0.06, 0.06, 0.07, mat(0x22d3ee, 0.2, 0.1), 0.0, -0.23, -0.26);
+        cage.add(optDoGrp);
+        registerPart('optical_do_probe', {
+          name: 'Đầu dò Oxy hòa tan Quang học Optical DO (Lộ trình nâng cấp) [MỚI]',
+          category: 'new',
+          pins: 'UART/RS485 Modbus hoặc Analog 0–3V vào kênh trống ADS1115',
+          power: '5V DC (chi phí tham khảo $30–$50 USD)',
+          desc: 'Giải pháp nâng cấp thay thế Virtual DO (hiện đang ước lượng theo định luật Henry), cho phép đo DO thật trong môi trường tảo nở hoa và nước thải COD/BOD cao.',
+          note: 'Đối chiếu trực tiếp sai số với Virtual DO bằng bộ thực nghiệm 01_virtual_do_validation.csv.'
+        }, optDoGrp, [0, 0.25, 2.0], [2.2, 1.6, 2.2]);
+      }
+
+      // --- [NEW] Symmetrical Sample & Clean Mini Pumps on Rear U-Wings ---
+      {
+        const g = new THREE.Group();
+        addCyl(g, 0.14, 0.14, 0.38, mat(0x0ea5e9, 0.4, 0.1), -1.65, 1.08, 2.25, 0, 0, Math.PI / 2); // Clean pump (Left wing)
+        addCyl(g, 0.14, 0.14, 0.38, mat(0x22c55e, 0.4, 0.1), 1.65, 1.08, 2.25, 0, 0, Math.PI / 2);  // Sample pump (Right wing)
+        scene.add(g);
+        registerPart('pumps_sample_clean', {
+          name: 'Cặp Bơm Lấy Mẫu & Sục Rửa Đối Xứng 2 Cánh Sau [MỚI]',
+          category: 'new',
+          pins: '-D PIN_CLEAN_PUMP (sục 30s) • -D PIN_SAMPLE_PUMP (lấy mẫu 20s)',
+          power: '12V đóng cắt qua MOSFET từ góc sau',
+          desc: 'Đặt đối xứng trên hai cánh trái/phải của rãnh chữ U ngay cạnh giếng thả tời, giúp cân bằng trọng lượng 2 mạn và rút ngắn ống dẫn xuống lồng đo.',
+          note: 'Bơm trái sục rửa đầu dò pH; bơm phải lấy mẫu khi có điểm nóng QCVN.'
+        }, g, [-1.65, 1.08, 2.25], [3.2, 2.0, 3.0], [0, 0.7, 0.4]);
+      }
+
+      // --- [NEW] 3x Waterproof Ultrasonic JSN-SR04T Probes + Dry Front-Left Driver Boards ---
+      {
+        const g = new THREE.Group();
+        const makeWaterproofSonar = (x, y, z, ry) => {
+          const sg = new THREE.Group();
+          sg.position.set(x, y, z);
+          sg.rotation.y = ry;
+          addCyl(sg, 0.11, 0.11, 0.24, chipBlack, 0, 0, 0, Math.PI / 2, 0, 0);
+          addCyl(sg, 0.13, 0.13, 0.04, metalDark, 0, 0, -0.09, Math.PI / 2, 0, 0);
+          addCyl(sg, 0.095, 0.095, 0.02, metalSilver, 0, 0, -0.115, Math.PI / 2, 0, 0);
+          g.add(sg);
+        };
+        makeWaterproofSonar(0.62, 0.72, -3.56, 0);            // Front-right waterproof probe on front crossbar
+        makeWaterproofSonar(-2.66, 0.72, -1.10, Math.PI / 2); // Port midship probe
+        makeWaterproofSonar(2.66, 0.72, -1.10, -Math.PI / 2); // Starboard midship probe
+        // 3 JSN-SR04T driver PCBs kept dry at front-left inside IP67 box
+        [-1.72, -1.36, -1.00].forEach(bx => {
+          addBox(g, 0.28, 0.04, 0.22, pcbGreen, bx, 1.05, -2.45);
+          addCyl(g, 0.04, 0.04, 0.08, brass, bx, 1.09, -2.45);
+        });
+        scene.add(g);
+        registerPart('jsn_sr04t_3ch', {
+          name: '3× Siêu âm chống nước JSN-SR04T IP67 [MỚI]',
+          category: 'new',
+          pins: 'TRIG chung=GPIO 35 • ECHO F=36, L=37, R=47 (qua cầu phân áp 10k/20k)',
+          power: '5V • 3 mạch driver nằm khô ở góc trước-trái hộp IP67',
+          desc: 'Đầu dò mũi gắn trên thanh ống trước tránh tia LiDAR, 2 đầu dò hông gắn đối xứng giữa 2 mạn phao. 3 bo mạch driver xếp ngay góc trước-trái bên trong hộp kín.',
+          note: 'Phối hợp với LiDAR TFmini-Plus chính giữa mũi để loại vùng mù < 20 cm.'
+        }, g, [0, 0.90, -3.2], [4.2, 2.2, 4.2], [0, 0.5, -0.4]);
+      }
+
+      // --- [NEW] Waterproof LiDAR TFmini-Plus IP65 (Center-Bow Axis) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.42, 0.24, 0.30, chipBlack, 0.0, 1.04, -3.48);
+        addBox(g, 0.46, 0.05, 0.26, metalDark, 0.0, 0.90, -3.42);
+        addCyl(g, 0.065, 0.065, 0.05, mat(0x0f172a, 0.15, 0.4), -0.10, 1.04, -3.63, Math.PI / 2, 0, 0);
+        addCyl(g, 0.065, 0.065, 0.05, mat(0x0284c7, 0.1, 0.2, { emissive: 0x0ea5e9, emissiveIntensity: 0.7 }), 0.10, 1.04, -3.63, Math.PI / 2, 0, 0);
+        scene.add(g);
+
+        const beamMat = new THREE.MeshBasicMaterial({
+          color: 0x22d3ee, transparent: true, opacity: 0.24, side: THREE.DoubleSide
+        });
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.45, 3.2, 20, 1, true), beamMat);
+        cone.rotation.x = Math.PI / 2;
+        cone.position.set(0.0, 1.04, -5.24);
+        groups.lidarBeams.add(cone);
+
+        const coreRay = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.015, 0.015, 3.4, 8),
+          new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.75 })
+        );
+        coreRay.rotation.x = Math.PI / 2;
+        coreRay.position.set(0.0, 1.04, -5.34);
+        groups.lidarBeams.add(coreRay);
+
+        registerPart('lidar_tfmini', {
+          name: 'LiDAR Chống nước TFmini-Plus IP65 (Chính Giữa Mũi) [MỚI]',
+          category: 'new',
+          pins: 'I2C chung: SDA=GPIO 1, SCL=GPIO 2 (ADDR = 0x10, autoDetectTFminiPlus)',
+          power: '5V (< 0.7W, vỏ nhôm IP65)',
+          desc: 'Đặt ngay trục đối xứng chính giữa mũi tàu, hướng tia Laser thẳng dọc theo hướng di chuyển giúp phát hiện chính xác cọc, rác nổi và bù vùng mù < 20 cm cho JSN-SR04T.',
+          note: 'Nằm cao hơn mặt nước đủ để không bị sóng vỗ trực tiếp vào thấu kính.'
+        }, g, [0.0, 1.04, -3.48], [2.4, 1.6, 2.8], [0, 0.5, -0.8]);
+      }
+
+      // --- [EXISTING] AI-Thinker ESP32-CAM OV2640 (Center-Bow Elevated for Wide SAR View) ---
+      {
+        const g = new THREE.Group();
+        addCyl(g, 0.04, 0.05, 0.78, metalDark, 0.0, 1.32, -3.18); // Center camera riser post
+        const camHead = new THREE.Group();
+        camHead.position.set(0.0, 1.80, -3.20);
+        camHead.rotation.x = 0.16; // Tilted slightly downward toward water surface
+        addBox(camHead, 0.62, 0.44, 0.30, mat(0x334155, 0.4, 0.1), 0, 0, 0);
+        addBox(camHead, 0.44, 0.30, 0.04, chipBlack, 0, 0, -0.02);
+        addCyl(camHead, 0.08, 0.09, 0.14, chipBlack, 0, 0, -0.16, Math.PI / 2, 0, 0); // OV2640 lens
+        addBox(camHead, 0.08, 0.08, 0.03, mat(0xfef08a, 0.2, 0.1, { emissive: 0xfef08a, emissiveIntensity: 0.7 }), -0.18, 0.10, -0.14);
+        g.add(camHead);
+        scene.add(g);
+        registerPart('esp32_cam', {
+          name: 'Camera ESP32-CAM OV2640 (Trục Giữa Trên Cao Mũi)',
+          category: 'existing',
+          pins: 'XCLK=0, SIOD=26, SIOC=27, Flash=GPIO 4, cắt nguồn PIN_CAM_PWR_EN',
+          power: '5V / 2A riêng + tụ 1000µF chống Brownout',
+          desc: 'Nâng lên độ cao thoáng ngay trục giữa mũi và nghiêng nhẹ xuống mặt nước để tránh nước bắn vào ống kính, cho góc nhìn đối xứng phục vụ OmniVision AI nhận diện người gặp nạn.',
+          note: 'Tự ngắt nguồn qua MOSFET ở dải sau-trái khi pin xuống dưới 30% SOC.'
+        }, g, [0.0, 1.78, -3.20], [2.6, 1.8, 2.6], [0, 0.6, -0.7]);
+      }
+
+      // --- [EXISTING] Tactical 120dB Siren (Front-Right Bow) + CO2 Rescue Buoy (Outer Right Wing) ---
+      {
+        const g = new THREE.Group();
+        addCyl(g, 0.16, 0.12, 0.24, mat(0xdc2626, 0.4, 0.2), 1.55, 1.24, -3.22, -Math.PI / 2, 0, 0); // Front-right siren
+        addCyl(g, 0.12, 0.12, 0.48, metalSilver, 2.15, 1.02, 2.85, 0, 0, Math.PI / 2); // Right outer wing CO2 launcher
+        scene.add(g);
+        registerPart('siren_co2', {
+          name: 'Còi Báo Động 120dB (Trước-Phải) & Phao Cứu Sinh CO2 (Mạn Phải)',
+          category: 'existing',
+          pins: 'Còi=GPIO 46 (Alt 44) • CO2=GPIO 45 (Alt 48 khi bật -DUSE_SAFE_ALT_PINOUT)',
+          power: 'Kích qua MOSFET kéo xuống 10kΩ chống kẹt Strapping khi boot',
+          desc: 'Còi gắn góc trước-phải hướng thẳng ra phía trước để vang xa; ống kích phao CO2 đặt mép ngoài cánh phải đảm bảo bung phao cứu sinh thoáng hoàn toàn khỏi khung tời.',
+          note: 'Bắt buộc có trở kéo xuống GND 10kΩ trên GPIO 45/46 hoặc dùng chân Alt an toàn.'
+        }, g, [1.55, 1.24, -3.22], [3.2, 2.2, 3.2]);
+      }
+    }
+
+    // 5. Clean Routed Color-coded Wiring Harnesses (3-Zone Layout)
+    function addWire(pts, colorHex, r = 0.020) {
+      const vecs = pts.map(pt => new THREE.Vector3(pt[0], pt[1], pt[2]));
+      const curve = new THREE.CatmullRomCurve3(vecs);
+      const mesh = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 24, r, 8, false),
+        mat(colorHex, 0.4, 0.1)
+      );
+      groups.wires.add(mesh);
+    }
+
+    function buildAllWires() {
+      // Red: 12V Power & Solar (Right Zone & Center Battery)
+      addWire([[0.38, 1.12, -0.35], [0.72, 1.12, -0.25], [1.38, 1.09, -0.58]], 0xef4444, 0.024); // Bat -> Fuse -> Bucks
+      addWire([[0.72, 1.12, -0.25], [1.55, 1.10, -0.05], [1.48, 1.12, 0.34]], 0xef4444, 0.025); // Fuse -> ACS712 -> BTS7960
+      addWire([[1.48, 1.12, 0.34], [0.82, 1.12, 0.34]], 0xef4444, 0.024);                         // BTS7960/12V Rail -> L298N
+      addWire([[0.76, 1.12, 0.50], [0.10, 0.96, 1.10], [-1.75, 0.92, 1.55], [-2.35, 0.88, 2.95], [-2.55, 0.22, 4.10]], 0xef4444, 0.024); // L298N Ch.A -> Left 775 Thruster
+      addWire([[0.92, 1.12, 0.50], [1.75, 0.92, 1.55], [2.35, 0.88, 2.95], [2.55, 0.22, 4.10]], 0xef4444, 0.024);                        // L298N/BTS Ch.B -> Right 775 Thruster
+      addWire([[1.95, 3.30, -2.15], [1.95, 2.15, -2.48], [1.42, 1.08, -2.48]], 0xef4444, 0.022); // Solar -> INA219 (0x40)
+
+      // Orange: Regulated 5V/3.3V from Right Buck Stack to Hub, Winch & SIM
+      addWire([[1.12, 1.08, -1.52], [0.45, 1.12, -1.95]], 0xf97316, 0.020); // Buck #1 -> ESP32-S3
+      addWire([[1.12, 1.08, -1.05], [0.75, 1.10, 0.65], [-0.38, 1.48, 2.25]], 0xf97316, 0.020); // Buck #2 -> Winch
+      addWire([[1.12, 1.08, -0.58], [0.25, 1.10, -0.78], [-1.10, 1.10, -0.82]], 0xf97316, 0.020); // Buck #3 -> SIM 4G
+
+      // Green: I2C Bus (GPIO 1, 2) Hub -> MPU6050, GY-271, TFmini-Plus, INA219, ADS1115, AS5600
+      addWire([[0.0, 1.12, -1.62], [0.0, 1.08, -1.08]], 0x22c55e, 0.017); // S3 -> MPU6050
+      addWire([[-0.25, 1.12, -2.40], [-0.85, 1.18, -2.95], [-1.65, 1.92, -3.22]], 0x22c55e, 0.017); // S3 -> GY271
+      addWire([[0.0, 1.12, -2.42], [0.0, 1.05, -3.42]], 0x22c55e, 0.017); // S3 -> TFmini-Plus LiDAR
+      addWire([[0.48, 1.12, -2.15], [1.42, 1.08, -2.48], [1.42, 1.08, -2.05]], 0x22c55e, 0.017); // S3 -> 2x INA219
+      addWire([[-0.45, 1.12, -1.65], [-0.82, 1.08, -0.60], [-1.06, 1.08, 0.02]], 0x22c55e, 0.017); // S3 -> ADS1115
+      addWire([[-1.06, 1.08, 0.02], [-0.65, 1.08, 0.95], [0.24, 1.50, 2.25]], 0x22c55e, 0.017); // ADS -> AS5600
+
+      // Purple: SPI LoRa & Coax Cable to Rear-Left Roof Antenna
+      addWire([[-0.48, 1.12, -1.85], [-1.15, 1.10, -1.65]], 0xa855f7, 0.019);
+      addWire([[-1.68, 1.14, -1.65], [-2.50, 1.14, 1.25], [-2.55, 3.24, 2.20]], 0x9333ea, 0.016);
+
+      // Cyan: UART1 GPS (Front-Left Roof) & UART2 SIM 4G (+ Patch Antenna on Front-Right Post)
+      addWire([[-0.45, 1.12, -2.25], [-2.45, 1.35, -2.50], [-2.55, 3.24, -2.50]], 0x38bdf8, 0.017);
+      addWire([[-0.45, 1.12, -1.65], [-1.15, 1.10, -0.82]], 0x38bdf8, 0.017);
+      addWire([[-1.40, 1.12, -0.55], [0.55, 1.15, -2.70], [2.68, 2.25, -2.50]], 0x0284c7, 0.014);
+
+      // Yellow & Black: Clean Analog Probes, ESP32-CAM & JSN-SR04T Cables
+      addWire([[-1.35, 1.08, 0.38], [-0.95, 1.05, 1.35], [-0.10, 1.15, 2.20]], 0xeab308, 0.018); // Clean analog -> Winch probes
+      addWire([[0.0, 1.15, -2.42], [0.0, 1.75, -3.18]], 0xeab308, 0.017); // S3 -> ESP32-CAM
+      addWire([[-1.00, 1.08, -2.45], [0.62, 0.72, -3.50]], 0x1e293b, 0.017); // JSN Front
+      addWire([[-1.72, 1.08, -2.45], [-2.60, 0.78, -1.10]], 0x1e293b, 0.017); // JSN Left
+      addWire([[-1.36, 1.08, -2.45], [2.60, 0.78, -1.10]], 0x1e293b, 0.017);  // JSN Right
+    }
+
+    // 6. Handheld Ground Control Station (GCS) beside the buoy
+    function buildGcsStation() {
+      const g = new THREE.Group();
+      g.position.set(6.4, 0.35, 0.6);
+      g.rotation.y = -0.45;
+
+      // Stand base
+      addBox(g, 3.0, 0.14, 2.2, mat(0x1e293b, 0.6, 0.15), 0, -2.58, 0);
+      addCyl(g, 0.08, 0.12, 2.1, mat(0x475569, 0.4, 0.5), 0, -1.45, 0);
+
+      // Handheld Enclosure
+      addBox(g, 2.7, 0.55, 1.85, mat(0x1e293b, 0.45, 0.2), 0, -0.25, 0);
+      addBox(g, 2.58, 0.06, 1.72, mat(0x334155, 0.4, 0.25), 0, 0.04, 0); // Top faceplate
+
+      // 2.0" TFT Color Display (240x320)
+      addBox(g, 1.10, 0.05, 0.85, mat(0x020617, 0.2, 0.1), 0, 0.09, -0.22);
+      addBox(g, 0.96, 0.055, 0.72, mat(0x0ea5e9, 0.15, 0.1, { emissive: 0x0369a1, emissiveIntensity: 0.75 }), 0, 0.095, -0.22);
+
+      // Left & Right Analog Joysticks
+      [-0.92, 0.92].forEach(jx => {
+        addCyl(g, 0.18, 0.22, 0.14, mat(0x0f172a, 0.5, 0.1), jx, 0.12, -0.15);
+        addCyl(g, 0.05, 0.05, 0.18, mat(0x475569, 0.4, 0.3), jx, 0.24, -0.15);
+        addCyl(g, 0.20, 0.16, 0.07, mat(0x020617, 0.45, 0.1), jx, 0.33, -0.15);
+      });
+
+      // 7 Switches SW1..SW7 + 4 Pushbuttons BTN1..BTN4
+      for (let i = 0; i < 7; i++) {
+        addBox(g, 0.13, 0.08, 0.13, mat(i === 6 ? 0xf59e0b : 0x38bdf8, 0.35, 0.1), -0.78 + i * 0.26, 0.10, 0.42);
+      }
+      [0x22c55e, 0x3b82f6, 0xf59e0b, 0xef4444].forEach((col, i) => {
+        addCyl(g, 0.08, 0.08, 0.09, mat(col, 0.35, 0.1), -0.54 + i * 0.36, 0.10, 0.68);
+      });
+
+      // GCS LoRa Whip Antenna
+      addCyl(g, 0.045, 0.06, 1.35, mat(0x0f172a, 0.4, 0.1), -1.12, 0.68, -0.75);
+
+      groups.gcs.add(g);
+      registerPart('gcs_station', {
+        name: 'Trạm Bờ Cầm Tay GCS (ESP32 + TFT 240×320 + LoRa + 11 Nút) [ĐÃ NÂNG CẤP]',
+        category: 'new',
+        pins: 'VSPI chung (SCK 18, MISO 19, MOSI 23): TFT CS=5/DC=2/RST=4 (27MHz) & LoRa NSS=15/RST=16/DIO0=17 (4MHz) • Strapping Check + VSPI Bench',
+        power: 'Pin sạc 18650 2S (7.4–8.4V) + USB Serial 115200 về PC',
+        desc: 'Trạm quan sát cầm tay hiển thị 6 trang thông số, 2 Joystick + 7 công tắc + 4 nút chức năng. Đã tích hợp tự động đổi tốc độ LoRa ADR, benchmark đo tranh chấp bus [GCS-VSPI-BENCH] và kiểm tra chân Strapping lúc khởi động [GCS-BOOT-STRAP].',
+        note: 'Đặt trưng bày bên cạnh phao; click nút "Trạm bờ GCS" ở thanh dưới để phóng cận cảnh.'
+      }, g, [6.4, 0.35, 0.6], [3.5, 2.6, 3.8], [1.2, 0, 0]);
+    }
+
+    // UI Helpers
+    function updateFilterCounts() {
+      const ex = partOrder.filter(id => partRegistry[id].category === 'existing').length;
+      const nw = partOrder.filter(id => partRegistry[id].category === 'new').length;
+      document.getElementById('cntAll').textContent = partOrder.length;
+      document.getElementById('cntEx').textContent = ex;
+      document.getElementById('cntNew').textContent = nw;
+    }
+
+    function setFilter(mode, btn) {
+      activeFilter = mode;
+      ['fltAll', 'fltExisting', 'fltNew'].forEach(id => document.getElementById(id).classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderPartList();
+      applyPartDimming();
+    }
+
+    function applyPartDimming() {
+      partOrder.forEach(id => {
+        const pt = partRegistry[id];
+        const match = (activeFilter === 'all') || (pt.category === activeFilter);
+        pt.group.traverse(obj => {
+          if (!obj.isMesh || !obj.material) return;
+          if (!obj.userData.origEmissive) {
+            obj.userData.origEmissive = obj.material.emissive ? obj.material.emissive.getHex() : 0x000000;
+            obj.userData.origEmissiveInt = obj.material.emissiveIntensity || 0;
+          }
+          if (id === selectedPartId) {
+            if (obj.material.emissive) {
+              obj.material.emissive.setHex(pt.category === 'new' ? 0x16a34a : 0x0284c7);
+              obj.material.emissiveIntensity = 0.55;
+            }
+          } else if (match) {
+            if (obj.material.emissive) {
+              obj.material.emissive.setHex(obj.userData.origEmissive);
+              obj.material.emissiveIntensity = obj.userData.origEmissiveInt;
+            }
+          } else {
+            if (obj.material.emissive) {
+              obj.material.emissive.setHex(0x000000);
+              obj.material.emissiveIntensity = 0;
+            }
+          }
+        });
+        pt.group.visible = (activeFilter === 'all') || match || id === 'solar_panel' || id === 'dual_thrusters_l298n' || id === 'water_probes_ct1';
+      });
+    }
+
+    function renderPartList() {
+      const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+      const list = document.getElementById('partList');
+      list.innerHTML = '';
+
+      partOrder.forEach(id => {
+        const pt = partRegistry[id];
+        if (activeFilter !== 'all' && pt.category !== activeFilter) return;
+        if (q && !(pt.name + ' ' + pt.pins + ' ' + pt.desc).toLowerCase().includes(q)) return;
+
+        const el = document.createElement('div');
+        el.className = 'part-item' + (id === selectedPartId ? ' selected' : '');
+        const badgeCls = pt.category === 'new' ? 'badge-new' : 'badge-existing';
+        const badgeTxt = pt.category === 'new' ? 'Mới thêm' : 'Hiện có';
+        el.innerHTML = `<div class="row"><span class="part-name">${pt.name}</span><span class="badge ${badgeCls}">${badgeTxt}</span></div><div class="part-sub">${pt.pins.slice(0, 52)}${pt.pins.length > 52 ? '...' : ''}</div>`;
+        el.onclick = () => selectPart(id, true);
+        list.appendChild(el);
+      });
+    }
+
+    function selectPart(id, moveCamera) {
+      const pt = partRegistry[id];
+      if (!pt) return;
+      selectedPartId = id;
+      document.getElementById('detTitle').textContent = pt.name;
+      const badge = document.getElementById('detBadge');
+      badge.className = 'badge ' + (pt.category === 'new' ? 'badge-new' : 'badge-existing');
+      badge.textContent = pt.category === 'new' ? 'Mạch mới nâng cấp' : 'Mạch hiện có';
+      document.getElementById('detPins').innerHTML = `<code>${pt.pins}</code>`;
+      document.getElementById('detPower').textContent = pt.power;
+      document.getElementById('detDesc').textContent = pt.desc;
+      document.getElementById('detNote').textContent = pt.note;
+
+      renderPartList();
+      applyPartDimming();
+
+      if (moveCamera) {
+        animRefs.camTargetLerp = new THREE.Vector3(pt.focusPos[0], pt.focusPos[1], pt.focusPos[2]);
+        animRefs.camPosLerp = new THREE.Vector3(
+          pt.focusPos[0] + pt.focusOffset[0],
+          pt.focusPos[1] + pt.focusOffset[1],
+          pt.focusPos[2] + pt.focusOffset[2]
+        );
+      }
+    }
+
+    function setCameraPreset(preset, btn) {
+      document.querySelectorAll('.view-group .btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      const map = {
+        overview:    { t: [0.6, 1.2, 0.0],   p: [8.6, 5.8, 9.2] },
+        electronics: { t: [0.0, 1.15, -1.2], p: [0.0, 5.6, 1.8] },
+        moonpool:    { t: [0.0, 0.5, 2.25],  p: [3.8, 2.8, 4.8] },
+        stern:       { t: [0.0, 0.25, 4.2],  p: [4.8, 2.6, 8.6] },
+        bow:         { t: [0.0, 1.2, -3.4],  p: [-3.4, 2.4, -6.8] },
+        gcs:         { t: [6.4, 0.35, 0.6],  p: [4.2, 2.8, 4.0] }
+      };
+      const cfg = map[preset] || map.overview;
+      animRefs.camTargetLerp = new THREE.Vector3(...cfg.t);
+      animRefs.camPosLerp = new THREE.Vector3(...cfg.p);
+    }
+
+    function setExplode(val) {
+      explodeFactor = Number(val) / 100;
+      document.getElementById('explodeVal').textContent = `${val}%`;
+      explodedOffsets.forEach(item => {
+        item.obj.position.copy(item.base).addScaledVector(item.vec, explodeFactor);
+      });
+    }
+
+    function setWinchDepth(cmVal) {
+      winchDepthM = Number(cmVal) / 100;
+      document.getElementById('winchVal').textContent = `${winchDepthM.toFixed(2)} m`;
+      updateWinchGeometry();
+    }
+
+    function updateWinchGeometry() {
+      if (!animRefs.cageGroup || !animRefs.cableMesh) return;
+      const topY = animRefs.winchTopY;
+      // Map 0.0m -> y = 0.78 (just below spool), 1.8m -> y = -1.95
+      const cageY = 0.78 - (winchDepthM / 1.8) * 2.73;
+      animRefs.cageGroup.position.y = cageY;
+      const cageTop = cageY + 0.36;
+      const len = Math.max(0.1, topY - cageTop);
+      animRefs.cableMesh.scale.set(1, len, 1);
+      animRefs.cableMesh.position.set(0, cageTop + len / 2, 2.25);
+      if (animRefs.spoolMesh) {
+        animRefs.spoolMesh.rotation.x = winchDepthM * 8.0;
+      }
+    }
+
+    function toggleGroup(name, btn) {
+      if (!groups[name]) return;
+      groups[name].visible = !groups[name].visible;
+      btn.classList.toggle('active', groups[name].visible);
+    }
+
+    function toggleAutoRotate(btn) {
+      autoRotate = !autoRotate;
+      controls.autoRotate = autoRotate;
+      controls.autoRotateSpeed = 1.4;
+      btn.classList.toggle('active', autoRotate);
+    }
+
+    function togglePanels(btn) {
+      document.body.classList.toggle('ui-hidden');
+      const hidden = document.body.classList.contains('ui-hidden');
+      btn.classList.toggle('active', hidden);
+      btn.textContent = hidden ? 'Hiện bảng' : 'Ẩn bảng';
+    }
+
+    function toggleDriverHighlight(btn) {
+      showBothDrivers = !showBothDrivers;
+      if (partRegistry.l298n) partRegistry.l298n.group.visible = showBothDrivers;
+      btn.classList.toggle('active', showBothDrivers);
+      btn.textContent = showBothDrivers ? 'BTS7960 + L298N' : 'Chỉ BTS7960 (Mới)';
+    }
+
+    function exportPng() {
+      renderer.render(scene, camera);
+      const url = renderer.domElement.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'ChemStation_USV_3D_Model.png';
+      a.click();
+    }
+
+    function setupInteractions() {
+      const raycaster = new THREE.Raycaster();
+      const pointer = new THREE.Vector2();
+      const tooltip = document.getElementById('tooltip3d');
+      let downPos = { x: 0, y: 0 };
+
+      renderer.domElement.addEventListener('pointerdown', e => {
+        downPos = { x: e.clientX, y: e.clientY };
+        animRefs.camTargetLerp = null;
+        animRefs.camPosLerp = null;
+      });
+
+      renderer.domElement.addEventListener('pointermove', e => {
+        pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+        pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(clickableMeshes, false).filter(h => h.object.visible);
+        if (hits.length && hits[0].object.userData.partId) {
+          const pt = partRegistry[hits[0].object.userData.partId];
+          tooltip.style.display = 'block';
+          tooltip.style.left = `${e.clientX + 12}px`;
+          tooltip.style.top = `${e.clientY + 12}px`;
+          tooltip.textContent = pt ? pt.name : '';
+          renderer.domElement.style.cursor = 'pointer';
+        } else {
+          tooltip.style.display = 'none';
+          renderer.domElement.style.cursor = 'grab';
+        }
+      });
+
+      renderer.domElement.addEventListener('pointerup', e => {
+        const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+        if (dist > 6) return; // Dragged orbit
+        pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+        pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(clickableMeshes, false).filter(h => h.object.visible);
+        if (hits.length && hits[0].object.userData.partId) {
+          selectPart(hits[0].object.userData.partId, false);
+        }
+      });
+
+      updateWinchGeometry();
+    }
+
+    function onResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      if (animRefs.propellerL) animRefs.propellerL.rotation.z += 0.16;
+      if (animRefs.propellerR) animRefs.propellerR.rotation.z -= 0.16;
+
+      if (animRefs.camTargetLerp && animRefs.camPosLerp) {
+        controls.target.lerp(animRefs.camTargetLerp, 0.08);
+        camera.position.lerp(animRefs.camPosLerp, 0.08);
+        if (camera.position.distanceTo(animRefs.camPosLerp) < 0.05) {
+          animRefs.camTargetLerp = null;
+          animRefs.camPosLerp = null;
+        }
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+  </script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * GOOGLE APPS SCRIPT - HỆ THỐNG PHAO QUAN TRẮC CHEMSTATION AI v4.3-DISCORD
+ * GOOGLE APPS SCRIPT - HỆ THỐNG PHAO QUAN TRẮC CHEMSTATION AI v5.0-SOLAR-SONAR-PRO
  * (TỰ ĐỘNG LƯU GOOGLE SHEETS & BẮN THÔNG BÁO DISCORD WEBHOOK + MAP 3D SIÊU CHI TIẾT)
  * ============================================================================
  * HƯỚNG DẪN CÀI ĐẶT TRONG 1 PHÚT:
@@ -37,6 +37,7 @@ var CONFIG = {
   // DISCORD WEBHOOK INTEGRATION
   DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN", // Cài đặt bảo mật qua Project Settings > Script Properties > DISCORD_WEBHOOK_URL
   DISCORD_PERIODIC_SEC: 60,   // Giãn cách gửi báo cáo định kỳ về Discord (mặc định 60 giây / 1 tin)
+  DISCORD_ALARM_COOLDOWN_SEC: 60, // Giãn cách tối thiểu giữa các lần bắn cảnh báo Discord lặp lại
   DISCORD_NOTIFY_EVERY_TELEMETRY: false, // true: gửi mọi gói telemetry; false: gửi định kỳ 60s + khi có cảnh báo/profile
   GCS_WEB_URL: "https://usv-aqua-sentinel.web.app",     // Địa chỉ Web Dashboard Trạm bờ GCS (AP Mode hoặc MDNS)
 
@@ -45,7 +46,7 @@ var CONFIG = {
   MAX_BATCH_SIZE: 50,         // Giới hạn tối đa 50 bản ghi mỗi lần gọi mode=batch
   MAX_DAILY_WEBHOOK_CALLS: 1500, // Giới hạn số lần gọi UrlFetchApp.fetch mỗi ngày tránh vượt Quota 20,000/ngày
 
-  SCRIPT_VERSION: "4.3-DISCORD"
+  SCRIPT_VERSION: "5.0-SOLAR-SONAR-PRO"
 };
 
 var TELE_HEADERS = [
@@ -147,7 +148,7 @@ function handleRequest(e) {
   var p = parseParams_(e);
   var mode = String(p.mode || "").toLowerCase();
 
-  // 1. CÁC THAO TÁC ĐỌC (READ-ONLY) — PHẢN HỒI NGAY LẬP TỨC, KHÔNG BAO GIỜ KHÓA/CHẶN CÁC LỆNH KHÁC
+  // 1. GIAO DIỆN WEB & PING CÔNG KHAI
   if ((!p.mode && (!e || !e.parameter || Object.keys(e.parameter).length === 0)) || mode === "web") {
     var ss = null;
     try { ss = getSpreadsheet_(); } catch (ignore) {}
@@ -156,9 +157,20 @@ function handleRequest(e) {
 
   if (mode === "ping") return textOut_("PONG v" + CONFIG.SCRIPT_VERSION);
 
+  if (mode === "status" && !(e && e.postData && e.postData.contents)) {
+    var ssStatus = getSpreadsheet_();
+    return statusOut_(ssStatus);
+  }
+
+  // B-01: Bắt buộc kiểm tra API_SECRET_TOKEN (nếu cấu hình) trước discord_test và mọi thao tác ghi
+  var expectedToken = String(props_().getProperty("API_SECRET_TOKEN") || CONFIG.API_SECRET_TOKEN || "").trim();
+  if (expectedToken.length > 0 && String(p.token || "").trim() !== expectedToken) {
+    return textOut_("ERR_UNAUTHORIZED");
+  }
+
   if (mode === "status") {
-    var ss = getSpreadsheet_();
-    return statusOut_(ss);
+    var ssStatusPost = getSpreadsheet_();
+    return statusOut_(ssStatusPost);
   }
 
   if (mode === "discord_test") {
@@ -169,20 +181,17 @@ function handleRequest(e) {
     });
   }
 
-  // 2. CÁC THAO TÁC GHI VÀO SỔ TÍCH CỰC (WRITE) — DÙNG KHÓA ĐỂ BẢO VỆ DỮ LIỆU
+  // 2. CÁC THAO TÁC GHI VÀO SỔ TÍCH CỰC — CHỈ GIỮ KHÓA TRONG KHI GHI SHEET, NHẢ KHÓA TRƯỚC KHI GỌI MẠNG
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) {
     return textOut_("BUSY: he thong dang ghi du lieu, thu lai sau.");
   }
 
-  try {
-    // B-01: Xác thực API_SECRET_TOKEN nếu có
-    var expectedToken = String(props_().getProperty("API_SECRET_TOKEN") || CONFIG.API_SECRET_TOKEN || "").trim();
-    if (expectedToken.length > 0 && String(p.token || "").trim() !== expectedToken) {
-      return textOut_("ERR_UNAUTHORIZED");
-    }
+  var responseText = "";
+  var postNotifyTask = null;
 
-    var ss = getSpreadsheet_();
+  try {
+    var ssWrite = getSpreadsheet_();
 
     if (mode === "batch" || Array.isArray(p.items) || Array.isArray(p.batch)) {
       var batchList = Array.isArray(p.batch) ? p.batch : (Array.isArray(p.items) ? p.items : []);
@@ -190,23 +199,103 @@ function handleRequest(e) {
       if (batchList.length > maxBatch) {
         batchList = batchList.slice(0, maxBatch);
       }
-      var count = writeTelemetryBatch_(ss, batchList);
-      return textOut_("OK_BATCH_" + count);
+      var batchRes = writeTelemetryBatch_(ssWrite, batchList);
+      responseText = "OK_BATCH_" + batchRes.count;
+      postNotifyTask = batchRes.notify;
+    } else if (mode === "profile") {
+      var profRes = writeProfile_(ssWrite, p);
+      responseText = "OK_PROFILE";
+      postNotifyTask = profRes.notify;
+    } else {
+      var teleRes = writeTelemetry_(ssWrite, p);
+      responseText = "OK_TELEMETRY";
+      postNotifyTask = teleRes.notify;
     }
-
-    if (mode === "profile") {
-      writeProfile_(ss, p);
-      return textOut_("OK_PROFILE");
-    }
-
-    // Mặc định: telemetry
-    writeTelemetry_(ss, p);
-    return textOut_("OK_TELEMETRY");
   } catch (err) {
     return textOut_("ERR:" + (err && err.message ? err.message : err));
   } finally {
     try { lock.releaseLock(); } catch (ignore) {}
   }
+
+  // 3. THỰC THI WEBHOOK / EMAIL NGOÀI LOCK ĐỂ TRÁNH CHẶN REQUEST KHÁC
+  if (postNotifyTask) {
+    runPostWriteNotifications_(postNotifyTask);
+  }
+
+  return textOut_(responseText);
+}
+
+function runPostWriteNotifications_(task) {
+  if (!task) return;
+  if (task.alarmBody) {
+    try {
+      sendAlarmEmail_(task.alarmBody);
+    } catch (errEmail) {
+      Logger.log("Alarm Email Error: " + errEmail.message);
+    }
+  }
+  if (!task.discordReserved) return;
+  if (task.discordType === "tele" && task.telePayload) {
+    try {
+      sendDiscordTelemetry_(task.telePayload, task.statusQCVN, task.alarm, task.sheetUrl, true);
+    } catch (errDc) {
+      Logger.log("Discord Tele Error: " + errDc.message);
+    }
+  } else if (task.discordType === "profile" && task.profilePayload) {
+    try {
+      sendDiscordProfile_(task.profilePayload, task.sheetUrl, true);
+    } catch (errDcP) {
+      Logger.log("Discord Profile Error: " + errDcP.message);
+    }
+  }
+}
+
+function reserveDiscordDispatch_(isAlarm, isProfile) {
+  var pr = props_();
+  var url = pr.getProperty("DISCORD_WEBHOOK_URL") || CONFIG.DISCORD_WEBHOOK_URL;
+  if (!isValidDiscordWebhookUrl_(url)) return false;
+
+  var nowMs = Date.now();
+  if (!isProfile) {
+    if (isAlarm) {
+      var lastAlarmMs = Number(pr.getProperty("last_discord_alarm_ms") || 0);
+      var alarmCooldownMs = Number(CONFIG.DISCORD_ALARM_COOLDOWN_SEC || 60) * 1000;
+      if (nowMs - lastAlarmMs < alarmCooldownMs) return false;
+    } else if (!CONFIG.DISCORD_NOTIFY_EVERY_TELEMETRY) {
+      var lastMs = Number(pr.getProperty("last_discord_tele_ms") || 0);
+      var cooldownMs = Number(CONFIG.DISCORD_PERIODIC_SEC || 60) * 1000;
+      if (nowMs - lastMs < cooldownMs) return false;
+    }
+  }
+
+  var todayKey = Utilities.formatDate(new Date(), "GMT+7", "yyyy-MM-dd");
+  var savedDate = pr.getProperty("DISCORD_DAILY_DATE") || "";
+  var dailyCount = (savedDate === todayKey) ? Number(pr.getProperty("DISCORD_DAILY_COUNT") || 0) : 0;
+  var maxDaily = Number(CONFIG.MAX_DAILY_WEBHOOK_CALLS || 1500);
+  if (dailyCount >= maxDaily) {
+    Logger.log("Discord daily webhook quota reached: " + dailyCount + "/" + maxDaily);
+    return false;
+  }
+
+  pr.setProperty("DISCORD_DAILY_DATE", todayKey);
+  pr.setProperty("DISCORD_DAILY_COUNT", String(dailyCount + 1));
+  if (!isProfile) {
+    if (isAlarm) {
+      pr.setProperty("last_discord_alarm_ms", String(nowMs));
+    }
+    pr.setProperty("last_discord_tele_ms", String(nowMs));
+  }
+  return true;
+}
+
+function pruneSheetIfNeeded_(sh, maxRows, pruneCount) {
+  try {
+    var limit = maxRows || 50000;
+    var delN = pruneCount || 5000;
+    if (sh && sh.getLastRow() > limit) {
+      sh.deleteRows(2, delN);
+    }
+  } catch (ignore) {}
 }
 
 // ============================================================================
@@ -268,13 +357,22 @@ function parseParams_(e) {
   return out;
 }
 
-/** Trả về số nếu hợp lệ, ngược lại trả về "" (TUYỆT ĐỐI không bịa giá trị). */
+/** Trả về số hữu hạn nếu hợp lệ, ngược lại trả về "" (TUYỆT ĐỐI không bịa giá trị). */
 function numOrBlank_(v) {
   if (v === undefined || v === null) return "";
   var s = String(v).trim();
   if (s === "") return "";
   var n = Number(s);
-  return isNaN(n) ? "" : n;
+  return isFinite(n) ? n : "";
+}
+
+function sanitizeCell_(s) {
+  if (s === undefined || s === null) return "";
+  var str = String(s);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return "'" + str;
+  }
+  return str;
 }
 
 function isMissing_(v) {
@@ -341,7 +439,7 @@ function formatNewRow_(sh, rowIndex, cols, statusQCVN, alarm) {
 }
 
 function writeTelemetryBatch_(ss, batchList) {
-  if (!batchList || !batchList.length) return 0;
+  if (!batchList || !batchList.length) return { count: 0, notify: null };
   var sh = ensureSheet_(ss, CONFIG.SHEET_TELE, TELE_HEADERS, "#cfe2f3");
   var startRow = sh.getLastRow() + 1;
   var cols = TELE_HEADERS.length;
@@ -398,7 +496,7 @@ function writeTelemetryBatch_(ss, batchList) {
       itemTime = new Date(now.getTime() - offsetMs);
     }
 
-    var src = p.src || "ESP32_BATCH";
+    var src = sanitizeCell_(p.src || "ESP32_BATCH");
     var ph = numOrBlank_(p.ph);
     var doMg = numOrBlank_(p.do);
     var tds = numOrBlank_(p.tds);
@@ -436,7 +534,7 @@ function writeTelemetryBatch_(ss, batchList) {
 
     var wqi = numOrBlank_(p.wqi);
     var alarm = truthy_(p.alarm);
-    var fw = p.fw || "";
+    var fw = sanitizeCell_(p.fw || "");
     var adcFault = numOrBlank_(p.adf !== undefined ? p.adf : p.adcFault);
 
     var statusQCVN = evaluateQCVN_(ph, tds, ntu, temp, doMg, adcFault);
@@ -490,6 +588,7 @@ function writeTelemetryBatch_(ss, batchList) {
     numFormats.push(fmtRow);
   }
 
+  var notifyTask = null;
   if (rows.length > 0) {
     // 3. Ghi và định dạng toàn bộ mảng dữ liệu Batch bằng API mảng 2 chiều (Tốc độ tăng 50x!)
     var targetRange = sh.getRange(startRow, 1, rows.length, cols);
@@ -499,54 +598,64 @@ function writeTelemetryBatch_(ss, batchList) {
     targetRange.setFontColors(fontColors);
     targetRange.setFontWeights(fontWeights);
 
+    pruneSheetIfNeeded_(sh, 50000, 5000);
+
     // Cập nhật mốc seq mới nhất để chống trùng
     if (maxSeq !== null) {
       pr.setProperty("last_seq", String(maxSeq));
       pr.setProperty("last_seq_ms", String(Date.now()));
     }
 
-    // 4. Gửi email cảnh báo nếu có bất kỳ gói tin nào vi phạm QCVN trong Batch
-    if (hasBatchAlarm && worstP) {
-      try {
-        sendAlarmEmail_(buildAlarmBody_(worstP, worstStatus));
-      } catch (errEmail) {
-        Logger.log("Batch Alarm Email Error: " + errEmail.message);
-      }
-    }
+    var latestP = batchList[batchList.length - 1];
+    var latestAdf = numOrBlank_(latestP.adf !== undefined ? latestP.adf : latestP.adcFault);
+    var latestStatus = evaluateQCVN_(
+      numOrBlank_(latestP.ph), numOrBlank_(latestP.tds), numOrBlank_(latestP.ntu),
+      numOrBlank_(latestP.temp), numOrBlank_(latestP.do), latestAdf
+    );
+    var latestAlarm = truthy_(latestP.alarm);
 
-    // 5. Gửi thông báo Discord cho gói mới nhất
-    try {
-      var latestP = batchList[batchList.length - 1];
-      var latestStatus = evaluateQCVN_(numOrBlank_(latestP.ph), numOrBlank_(latestP.tds), numOrBlank_(latestP.ntu), numOrBlank_(latestP.temp), numOrBlank_(latestP.do));
-      var latestAlarm = truthy_(latestP.alarm);
-      sendDiscordTelemetry_(latestP, latestStatus, latestAlarm, ss.getUrl());
-    } catch (ignore) {}
+    var discordReserved = reserveDiscordDispatch_(latestAlarm, false);
+    notifyTask = {
+      alarmBody: (hasBatchAlarm && worstP) ? buildAlarmBody_(worstP, worstStatus) : null,
+      discordType: "tele",
+      discordReserved: discordReserved,
+      telePayload: latestP,
+      statusQCVN: latestStatus,
+      alarm: latestAlarm,
+      sheetUrl: ss.getUrl()
+    };
   }
 
-  return rows.length;
+  return { count: rows.length, notify: notifyTask };
 }
 
 // ============================================================================
-// GHI TELEMETRY & TỰ ĐỘNG BẮN DISCORD WEBHOOK
+// GHI TELEMETRY & CHUẨN BỊ THÔNG BÁO DISCORD WEBHOOK
 // ============================================================================
 function writeTelemetry_(ss, p) {
   var sh = ensureSheet_(ss, CONFIG.SHEET_TELE, TELE_HEADERS, "#cfe2f3");
   var now = new Date();
+  var itemTime = now;
+  if (p.time) {
+    var pt = new Date(p.time);
+    if (!isNaN(pt.getTime())) itemTime = pt;
+  } else if (p.timestamp) {
+    var pts = new Date(Number(p.timestamp) > 1e11 ? Number(p.timestamp) : Number(p.timestamp) * 1000);
+    if (!isNaN(pts.getTime())) itemTime = pts;
+  }
 
   var seq = numOrBlank_(p.seq);
-  var src = p.src || "ESP32";
+  var src = sanitizeCell_(p.src || "ESP32");
+  var pr = props_();
 
   // Chống ghi trùng: cùng #Seq trong khoảng DEDUPE_WINDOW_SEC
   if (!isMissing_(seq)) {
-    var pr = props_();
     var lastSeq = pr.getProperty("last_seq");
     var lastMs = Number(pr.getProperty("last_seq_ms") || 0);
     var winMs = Number(pr.getProperty("DEDUPE_WINDOW_SEC") || CONFIG.DEDUPE_WINDOW_SEC) * 1000;
     if (lastSeq === String(seq) && (Date.now() - lastMs) < winMs) {
-      return;
+      return { notify: null };
     }
-    pr.setProperty("last_seq", String(seq));
-    pr.setProperty("last_seq_ms", String(Date.now()));
   }
 
   var ph = numOrBlank_(p.ph);
@@ -585,13 +694,13 @@ function writeTelemetry_(ss, p) {
 
   var wqi = numOrBlank_(p.wqi);
   var alarm = truthy_(p.alarm);
-  var fw = p.fw || "";
+  var fw = sanitizeCell_(p.fw || "");
   var adcFault = numOrBlank_(p.adf !== undefined ? p.adf : p.adcFault);
 
   var statusQCVN = evaluateQCVN_(ph, tds, ntu, temp, doMg, adcFault);
 
   var row = [
-    now, seq, ph, doMg, tds, ec, ntu, temp, dep,
+    itemTime, seq, ph, doMg, tds, ec, ntu, temp, dep,
     watt, amp, bat, roll, pit, hdg,
     lat, lng, sats, spd, alt, homed, tgthdg, flags2,
     rssi, hwPct, wqi, alarm ? "CÓ CẢNH BÁO" : "BÌNH THƯỜNG",
@@ -599,22 +708,56 @@ function writeTelemetry_(ss, p) {
   ];
 
   sh.appendRow(row);
+  if (!isMissing_(seq)) {
+    pr.setProperty("last_seq", String(seq));
+    pr.setProperty("last_seq_ms", String(Date.now()));
+  }
   formatNewRow_(sh, sh.getLastRow(), TELE_HEADERS.length, statusQCVN, alarm);
+  pruneSheetIfNeeded_(sh, 50000, 5000);
 
-  // Gửi thông báo Discord Rich Embed (Định kỳ hoặc khẩn cấp)
-  try {
-    sendDiscordTelemetry_(p, statusQCVN, alarm, ss.getUrl());
-  } catch (errDc) {
-    Logger.log("Discord error: " + errDc.message);
-  }
+  var needEmail = (alarm || statusQCVN.indexOf("NGUY HẠI") >= 0 || statusQCVN.indexOf("LỖI CẢM BIẾN") >= 0);
+  var discordReserved = reserveDiscordDispatch_(alarm, false);
+  return {
+    notify: {
+      alarmBody: needEmail ? buildAlarmBody_(p, statusQCVN) : null,
+      discordType: "tele",
+      discordReserved: discordReserved,
+      telePayload: p,
+      statusQCVN: statusQCVN,
+      alarm: alarm,
+      sheetUrl: ss.getUrl()
+    }
+  };
+}
 
-  if (alarm) {
-    sendAlarmEmail_(buildAlarmBody_(p, statusQCVN));
+function estimateVirtualDO_(tempC, tdsPpm, phVal, ntuVal) {
+  if (arguments.length === 3) {
+    // Tương thích ngược nếu caller truyền (tempC, phVal, ntuVal)
+    ntuVal = phVal;
+    phVal = tdsPpm;
+    tdsPpm = 0;
   }
+  var tVal = isMissing_(tempC) ? 0.0 : Number(tempC);
+  var dVal = isMissing_(tdsPpm) ? 0.0 : Number(tdsPpm);
+  var pVal = isMissing_(phVal) ? 0.0 : Number(phVal);
+  var nVal = isMissing_(ntuVal) ? 0.0 : Number(ntuVal);
+  if (tVal <= 0.1 && dVal <= 0.1 && pVal <= 0.1 && nVal <= 0.1) return 0.0;
+
+  var t = Math.max(5.0, Math.min(45.0, tVal > 1.0 ? tVal : 28.0));
+  var p = pVal > 0.5 ? pVal : 7.0;
+  var doSat = 14.652 - 0.41022 * t + 0.007991 * t * t - 0.000077774 * t * t * t;
+  var sPpt = Math.max(0.0, Math.min(40.0, dVal * 0.001));
+  doSat -= sPpt * (0.0841 - 0.00256 * t + 0.0000374 * t * t);
+  doSat = Math.max(2.0, Math.min(14.8, doSat));
+  var turbPen = Math.max(0.0, Math.min(2.8, nVal * 0.0022));
+  var phDev = Math.abs(p - 7.35);
+  var phPen = (phDev > 0.6) ? ((phDev - 0.6) * 0.42) : 0.0;
+  var est = Math.max(1.50, Math.min(14.00, doSat * 0.96 - turbPen - phPen));
+  return Math.round(est * 100) / 100;
 }
 
 // ============================================================================
-// GHI PROFILE 3 TẦNG & GỬI BÁO CÁO DISCORD
+// GHI PROFILE 3 TẦNG & CHUẨN BỊ BÁO CÁO DISCORD
 // ============================================================================
 function writeProfile_(ss, p) {
   var sh = ensureSheet_(ss, CONFIG.SHEET_PROFILE, PROFILE_HEADERS, "#d9ead3");
@@ -624,12 +767,16 @@ function writeProfile_(ss, p) {
   var ph2 = numOrBlank_(p.ph2), tds2 = numOrBlank_(p.tds2), ntu2 = numOrBlank_(p.ntu2), t2 = numOrBlank_(p.t2), do2 = numOrBlank_(p.do2);
   var ph3 = numOrBlank_(p.ph3), tds3 = numOrBlank_(p.tds3), ntu3 = numOrBlank_(p.ntu3), t3 = numOrBlank_(p.t3), do3 = numOrBlank_(p.do3);
 
+  if (do1 === "" && t1 !== "") do1 = estimateVirtualDO_(t1, tds1, ph1, ntu1);
+  if (do2 === "" && t2 !== "") do2 = estimateVirtualDO_(t2, tds2, ph2, ntu2);
+  if (do3 === "" && t3 !== "") do3 = estimateVirtualDO_(t3, tds3, ph3, ntu3);
+
   var row = [
     now,
     ph1, tds1, ntu1, t1, do1,
     ph2, tds2, ntu2, t2, do2,
     ph3, tds3, ntu3, t3, do3,
-    p.src || "ESP32", p.fw || ""
+    sanitizeCell_(p.src || "ESP32"), sanitizeCell_(p.fw || "")
   ];
 
   var st1 = evaluateQCVN_(ph1, tds1, ntu1, t1, do1);
@@ -647,89 +794,118 @@ function writeProfile_(ss, p) {
 
   sh.appendRow(row);
   formatNewRow_(sh, sh.getLastRow(), PROFILE_HEADERS.length, profileStatus, profileAlarm);
+  pruneSheetIfNeeded_(sh, 50000, 5000);
 
-  // Gửi thông báo Profile 3 tầng siêu trực quan về Discord
-  try {
-    sendDiscordProfile_(p, ss.getUrl());
-  } catch (errDc) {
-    Logger.log("Discord Profile error: " + errDc.message);
+  var alarmBody = null;
+  if (profileAlarm) {
+    alarmBody =
+      "CHEMSTATION AI - CẢNH BÁO PROFILE 3 TẦNG\n" +
+      "Đánh giá: " + profileStatus + "\n" +
+      "Nguồn: " + (p.src || "ESP32") + "\n" +
+      "Tầng 1 (0.3m): pH=" + ph1 + ", DO=" + do1 + ", TDS=" + tds1 + ", NTU=" + ntu1 + ", T=" + t1 + "°C\n" +
+      "Tầng 2 (1.0m): pH=" + ph2 + ", DO=" + do2 + ", TDS=" + tds2 + ", NTU=" + ntu2 + ", T=" + t2 + "°C\n" +
+      "Tầng 3 (1.8m): pH=" + ph3 + ", DO=" + do3 + ", TDS=" + tds3 + ", NTU=" + ntu3 + ", T=" + t3 + "°C";
   }
+
+  var discordReserved = reserveDiscordDispatch_(profileAlarm, true);
+  return {
+    notify: {
+      alarmBody: alarmBody,
+      discordType: "profile",
+      discordReserved: discordReserved,
+      profilePayload: p,
+      sheetUrl: ss.getUrl()
+    }
+  };
 }
 
 // ============================================================================
 // ĐÁNH GIÁ CHẤT LƯỢNG NƯỚC & PHÁT HIỆN BẤT THƯỜNG PHẦN CỨNG (QCVN 08:2023/BTNMT)
 // ============================================================================
 function evaluateQCVN_(ph, tds, ntu, temp, doMg, adcFault) {
-  var bad = false, warn = false, hwAnomaly = false, hasAny = false;
+  var hwAnomaly = false, hasAny = false;
+  var rankOrder = { A: 1, B: 2, C: 3, D: 4 };
+  var worst = "A";
+  function bump(cand) {
+    if (rankOrder[cand] > rankOrder[worst]) worst = cand;
+  }
 
   if (!isMissing_(adcFault) && Number(adcFault) > 0) {
     hwAnomaly = true;
   }
 
-  if (!isMissing_(ph) && ph > 0.1) {
+  if (!isMissing_(ph) && Number(ph) > 0.1) {
+    var phN = Number(ph);
     hasAny = true;
-    // Phát hiện lỗi phần cứng vật lý: pH ngoài dải điện hóa (1.0..13.5) hoặc kẹt áp bão hòa 3.76 khi TDS rất thấp (<15 ppm)
-    if (ph < 1.0 || ph > 13.5 || (Math.abs(ph - 3.76) <= 0.03 && (isMissing_(tds) || tds < 15))) {
+    if (phN < 1.0 || phN > 13.5 || (Math.abs(phN - 3.76) <= 0.03 && (isMissing_(tds) || Number(tds) < 15))) {
       hwAnomaly = true;
-    } else if (ph < 5.5 || ph > 9.0) {
-      bad = true;
-    } else if (ph < 6.0 || ph > 8.5) {
-      warn = true;
+    } else if (phN < 6.0 || phN > 8.5) {
+      bump("D");
+    } else if (phN < 6.5) {
+      bump("B");
     }
   }
-  if (!isMissing_(tds) && tds > 0) {
+  if (!isMissing_(tds) && Number(tds) > 0.1) {
+    var tdsN = Number(tds);
     hasAny = true;
-    if (tds > 10000) hwAnomaly = true;
-    else if (tds > 1500) bad = true;
-    else if (tds > 1000) warn = true;
+    if (tdsN > 10000) hwAnomaly = true;
+    else if (tdsN > 1200) bump("D");
+    else if (tdsN > 750) bump("C");
+    else if (tdsN > 450) bump("B");
   }
-  if (!isMissing_(ntu) && ntu > 0) {
+  if (!isMissing_(ntu) && Number(ntu) > 0.1) {
+    var ntuN = Number(ntu);
     hasAny = true;
-    if (ntu > 3000) hwAnomaly = true;
-    else if (ntu > 300) bad = true;
-    else if (ntu > 100) warn = true;
+    if (ntuN > 3000) hwAnomaly = true;
+    else if (ntuN > 100) bump("D");
+    else if (ntuN > 50) bump("C");
+    else if (ntuN > 20) bump("B");
   }
-  if (!isMissing_(temp) && temp !== 0) {
-    // Phát hiện lỗi DS18B20 đứt dây (-127°C), thanh ghi khởi tạo mặc định (85.0°C) hoặc ngoài ngưỡng vật lý mặt hồ
-    if (temp <= -50 || Math.abs(temp - 85.0) < 0.05 || temp < 0 || temp > 65) {
+  if (!isMissing_(temp) && Number(temp) !== 0) {
+    var tmpN = Number(temp);
+    if (tmpN <= -50 || Math.abs(tmpN - 85.0) < 0.05 || tmpN < 0 || tmpN > 65) {
       hwAnomaly = true;
     } else {
       hasAny = true;
-      if (temp > 40) bad = true;
-      else if (temp > 36) warn = true;
     }
   }
-  if (!isMissing_(doMg) && doMg > 0.1) {
+  if (!isMissing_(doMg) && Number(doMg) > 0.1) {
+    var doN = Number(doMg);
     hasAny = true;
-    if (doMg > 25.0) hwAnomaly = true;
-    else if (doMg < 4.0) bad = true;
-    else if (doMg < 5.0) warn = true;
+    if (doN > 25.0) hwAnomaly = true;
+    else if (doN < 4.0) bump("D");
+    else if (doN < 5.0) bump("C");
+    else if (doN < 6.0) bump("B");
   }
 
   if (hwAnomaly) return "LỖI CẢM BIẾN (Kiểm tra đầu dò / Bão hòa ADC)";
   if (!hasAny) return "CHƯA ĐO (Cảm biến đang khởi động)";
-  if (bad) return "NGUY HẠI (Vượt quy chuẩn QCVN 08:2023)";
-  if (warn) return "CẢNH BÁO NHẸ (Chỉ số chạm ngưỡng)";
-  return "TỐT (An toàn theo QCVN 08:2023)";
+  if (worst === "D") return "NGUY HẠI (Mức D - Vượt quy chuẩn QCVN 08:2023)";
+  if (worst === "C") return "CẢNH BÁO (Mức C - Chất lượng xấu QCVN 08:2023)";
+  if (worst === "B") return "TRUNG BÌNH (Mức B - Thủy sản / Nông nghiệp QCVN 08:2023)";
+  return "TỐT (Mức A - An toàn theo QCVN 08:2023)";
 }
 
 // ============================================================================
-// GIẢI MÃ 11 LINH KIỆN PHẦN CỨNG & CÁC CỜ BÁO ĐỘNG
+// GIẢI MÃ 14 LINH KIỆN PHẦN CỨNG & CÁC CỜ BÁO ĐỘNG
 // ============================================================================
 // PHẢI khớp enum HardwareHealthBits trong include/usv_common.h của firmware Phao.
-// Thứ tự bit thay đổi ở đây sẽ làm sai toàn bộ báo cáo "11 linh kiện".
+// Thứ tự bit thay đổi ở đây sẽ làm sai toàn bộ báo cáo "14 linh kiện".
 var HW_BIT_NAMES = [
   { bit: 0,  name: "DS18B20 (nhiệt độ nước)" },
   { bit: 1,  name: "Cảm biến pH" },
   { bit: 2,  name: "Cảm biến TDS" },
   { bit: 3,  name: "Cảm biến độ đục NTU" },
-  { bit: 4,  name: "ACS712 (dòng điện)" },
-  { bit: 5,  name: "Mạch đo áp Pin 3S" },
+  { bit: 4,  name: "ACS712 (dòng điện có dấu)" },
+  { bit: 5,  name: "Mạch đo áp Pin 1S-4S" },
   { bit: 6,  name: "MPU6050 (góc nghiêng)" },
   { bit: 7,  name: "La bàn GY-271/QMC5883L" },
   { bit: 8,  name: "LoRa Ra-02 SX1278" },
   { bit: 9,  name: "Module 4G A7680C/SIM7600" },
-  { bit: 10, name: "GPS NEO-6M" }
+  { bit: 10, name: "GPS NEO-6M" },
+  { bit: 11, name: "Cảm biến khoảng cách (JSN-SR04T / VL53L0X)" },
+  { bit: 12, name: "Mạch sạc Pin Mặt Trời (Solar / INA219)" },
+  { bit: 13, name: "Mạch Tăng Áp DC-DC Boost (INA219)" }
 ];
 
 /**
@@ -794,21 +970,28 @@ function decodeAlerts_(alarm, alrVal) {
 // ============================================================================
 // GỬI DISCORD WEBHOOK TELEMETRY (RICH EMBED)
 // ============================================================================
-function sendDiscordTelemetry_(p, statusQCVN, alarm, sheetUrl) {
+function sendDiscordTelemetry_(p, statusQCVN, alarm, sheetUrl, alreadyReserved) {
   var pr = props_();
   var url = pr.getProperty("DISCORD_WEBHOOK_URL") || CONFIG.DISCORD_WEBHOOK_URL;
-  if (!url) return false;
+  if (!isValidDiscordWebhookUrl_(url)) return false;
 
-  var nowMs = Date.now();
-  var lastMs = Number(pr.getProperty("last_discord_tele_ms") || 0);
-  var cooldownMs = (CONFIG.DISCORD_PERIODIC_SEC || 60) * 1000;
   var isAlarm = !!alarm;
-
-  // Giãn cách gửi tin bình thường để tránh spam webhook Discord
-  if (!isAlarm && !CONFIG.DISCORD_NOTIFY_EVERY_TELEMETRY && (nowMs - lastMs < cooldownMs)) {
-    return false;
+  if (!alreadyReserved) {
+    var nowMs = Date.now();
+    if (isAlarm) {
+      var lastAlarmMs = Number(pr.getProperty("last_discord_alarm_ms") || 0);
+      var alarmCooldownMs = Number(CONFIG.DISCORD_ALARM_COOLDOWN_SEC || 60) * 1000;
+      if (nowMs - lastAlarmMs < alarmCooldownMs) return false;
+      pr.setProperty("last_discord_alarm_ms", String(nowMs));
+    } else {
+      var lastMs = Number(pr.getProperty("last_discord_tele_ms") || 0);
+      var cooldownMs = (CONFIG.DISCORD_PERIODIC_SEC || 60) * 1000;
+      if (!CONFIG.DISCORD_NOTIFY_EVERY_TELEMETRY && (nowMs - lastMs < cooldownMs)) {
+        return false;
+      }
+    }
+    pr.setProperty("last_discord_tele_ms", String(nowMs));
   }
-  pr.setProperty("last_discord_tele_ms", String(nowMs));
 
   var ph   = numOrBlank_(p.ph);
   var doMg = numOrBlank_(p.do);
@@ -829,11 +1012,21 @@ function sendDiscordTelemetry_(p, statusQCVN, alarm, sheetUrl) {
   var spd  = numOrBlank_(p.spd);
   var homed = numOrBlank_(p.homed);
   var tgthdg = numOrBlank_(p.tgthdg);
+  var dist = numOrBlank_(p.dist);
+  var solv = numOrBlank_(p.solv);
+  var bstv = numOrBlank_(p.bstv);
+  var solw = numOrBlank_(p.solw);
   var rssi = numOrBlank_(p.rssi);
   var snr  = numOrBlank_(p.snr);
   var wqi  = numOrBlank_(p.wqi);
   var seq  = p.seq || "0";
   var src  = p.src || "ESP32";
+
+  var distText = (dist !== "" && Number(dist) >= 0) ? (Number(dist).toFixed(0) + " cm") : "Không có vật cản / Chưa gắn";
+  var solarText = (solv !== "" && Number(solv) > 0.1)
+    ? (Number(solv).toFixed(2) + " V (" + (solw !== "" ? Number(solw).toFixed(1) : "0.0") + " W)")
+    : "Chờ nắng / Chưa gắn";
+  var boostText = (bstv !== "" && Number(bstv) > 0.1) ? (Number(bstv).toFixed(2) + " V") : "--";
 
   // Phân màu Embed Discord: Đỏ khi có cảnh báo/nguy hại, Vàng khi cảnh báo nhẹ, Xanh khi tốt
   var color = 0x2ecc71; // Xanh lá cây (An toàn / Tốt)
@@ -872,20 +1065,22 @@ function sendDiscordTelemetry_(p, statusQCVN, alarm, sheetUrl) {
       inline: false
     },
     {
-      name: "🔋 NĂNG LƯỢNG & PIN 3S / SOLAR",
+      name: "🔋 NĂNG LƯỢNG & PIN / SOLAR / BOOST",
       value:
         "• **Điện áp Pin**: `" + (bat !== "" ? bat + " V" : "--") + "`\n" +
-        "• **Dòng điện**: `" + (amp !== "" ? amp + " A" : "--") + "`\n" +
-        "• **Công suất**: `" + (watt !== "" ? watt + " W" : "--") + "`\n" +
+        "• **Solar PV**: `" + solarText + "`\n" +
+        "• **DC-DC Boost**: `" + boostText + "`\n" +
+        "• **Dòng / CS tải**: `" + (amp !== "" ? amp + " A" : "--") + "` / `" + (watt !== "" ? watt + " W" : "--") + "`\n" +
         "• **Độ sâu tời**: `" + (dep !== "" ? dep + " m" : "--") + "`",
       inline: true
     },
     {
-      name: "🧭 ĐỊNH VỊ GPS & ĐIỀU HƯỚNG",
+      name: "🧭 ĐỊNH VỊ GPS & RADAR VẬT CẢN",
       value:
         "• **Tọa độ**: `" + latVal + ", " + lngVal + "`\n" +
         "• **Vệ tinh**: `" + (sats !== "" ? sats + " SV" : "--") + "` | **Tốc độ**: `" + (spd !== "" ? spd + " km/h" : "--") + "`\n" +
         "• **Cách Home**: `" + (homed !== "" ? homed + " m" : "--") + "`\n" +
+        "• **Vật cản trước**: `" + distText + "`\n" +
         "• **La bàn**: `" + (hdg !== "" ? hdg + "°" : "--") + "` (Mục tiêu: `" + (tgthdg !== "" ? tgthdg + "°" : "--") + "`)",
       inline: true
     },
@@ -898,11 +1093,11 @@ function sendDiscordTelemetry_(p, statusQCVN, alarm, sheetUrl) {
       inline: false
     },
     {
-      name: "🛠️ SỨC KHỎE 11 THÀNH PHẦN PHẦN CỨNG (" + hwInfo.pct + "% HOÀN HẢO)",
+      name: "🛠️ SỨC KHỎE " + hwInfo.total + " THÀNH PHẦN PHẦN CỨNG (" + hwInfo.pct + "% HOÀN HẢO)",
       value: hwInfo.hasMask
         ? (hwInfo.okStr +
            (hwInfo.failStr !== "Không có linh kiện lỗi" ? ("\n⚠️ **Cảnh báo lỗi**: " + hwInfo.failStr) : ""))
-        : ("📊 Chỉ nhận được mức tổng hợp **" + hwInfo.pct + "%** từ nguồn gửi (không kèm bitmask chi tiết 11 linh kiện)."),
+        : ("📊 Chỉ nhận được mức tổng hợp **" + hwInfo.pct + "%** từ nguồn gửi (không kèm bitmask chi tiết " + hwInfo.total + " linh kiện)."),
       inline: false
     },
     {
@@ -936,7 +1131,7 @@ function sendDiscordTelemetry_(p, statusQCVN, alarm, sheetUrl) {
     ]
   };
 
-  return sendDiscordWebhookPayload_(payload);
+  return sendDiscordWebhookPayload_(payload, alreadyReserved);
 }
 
 // ============================================================================
@@ -948,14 +1143,24 @@ function padAscii_(v, len) {
   return s;
 }
 
-function sendDiscordProfile_(p, sheetUrl) {
+function isValidDiscordWebhookUrl_(url) {
+  if (!url || typeof url !== "string") return false;
+  if (url.indexOf("YOUR_WEBHOOK") >= 0) return false;
+  return (url.indexOf("https://discord.com/api/webhooks/") === 0 ||
+          url.indexOf("https://discordapp.com/api/webhooks/") === 0);
+}
+
+function sendDiscordProfile_(p, sheetUrl, alreadyReserved) {
   var pr = props_();
   var url = pr.getProperty("DISCORD_WEBHOOK_URL") || CONFIG.DISCORD_WEBHOOK_URL;
-  if (!url) return false;
+  if (!isValidDiscordWebhookUrl_(url)) return false;
 
   var ph1 = numOrBlank_(p.ph1), tds1 = numOrBlank_(p.tds1), ntu1 = numOrBlank_(p.ntu1), t1 = numOrBlank_(p.t1), do1 = numOrBlank_(p.do1);
   var ph2 = numOrBlank_(p.ph2), tds2 = numOrBlank_(p.tds2), ntu2 = numOrBlank_(p.ntu2), t2 = numOrBlank_(p.t2), do2 = numOrBlank_(p.do2);
   var ph3 = numOrBlank_(p.ph3), tds3 = numOrBlank_(p.tds3), ntu3 = numOrBlank_(p.ntu3), t3 = numOrBlank_(p.t3), do3 = numOrBlank_(p.do3);
+  if (do1 === "" && t1 !== "") do1 = estimateVirtualDO_(t1, tds1, ph1, ntu1);
+  if (do2 === "" && t2 !== "") do2 = estimateVirtualDO_(t2, tds2, ph2, ntu2);
+  if (do3 === "" && t3 !== "") do3 = estimateVirtualDO_(t3, tds3, ph3, ntu3);
   var src = p.src || "ESP32";
   var map3dUrl = (CONFIG.GCS_WEB_URL || "http://192.168.4.1") + "/3d";
 
@@ -1001,15 +1206,29 @@ function sendDiscordProfile_(p, sheetUrl) {
     ]
   };
 
-  return sendDiscordWebhookPayload_(payload);
+  return sendDiscordWebhookPayload_(payload, alreadyReserved);
 }
 
-function sendDiscordWebhookPayload_(payload) {
+function sendDiscordWebhookPayload_(payload, alreadyReserved) {
   var pr = props_();
   var url = pr.getProperty("DISCORD_WEBHOOK_URL") || CONFIG.DISCORD_WEBHOOK_URL;
-  if (!url || (url.indexOf("https://discord.com/api/webhooks/") !== 0 && url.indexOf("https://discordapp.com/api/webhooks/") !== 0)) {
+  if (!isValidDiscordWebhookUrl_(url)) {
     return false;
   }
+
+  if (!alreadyReserved) {
+    var todayKey = Utilities.formatDate(new Date(), "GMT+7", "yyyy-MM-dd");
+    var savedDate = pr.getProperty("DISCORD_DAILY_DATE") || "";
+    var dailyCount = (savedDate === todayKey) ? Number(pr.getProperty("DISCORD_DAILY_COUNT") || 0) : 0;
+    var maxDaily = Number(CONFIG.MAX_DAILY_WEBHOOK_CALLS || 1500);
+    if (dailyCount >= maxDaily) {
+      Logger.log("Discord daily webhook quota reached: " + dailyCount + "/" + maxDaily);
+      return false;
+    }
+    pr.setProperty("DISCORD_DAILY_DATE", todayKey);
+    pr.setProperty("DISCORD_DAILY_COUNT", String(dailyCount + 1));
+  }
+
   var options = {
     method: "post",
     contentType: "application/json",
@@ -1055,11 +1274,15 @@ function testDiscordWebhook() {
     rssi: -32,
     snr: 9.8,
     hw: 100,   // Sức khỏe phần cứng chuẩn hóa 100%
-    hwm: 2047, // 11 linh kiện = 100% OK (Bitmask 0x7FF)
+    hwm: 16383, // 14 linh kiện = 100% OK (Bitmask 0x3FFF)
+    dist: 185,
+    solv: 17.8,
+    bstv: 12.1,
+    solw: 14.2,
     wqi: 88,
     alarm: 0,
     src: "ESP32_WIFI_TEST",
-    fw: "v4.3-DISCORD"
+    fw: "5.0-SOLAR-SONAR-PRO"
   };
   var ss = null;
   try { ss = getSpreadsheet_(); } catch (e) {}
@@ -1077,17 +1300,17 @@ function buildAlarmBody_(p, qcvn) {
     "CHEMSTATION AI - CẢNH BÁO TỪ PHAO QUAN TRẮC USV",
     "Thời gian: " + new Date().toLocaleString("vi-VN"),
     "Đánh giá QCVN: " + qcvn,
-    "Mã gói: #" + (p.seq || "?"),
+    "Mã gói: #" + (isMissing_(p.seq) ? "?" : p.seq),
     "",
-    "pH: " + (p.ph || "--"),
-    "DO: " + (p.do || "--") + " mg/L",
-    "TDS: " + (p.tds || "--") + " ppm",
-    "EC: " + (p.ec || "--") + " µS/cm",
-    "Độ đục: " + (p.ntu || "--") + " NTU",
-    "Nhiệt độ: " + (p.temp || "--") + " °C",
-    "Pin: " + (p.bat || "--") + " V",
-    "Vị trí: " + (p.lat || "--") + ", " + (p.lng || "--"),
-    "Vệ tinh GPS: " + (p.sats || "--"),
+    "pH: " + (isMissing_(p.ph) ? "--" : p.ph),
+    "DO: " + (isMissing_(p.do) ? "--" : p.do) + " mg/L",
+    "TDS: " + (isMissing_(p.tds) ? "--" : p.tds) + " ppm",
+    "EC: " + (isMissing_(p.ec) ? "--" : p.ec) + " µS/cm",
+    "Độ đục: " + (isMissing_(p.ntu) ? "--" : p.ntu) + " NTU",
+    "Nhiệt độ: " + (isMissing_(p.temp) ? "--" : p.temp) + " °C",
+    "Pin: " + (isMissing_(p.bat) ? "--" : p.bat) + " V",
+    "Vị trí: " + (isMissing_(p.lat) ? "--" : p.lat) + ", " + (isMissing_(p.lng) ? "--" : p.lng),
+    "Vệ tinh GPS: " + (isMissing_(p.sats) ? "--" : p.sats),
     "",
     "Vui lòng kiểm tra hệ thống hoặc thu hồi phao."
   ];
@@ -1130,7 +1353,8 @@ function statusOut_(ss) {
     spreadsheet: ss.getName(),
     spreadsheetUrl: ss.getUrl(),
     sheets: {},
-    discordWebhookConfigured: !!(webhook && webhook.indexOf("https://discord") === 0),
+    latestTelemetry: null,
+    discordWebhookConfigured: isValidDiscordWebhookUrl_(webhook),
     alarmEmailConfigured: !!(pr.getProperty("ALARM_EMAIL") || CONFIG.ALARM_EMAIL),
     alarmCooldownSec: Number(pr.getProperty("ALARM_COOLDOWN_SEC") || CONFIG.ALARM_COOLDOWN_SEC),
     dedupeWindowSec: Number(pr.getProperty("DEDUPE_WINDOW_SEC") || CONFIG.DEDUPE_WINDOW_SEC)
@@ -1152,6 +1376,16 @@ function statusOut_(ss) {
       });
     }
     out.sheets[name] = { exists: true, rows: rows, last: last };
+    if (name === CONFIG.SHEET_TELE && last && last.length >= 18) {
+      out.latestTelemetry = {
+        time: last[0], seq: last[1], ph: last[2], do: last[3], tds: last[4],
+        ec: last[5], ntu: last[6], temp: last[7], dep: last[8], watt: last[9],
+        amp: last[10], bat: last[11], roll: last[12], pitch: last[13], hdg: last[14],
+        lat: last[15], lng: last[16], sats: last[17], spd: last[18], alt: last[19],
+        homed: last[20], tgthdg: last[21], flags2: last[22], rssi: last[23],
+        hw: last[24], wqi: last[25], alarm: last[26], qcvn: last[27], src: last[28], fw: last[29]
+      };
+    }
   });
 
   return jsonOut_(out);
@@ -1173,6 +1407,16 @@ function renderDashboardHtml_(ss) {
   }
 }
 
+function escapeHtml_(val) {
+  if (val === undefined || val === null) return "";
+  return String(val)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function renderFallbackDashboard_(ss) {
   var lastStatus = {};
   try {
@@ -1188,6 +1432,12 @@ function renderFallbackDashboard_(ss) {
     }
   } catch (e) {}
 
+  var gasWebUrl = "";
+  try { gasWebUrl = ScriptApp.getService().getUrl() || ""; } catch (ignore) {}
+  var initLat = Number(lastStatus.lat || 0);
+  var initLng = Number(lastStatus.lng || 0);
+  var hasInitGps = (Math.abs(initLat) > 0.001 && Math.abs(initLng) > 0.001);
+
   var html = '<!DOCTYPE html><html lang="vi" class="dark"><head><meta charset="UTF-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
     '<title>USV Aqua-Sentinel // Live 4G Cloud</title>' +
@@ -1199,57 +1449,61 @@ function renderFallbackDashboard_(ss) {
     '</style></head><body class="p-4 max-w-5xl mx-auto space-y-4">' +
     '<header class="flex items-center justify-between border-b border-cyan-500/30 pb-3">' +
     '<div><h1 class="text-xl font-bold text-white tracking-wider">AQUA-SENTINEL <span class="text-cyan-400">USV-01</span></h1>' +
-    '<p class="text-xs text-slate-400">4G LTE Cloud Telemetry Stream • ' + (ss ? ss.getName() : '') + '</p></div>' +
+    '<p class="text-xs text-slate-400">4G LTE Cloud Telemetry Stream • ' + escapeHtml_(ss ? ss.getName() : '') + '</p></div>' +
     '<div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>' +
     '<span id="liveBadge" class="text-xs font-mono font-bold text-emerald-400">4G CLOUD ONLINE</span></div>' +
     '</header>' +
     '<div class="grid grid-cols-2 sm:grid-cols-4 gap-3">' +
-    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Chỉ Số WQI</span><div id="wqiVal" class="text-3xl font-extrabold text-cyan-400 mt-1">' + (lastStatus.wqi || '--') + '</div><span class="text-[10px] text-cyan-300">QCVN 08:2023</span></div>' +
-    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Độ pH</span><div id="phVal" class="text-3xl font-extrabold text-white mt-1">' + (lastStatus.ph ? Number(lastStatus.ph).toFixed(2) : '--') + '</div><span class="text-[10px] text-emerald-400">Chuẩn 6.5 - 8.5</span></div>' +
-    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Oxy DO</span><div id="doVal" class="text-3xl font-extrabold text-sky-400 mt-1">' + (lastStatus.do ? Number(lastStatus.do).toFixed(2) : '--') + '</div><span class="text-[10px] text-slate-400">mg/L</span></div>' +
-    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Nhiệt Độ</span><div id="tempVal" class="text-3xl font-extrabold text-rose-400 mt-1">' + (lastStatus.temp ? Number(lastStatus.temp).toFixed(1) : '--') + '</div><span class="text-[10px] text-slate-400">&deg;C</span></div>' +
+    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Chỉ Số WQI</span><div id="wqiVal" class="text-3xl font-extrabold text-cyan-400 mt-1">' + escapeHtml_(lastStatus.wqi !== undefined && lastStatus.wqi !== "" ? lastStatus.wqi : '--') + '</div><span class="text-[10px] text-cyan-300">QCVN 08:2023</span></div>' +
+    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Độ pH</span><div id="phVal" class="text-3xl font-extrabold text-white mt-1">' + (lastStatus.ph !== undefined && lastStatus.ph !== "" ? Number(lastStatus.ph).toFixed(2) : '--') + '</div><span class="text-[10px] text-emerald-400">Chuẩn 6.5 - 8.5</span></div>' +
+    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Oxy DO</span><div id="doVal" class="text-3xl font-extrabold text-sky-400 mt-1">' + (lastStatus.do !== undefined && lastStatus.do !== "" ? Number(lastStatus.do).toFixed(2) : '--') + '</div><span class="text-[10px] text-slate-400">mg/L</span></div>' +
+    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Nhiệt Độ</span><div id="tempVal" class="text-3xl font-extrabold text-rose-400 mt-1">' + (lastStatus.temp !== undefined && lastStatus.temp !== "" ? Number(lastStatus.temp).toFixed(1) : '--') + '</div><span class="text-[10px] text-slate-400">&deg;C</span></div>' +
     '</div>' +
     '<div class="grid grid-cols-2 sm:grid-cols-4 gap-3">' +
-    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Khoáng TDS</span><div id="tdsVal" class="text-2xl font-bold text-indigo-300 mt-1">' + (lastStatus.tds || '--') + ' <span class="text-xs">ppm</span></div></div>' +
-    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Độ Đục</span><div id="ntuVal" class="text-2xl font-bold text-amber-300 mt-1">' + (lastStatus.ntu || '--') + ' <span class="text-xs">NTU</span></div></div>' +
-    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Tời Độ Sâu</span><div id="depVal" class="text-2xl font-bold text-teal-300 mt-1">' + (lastStatus.dep !== undefined ? Number(lastStatus.dep).toFixed(2) : '--') + ' <span class="text-xs">m</span></div></div>' +
-    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Điện Áp Pin</span><div id="batVal" class="text-2xl font-bold text-emerald-400 mt-1">' + (lastStatus.bat ? Number(lastStatus.bat).toFixed(2) : '--') + ' <span class="text-xs">V</span></div></div>' +
+    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Khoáng TDS</span><div id="tdsVal" class="text-2xl font-bold text-indigo-300 mt-1">' + escapeHtml_(lastStatus.tds !== undefined && lastStatus.tds !== "" ? lastStatus.tds : '--') + ' <span class="text-xs">ppm</span></div></div>' +
+    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Độ Đục</span><div id="ntuVal" class="text-2xl font-bold text-amber-300 mt-1">' + escapeHtml_(lastStatus.ntu !== undefined && lastStatus.ntu !== "" ? lastStatus.ntu : '--') + ' <span class="text-xs">NTU</span></div></div>' +
+    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Tời Độ Sâu</span><div id="depVal" class="text-2xl font-bold text-teal-300 mt-1">' + (lastStatus.dep !== undefined && lastStatus.dep !== "" ? Number(lastStatus.dep).toFixed(2) : '--') + ' <span class="text-xs">m</span></div></div>' +
+    '<div class="card text-center"><span class="text-xs text-slate-400 uppercase font-mono">Điện Áp Pin</span><div id="batVal" class="text-2xl font-bold text-emerald-400 mt-1">' + (lastStatus.bat !== undefined && lastStatus.bat !== "" ? Number(lastStatus.bat).toFixed(2) : '--') + ' <span class="text-xs">V</span></div></div>' +
     '</div>' +
     '<div class="card space-y-2">' +
     '<div class="flex items-center justify-between text-xs text-slate-400 font-mono">' +
-    '<span>Vĩ độ: <strong id="latVal" class="text-cyan-300">' + (lastStatus.lat || '--') + '</strong></span>' +
-    '<span>Kinh độ: <strong id="lngVal" class="text-cyan-300">' + (lastStatus.lng || '--') + '</strong></span>' +
-    '<span>Mã gói: <strong id="seqVal" class="text-slate-200">#' + (lastStatus.seq || '--') + '</strong></span>' +
-    '<span>Thời gian: <strong id="timeVal" class="text-slate-200">' + (lastStatus.time || '--') + '</strong></span>' +
+    '<span>Vĩ độ: <strong id="latVal" class="text-cyan-300">' + (hasInitGps ? initLat.toFixed(5) : '--') + '</strong></span>' +
+    '<span>Kinh độ: <strong id="lngVal" class="text-cyan-300">' + (hasInitGps ? initLng.toFixed(5) : '--') + '</strong></span>' +
+    '<span>Mã gói: <strong id="seqVal" class="text-slate-200">#' + escapeHtml_(lastStatus.seq || '--') + '</strong></span>' +
+    '<span>Thời gian: <strong id="timeVal" class="text-slate-200">' + escapeHtml_(lastStatus.time || '--') + '</strong></span>' +
     '</div>' +
     '<div id="map" style="height:280px; border-radius:0.75rem;"></div>' +
     '</div>' +
     '<script>' +
-    'var lat = ' + (Number(lastStatus.lat) || 21.0548) + ', lng = ' + (Number(lastStatus.lng) || 105.8214) + ';' +
-    'var map = L.map("map").setView([lat, lng], 16);' +
+    'var GAS_BASE_URL = ' + JSON.stringify(gasWebUrl) + ';' +
+    'var hasFix = ' + (hasInitGps ? 'true' : 'false') + ';' +
+    'var lat = ' + (hasInitGps ? initLat : 10.76262) + ', lng = ' + (hasInitGps ? initLng : 106.66017) + ';' +
+    'var map = L.map("map").setView([lat, lng], hasFix ? 16 : 6);' +
     'L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}").addTo(map);' +
-    'var marker = L.marker([lat, lng]).addTo(map).bindPopup("Vị trí Phao USV").openPopup();' +
+    'var marker = hasFix ? L.marker([lat, lng]).addTo(map).bindPopup("Vị trí Phao USV").openPopup() : null;' +
     'async function pollData(){' +
     '  try{' +
-    '    var res = await fetch("?mode=status&_t=" + Date.now());' +
+    '    var url = (GAS_BASE_URL ? GAS_BASE_URL : "") + "?mode=status&_t=" + Date.now();' +
+    '    var res = await fetch(url, {cache:"no-store"});' +
     '    var data = await res.json();' +
     '    if(data.sheets && data.sheets.Telemetry_Realtime && data.sheets.Telemetry_Realtime.last){' +
     '      var r = data.sheets.Telemetry_Realtime.last;' +
     '      document.getElementById("timeVal").innerText = r[0] || "--";' +
-    '      document.getElementById("seqVal").innerText = "#" + (r[1] || "--");' +
-    '      document.getElementById("phVal").innerText = r[2] ? Number(r[2]).toFixed(2) : "--";' +
-    '      document.getElementById("doVal").innerText = r[3] ? Number(r[3]).toFixed(2) : "--";' +
-    '      document.getElementById("tdsVal").innerText = (r[4] || "--") + " ppm";' +
-    '      document.getElementById("ntuVal").innerText = (r[6] || "--") + " NTU";' +
-    '      document.getElementById("tempVal").innerText = r[7] ? Number(r[7]).toFixed(1) : "--";' +
-    '      document.getElementById("depVal").innerText = (r[8] !== undefined ? Number(r[8]).toFixed(2) : "--") + " m";' +
-    '      document.getElementById("batVal").innerText = (r[11] ? Number(r[11]).toFixed(2) : "--") + " V";' +
-    '      document.getElementById("wqiVal").innerText = r[25] || "--";' +
-    '      if(r[15] && r[16]){' +
-    '        var newLat = Number(r[15]), newLng = Number(r[16]);' +
+    '      document.getElementById("seqVal").innerText = "#" + (r[1] !== "" && r[1] !== undefined ? r[1] : "--");' +
+    '      document.getElementById("phVal").innerText = (r[2] !== "" && r[2] !== undefined) ? Number(r[2]).toFixed(2) : "--";' +
+    '      document.getElementById("doVal").innerText = (r[3] !== "" && r[3] !== undefined) ? Number(r[3]).toFixed(2) : "--";' +
+    '      document.getElementById("tdsVal").innerText = (r[4] !== "" && r[4] !== undefined ? r[4] : "--") + " ppm";' +
+    '      document.getElementById("ntuVal").innerText = (r[6] !== "" && r[6] !== undefined ? r[6] : "--") + " NTU";' +
+    '      document.getElementById("tempVal").innerText = (r[7] !== "" && r[7] !== undefined) ? Number(r[7]).toFixed(1) : "--";' +
+    '      document.getElementById("depVal").innerText = (r[8] !== "" && r[8] !== undefined ? Number(r[8]).toFixed(2) : "--") + " m";' +
+    '      document.getElementById("batVal").innerText = (r[11] !== "" && r[11] !== undefined ? Number(r[11]).toFixed(2) : "--") + " V";' +
+    '      document.getElementById("wqiVal").innerText = (r[25] !== "" && r[25] !== undefined) ? r[25] : "--";' +
+    '      var newLat = Number(r[15] || 0), newLng = Number(r[16] || 0);' +
+    '      if(Math.abs(newLat) > 0.001 && Math.abs(newLng) > 0.001){' +
     '        document.getElementById("latVal").innerText = newLat.toFixed(5);' +
     '        document.getElementById("lngVal").innerText = newLng.toFixed(5);' +
-    '        marker.setLatLng([newLat, newLng]);' +
+    '        if(!marker){ marker = L.marker([newLat, newLng]).addTo(map).bindPopup("Vị trí Phao USV").openPopup(); map.setView([newLat, newLng], 16); }' +
+    '        else { marker.setLatLng([newLat, newLng]); }' +
     '      }' +
     '    }' +
     '  }catch(e){console.warn(e);}' +

@@ -26,9 +26,8 @@ Ghi chú:
 
 import argparse
 import collections
-import json
-import csv
 import datetime as dt
+import http.client
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -39,6 +38,26 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from usv_protocol import (
+    FIELDS,
+    FW_VERSION,
+    HW_NAMES,
+    append_csv_row,
+    atomic_write_json,
+    build_csv_row_from_dict,
+    calc_battery_percent as battery_percent,
+    calc_wqi,
+    estimate_virtual_do,
+    evaluate_qcvn_status,
+    hw_summary,
+    load_or_create_local_admin_token,
+    safe_float,
+    safe_int,
+    to_float,
+    to_int,
+    verify_crc8,
+)
 
 try:
     import serial
@@ -53,117 +72,34 @@ try:
 except Exception:
     pass
 
-FW_VERSION = "4.3-AUDIT-PRO"
-CRC_SALT = 0xA7
 DEFAULT_SPREADSHEET_ID = "1IVcoOZhhrgMh_IOLvDm1-ssyUtHGmMhFSyZD3fYICDY"
-
-# Thứ tự 30 trường trong gói "USV:" (xem include/usv_common.h)
-FIELDS = [
-    "ph", "tds", "ntu", "temp", "amp", "bat", "roll", "ct1", "ct2", "pitch",
-    "hdg", "lat", "lng", "stage", "alerts", "seq", "do", "hw", "wqi", "mpuT",
-    "ec", "depth", "adcFault", "s3ChipT", "sats", "spd", "alt", "homed",
-    "flags2", "tgtHdg",
-]
-
-# Bitmask 11 linh kiện
-HW_NAMES = [
-    "DS18B20", "pH", "TDS", "NTU", "ACS712", "Pin3S",
-    "MPU6050", "GY271", "LoRa", "SIM4G", "GPS",
-]
-
-FLAG2_TEXT = [
-    (0x0001, "VE_HOME"), (0x0002, "GPS_FIX"), (0x0004, "HOME_SAVED"),
-    (0x0008, "SIM_ONLINE"), (0x0010, "AUTO_RUNNING"), (0x0020, "MUD_LATCHED"),
-    (0x0040, "LOW_BAT_CRIT"), (0x0080, "CALIBRATED"),
-    (0x0100, "VIRTUAL_ANCHOR"), (0x0200, "HEADING_HOLD"),
-]
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+GCS_CFG_PATH = os.path.join(BASE_DIR, "gcs_local_config.json")
+GCS_ADMIN_TOKEN = load_or_create_local_admin_token(GCS_CFG_PATH)
 
 log = logging.getLogger("bridge")
+
+
+def _get_gsheet_api_token() -> str:
+    env_tok = os.environ.get("GSHEET_API_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    if os.path.exists(GCS_CFG_PATH):
+        try:
+            with open(GCS_CFG_PATH, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                return str(loaded.get("api_token") or "").strip()
+        except Exception:
+            pass
+    return ""
 
 
 # ===========================================================================
 # TIỆN ÍCH
 # ===========================================================================
-def calc_keyed_crc8(data: str) -> int:
-    crc = CRC_SALT
-    for ch in data.encode("utf-8", "ignore"):
-        crc ^= ch
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x31) & 0xFF if (crc & 0x80) else (crc << 1) & 0xFF
-    return crc
-
-
-def to_float(value, default=None):
-    try:
-        s = str(value).strip()
-        if s == "":
-            return default
-        return float(s)
-    except (TypeError, ValueError):
-        return default
-
-
-def to_int(value, default=None):
-    try:
-        s = str(value).strip()
-        if s == "":
-            return default
-        return int(float(s))
-    except (TypeError, ValueError):
-        return default
-
-
 def fmt(value, digits, unit=""):
     return "--" if value is None else f"{value:.{digits}f}{unit}"
-
-
-# Đường cong xả Li-ion theo từng cell — khớp calcBattery3SPercent() trong usv_common.h
-BAT_CURVE_V = [3.20, 3.45, 3.60, 3.70, 3.78, 3.88, 3.98, 4.08, 4.18]
-BAT_CURVE_P = [0, 10, 22, 38, 52, 67, 80, 91, 100]
-
-
-def battery_cell_count(volt):
-    """Tự nhận diện 1S/2S/3S giống firmware (0 = chưa cắm pin)."""
-    if volt is None or volt <= 0:
-        return 0
-    if volt <= 4.45:
-        return 1
-    if volt <= 8.75:
-        return 2
-    return 3
-
-
-def battery_percent(volt):
-    """% pin theo từng cell. Chưa cắm pin (<1.0V) -> 0%, không báo ảo."""
-    if volt is None or volt < 1.0:
-        return 0
-    cells = battery_cell_count(volt)
-    if cells <= 0:
-        return 0
-    v = volt / cells
-    if v <= BAT_CURVE_V[0]:
-        return 0
-    if v >= BAT_CURVE_V[-1]:
-        return 100
-    for i in range(1, len(BAT_CURVE_V)):
-        if v <= BAT_CURVE_V[i]:
-            k = (v - BAT_CURVE_V[i - 1]) / (BAT_CURVE_V[i] - BAT_CURVE_V[i - 1])
-            return int(round(BAT_CURVE_P[i - 1] + k * (BAT_CURVE_P[i] - BAT_CURVE_P[i - 1])))
-    return 100
-
-
-def hw_summary(mask):
-    if mask is None:
-        return "HW: ?", 0, []
-    ok = [HW_NAMES[i] for i in range(len(HW_NAMES)) if mask & (1 << i)]
-    missing = [HW_NAMES[i] for i in range(len(HW_NAMES)) if not (mask & (1 << i))]
-    return f"HW: {len(ok)}/11", len(ok), missing
-
-
-def flags2_summary(flags):
-    if not flags:
-        return ""
-    return ",".join(name for bit, name in FLAG2_TEXT if flags & bit)
 
 
 # ===========================================================================
@@ -198,12 +134,19 @@ def detect_ports(preferred=None):
     if not ports:
         return []
 
+    filtered = [
+        p for p in ports
+        if "bluetooth" not in (p.description or "").lower() and "bth" not in (p.hwid or "").lower()
+    ]
+    if not filtered:
+        return []
+
     def rank(p):
         desc = f"{p.description or ''} {p.manufacturer or ''}".lower()
         is_usb = any(k in desc for k in PORT_HINTS)
         return (0 if is_usb else 1, p.device)
 
-    return [p.device for p in sorted(ports, key=rank)]
+    return [p.device for p in sorted(filtered, key=rank)]
 
 
 # ===========================================================================
@@ -216,19 +159,7 @@ SNR_RE = re.compile(r"SNR:\s*(-?\d+(?:\.\d+)?)")
 
 
 def verify_crc(payload, crc_hex, prefix="USV:"):
-    if not crc_hex:
-        return False  # S-02: Bắt buộc phải có mã kiểm tra CRC-8 hợp lệ, từ chối gói thiếu *CRC
-    try:
-        expected = int(crc_hex, 16)
-    except ValueError:
-        return False
-    # Firmware C++ ESP32 tính CRC trên toàn bộ chuỗi bao gồm cả prefix ("USV:" hoặc "PRF:")
-    full_data = payload if payload.startswith(prefix) else (prefix + payload)
-    if calc_keyed_crc8(full_data) == expected:
-        return True
-    if calc_keyed_crc8(payload) == expected:
-        return True
-    return False
+    return verify_crc8(payload, crc_hex, prefix=prefix)
 
 
 def parse_usv(payload):
@@ -241,8 +172,11 @@ def parse_usv(payload):
         raw = parts[i] if i < len(parts) else ""
         if name in ("lat", "lng"):
             data[name] = to_float(raw, 0.0)
+        elif name in ("dist", "distL", "distR"):
+            data[name] = to_float(raw, -1.0)
         elif name in ("ct1", "ct2", "stage", "alerts", "seq", "hw", "wqi",
-                      "adcFault", "sats", "flags2"):
+                      "adcFault", "sats", "flags2", "pwrst",
+                      "ph_mv", "tds_mv", "ntu_mv", "acs_mv", "bat_mv", "s3_heap_kb", "s3_bflags"):
             data[name] = to_int(raw, 0)
         else:
             data[name] = to_float(raw, 0.0)
@@ -256,68 +190,41 @@ def parse_prf(payload):
     if len(layers) < 3:
         return None
     out = {}
-    keys = ["ph", "tds", "ntu", "temp"]
+    keys = ["ph", "tds", "ntu", "t"]
     for idx, layer in enumerate(layers[:3], start=1):
         vals = layer.split(",")
         if len(vals) < 4:
             return None
-        for k, v in zip(keys, vals):
+        for k, v in zip(keys, vals[:4]):
             out[f"{k}{idx}"] = to_float(v, 0.0)
+        out[f"temp{idx}"] = out[f"t{idx}"]
+        if len(vals) >= 5:
+            out[f"do{idx}"] = to_float(vals[4], 0.0)
+        else:
+            out[f"do{idx}"] = estimate_virtual_do(out[f"t{idx}"], out[f"tds{idx}"], out[f"ph{idx}"], out[f"ntu{idx}"])
+        out[f"wqi{idx}"] = calc_wqi(out[f"ph{idx}"], out[f"do{idx}"], out[f"tds{idx}"], out[f"ntu{idx}"], out[f"t{idx}"])
     return out
 
 
 # ===========================================================================
-# ĐÁNH GIÁ CHẤT LƯỢNG NƯỚC
+# ĐÁNH GIÁ CHẤT LƯỢNG NƯỚC (QCVN 08:2023/BTNMT)
 # ===========================================================================
 def evaluate_water(d):
-    ph, tds, ntu, temp, do_val = d.get("ph"), d.get("tds"), d.get("ntu"), d.get("temp"), d.get("do")
-    bad = warn = has_any = False
-
-    # 0 là sentinel "chưa cắm cảm biến" -> bỏ qua, không đánh giá ảo
-    if ph is not None and ph > 0.1:
-        has_any = True
-        if ph < 5.5 or ph > 9.0:
-            bad = True
-        elif ph < 6.0 or ph > 8.5:
-            warn = True
-    if tds is not None and tds > 0:
-        has_any = True
-        if tds > 1500:
-            bad = True
-        elif tds > 1000:
-            warn = True
-    if ntu is not None and ntu > 0:
-        has_any = True
-        if ntu > 300:
-            bad = True
-        elif ntu > 100:
-            warn = True
-    if temp is not None and temp > 0:
-        has_any = True
-        if temp > 40:
-            bad = True
-        elif temp > 36:
-            warn = True
-    if do_val is not None and do_val > 0.1:
-        has_any = True
-        if do_val < 4.0:
-            bad = True
-        elif do_val < 5.0:
-            warn = True
-
-    if not has_any:
-        return "CHƯA ĐO"
-    if bad:
-        return "NGUY HẠI (Vượt ngưỡng QCVN!)"
-    if warn:
-        return "CẢNH BÁO NHẸ"
-    return "TỐT (An toàn)"
+    return evaluate_qcvn_status(
+        d.get("ph", 0.0),
+        d.get("tds", 0.0),
+        d.get("ntu", 0.0),
+        d.get("temp", 0.0),
+        d.get("do", 0.0),
+        d.get("adcFault", 0),
+    )
 
 
 # ===========================================================================
-# TẠO QUERY / DÒNG CSV
+# TẠO PAYLOAD / QUERY / DÒNG CSV
 # ===========================================================================
-def build_tele_query(d, src):
+def build_tele_payload(d, src):
+    """Build normalized telemetry dict matching Google Apps Script contract."""
     hw_text, hw_cnt, missing = hw_summary(d.get("hw"))
     qcvn = evaluate_water(d)
     alarm = 1 if (d.get("alerts") or 0) else 0
@@ -326,12 +233,12 @@ def build_tele_query(d, src):
     if d.get("bat") is not None and d.get("amp") is not None:
         watt = round(d["bat"] * d["amp"], 2)
 
-    # Chỉ tính % khi thực sự có bitmask; không có thì để trống (không báo 0% ảo).
     hw_pct = (hw_cnt * 100 // len(HW_NAMES)) if d.get("hw") is not None else None
 
     params = {
         "mode": "tele",
         "seq": d.get("seq"),
+        "time": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "ph": d.get("ph"),
         "do": d.get("do"),
         "tds": d.get("tds"),
@@ -353,90 +260,47 @@ def build_tele_query(d, src):
         "homed": d.get("homed"),
         "tgthdg": d.get("tgtHdg"),
         "flags2": d.get("flags2"),
+        "dist": d.get("dist", -1.0),
+        "dist_f": d.get("dist", -1.0),
+        "dist_l": d.get("distL", -1.0),
+        "dist_r": d.get("distR", -1.0),
+        "solv": d.get("solv"),
+        "bstv": d.get("bstv"),
+        "solw": d.get("solw"),
+        "samp": d.get("samp"),
+        "pwrst": d.get("pwrst"),
         "rssi": d.get("rssi", ""),
         "snr": d.get("snr", ""),
         "hw": hw_pct,
-        "hwm": d.get("hw"),      # bitmask thô 11 linh kiện -> Discord giải mã đúng
-        "alr": d.get("alerts"),  # bitmask cảnh báo -> Discord giải mã đúng
+        "hwm": d.get("hw"),
+        "alr": d.get("alerts"),
+        "adf": d.get("adcFault", 0),
         "wqi": d.get("wqi"),
         "alarm": alarm,
         "src": src,
         "fw": FW_VERSION,
     }
     clean = {k: v for k, v in params.items() if v is not None}
+    return clean, hw_text, missing, qcvn, watt
+
+
+def build_tele_query(d, src):
+    clean, hw_text, missing, qcvn, watt = build_tele_payload(d, src)
     return urllib.parse.urlencode(clean, doseq=False), hw_text, missing, qcvn, watt
 
 
 def build_profile_query(p, src):
     params = {"mode": "profile", "src": src, "fw": FW_VERSION}
-    for k in ("ph1", "tds1", "ntu1", "t1", "ph2", "tds2", "ntu2", "t2",
-              "ph3", "tds3", "ntu3", "t3"):
+    for k in ("ph1", "tds1", "ntu1", "t1", "do1",
+              "ph2", "tds2", "ntu2", "t2", "do2",
+              "ph3", "tds3", "ntu3", "t3", "do3"):
         if p.get(k) is not None:
             params[k] = p[k]
     return urllib.parse.urlencode(params)
 
 
 def build_csv_row(d, src):
-    hw_text, hw_cnt, missing = hw_summary(d.get("hw"))
-    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    return [
-        now_str,
-        d.get("seq", ""),
-        fmt(d.get("ph"), 2),
-        fmt(d.get("do"), 2),
-        fmt(d.get("tds"), 0),
-        fmt(d.get("ec"), 0),
-        fmt(d.get("ntu"), 0),
-        fmt(d.get("temp"), 1),
-        fmt(d.get("depth"), 2),
-        fmt(d.get("amp"), 2),
-        fmt(d.get("bat"), 2),
-        fmt(d.get("roll"), 1),
-        fmt(d.get("pitch"), 1),
-        fmt(d.get("hdg"), 0),
-        fmt(d.get("lat"), 5),
-        fmt(d.get("lng"), 5),
-        d.get("sats", ""),
-        fmt(d.get("spd"), 1),
-        fmt(d.get("alt"), 1),
-        fmt(d.get("homed"), 1),
-        fmt(d.get("tgtHdg"), 0),
-        flags2_summary(d.get("flags2")),
-        hw_text,
-        evaluate_water(d),
-        src,
-        FW_VERSION,
-    ]
-
-
-CSV_HEADER = [
-    "ThoiGian", "Seq", "pH", "DO_mgL", "TDS_ppm", "EC_uScm", "NTU",
-    "NhietNuoc_C", "DoSau_m", "Dong_A", "Pin_V", "Roll", "Pitch", "Heading",
-    "Lat", "Lng", "Sats", "Speed_kmh", "Alt_m", "Home_m", "TargetHdg",
-    "Flags2", "HW", "QCVN", "Nguon", "FW",
-]
-
-
-def build_sheet_row(d, src):
-    """Dòng 30 cột khớp đúng thứ tự TELE_HEADERS của Apps Script (dùng cho gsheets CLI)."""
-    _, hw_cnt, _ = hw_summary(d.get("hw"))
-    hw_pct = (hw_cnt * 100 // len(HW_NAMES)) if d.get("hw") is not None else ""
-    watt = None
-    if d.get("bat") is not None and d.get("amp") is not None:
-        watt = round(d["bat"] * d["amp"], 2)
-    alarm = "CÓ CẢNH BÁO" if d.get("alerts") else "BÌNH THƯỜNG"
-    return [
-        dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        d.get("seq", ""),
-        d.get("ph", ""), d.get("do", ""), d.get("tds", ""), d.get("ec", ""),
-        d.get("ntu", ""), d.get("temp", ""), d.get("depth", ""),
-        watt if watt is not None else "",
-        d.get("amp", ""), d.get("bat", ""), d.get("roll", ""), d.get("pitch", ""),
-        d.get("hdg", ""), d.get("lat", ""), d.get("lng", ""), d.get("sats", ""),
-        d.get("spd", ""), d.get("alt", ""), d.get("homed", ""), d.get("tgtHdg", ""),
-        d.get("flags2", ""), d.get("rssi", ""), hw_pct,
-        d.get("wqi", ""), alarm, evaluate_water(d), src, FW_VERSION,
-    ]
+    return build_csv_row_from_dict(d, src=src)
 
 
 # ===========================================================================
@@ -474,21 +338,22 @@ class Uploader:
             log.warning("Không đọc được file hàng đợi Retry (%s): %s", self.retry_queue_path, exc)
 
     def _save_retry_queue(self):
-        """B-04: Lưu bền vững hàng đợi Retry xuống đĩa cứng (gsheets_retry_queue.json)."""
-        try:
-            with open(self.retry_queue_path, "w", encoding="utf-8") as f:
-                json.dump(list(self.retry_queue), f, ensure_ascii=False)
-        except Exception as exc:
-            log.warning("Không ghi được file hàng đợi Retry (%s): %s", self.retry_queue_path, exc)
+        """B-04: Lưu bền vững hàng đợi Retry nguyên tử xuống đĩa cứng (gsheets_retry_queue.json)."""
+        if not atomic_write_json(self.retry_queue_path, list(self.retry_queue)):
+            log.warning("Không ghi được file hàng đợi Retry (%s)", self.retry_queue_path)
 
     def post_json(self, payload_dict):
         """Gửi JSON POST trực tiếp tới Apps Script Web App. Hỗ trợ batch và retry queue."""
         if not self.url or "YOUR_SCRIPT_ID" in self.url:
             return False
+        body_payload = dict(payload_dict)
+        api_token = _get_gsheet_api_token()
+        if api_token and "token" not in body_payload:
+            body_payload["token"] = api_token
         last_err = None
         for attempt in range(1, self.retries + 1):
             try:
-                data_bytes = json.dumps(payload_dict, default=str).encode("utf-8")
+                data_bytes = json.dumps(body_payload, default=str).encode("utf-8")
                 req = urllib.request.Request(
                     self.url,
                     data=data_bytes,
@@ -500,54 +365,82 @@ class Uploader:
                 )
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     body = resp.read(400).decode("utf-8", "ignore")
-                    if resp.status == 200 and not body.startswith("ERR"):
+                    if resp.status == 200 and body.strip().startswith("OK"):
                         self.ok_count += 1
                         self.flush_retry_queue()
                         return True
                     last_err = f"HTTP {resp.status}: {body[:120]}"
-            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+            except (urllib.error.URLError, urllib.error.HTTPError, http.client.HTTPException, TimeoutError, OSError) as exc:
                 last_err = str(exc)
             if attempt < self.retries:
                 time.sleep(min(2 ** attempt, 4))
         self.fail_count += 1
-        log.warning("Lỗi gửi HTTP tới Web App: %s. Đã lưu vào hàng đợi Retry (%d gói).", last_err, len(self.retry_queue) + 1)
-        if len(self.retry_queue) < 500:
-            self.retry_queue.append(payload_dict)
-            self._save_retry_queue()
+        self.retry_queue.append(payload_dict)
+        self._save_retry_queue()
+        log.warning("Lỗi gửi HTTP tới Web App: %s. Đã lưu vào hàng đợi Retry (%d gói).", last_err, len(self.retry_queue))
         return False
 
     def flush_retry_queue(self):
-        """Xả các gói tin cũ trong hàng đợi Retry khi mạng phục hồi."""
+        """Xả các gói tin cũ trong hàng đợi Retry (tách riêng mode=profile và mode=batch)."""
         if not self.retry_queue or not self.url:
             return
-        batch = []
-        while self.retry_queue and len(batch) < 30:
-            batch.append(self.retry_queue.popleft())
-        try:
-            payload = {"mode": "batch", "batch": batch}
-            data_bytes = json.dumps(payload, default=str).encode("utf-8")
-            req = urllib.request.Request(
-                self.url,
-                data=data_bytes,
-                headers={
-                    "Content-Type": "application/json",
-                    "User-Agent": f"ChemStationBridge/{FW_VERSION}",
-                },
-                method="POST"
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                body = resp.read(200).decode("utf-8", "ignore")
-                if resp.status == 200 and "OK_BATCH" in body:
-                    log.info("Đã xả thành công %d gói tin trong hàng đợi Retry lên Google Sheets!", len(batch))
-                    self._save_retry_queue()
-                else:
-                    for item in reversed(batch):
-                        self.retry_queue.appendleft(item)
-                    self._save_retry_queue()
-        except Exception:
-            for item in reversed(batch):
-                self.retry_queue.appendleft(item)
-            self._save_retry_queue()
+        items = []
+        while self.retry_queue and len(items) < 30:
+            items.append(self.retry_queue.popleft())
+
+        api_token = _get_gsheet_api_token()
+        profile_items = [it for it in items if isinstance(it, dict) and it.get("mode") == "profile"]
+        tele_batch = [it for it in items if not (isinstance(it, dict) and it.get("mode") == "profile")]
+        requeue_items = []
+
+        for prof_item in profile_items:
+            try:
+                prof_body = dict(prof_item)
+                if api_token and "token" not in prof_body:
+                    prof_body["token"] = api_token
+                req = urllib.request.Request(
+                    self.url,
+                    data=json.dumps(prof_body, default=str).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "User-Agent": f"ChemStationBridge/{FW_VERSION}",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    body = resp.read(200).decode("utf-8", "ignore")
+                    if not (resp.status == 200 and body.strip().startswith("OK")):
+                        requeue_items.append(prof_item)
+            except Exception:
+                requeue_items.append(prof_item)
+
+        if tele_batch:
+            try:
+                payload = {"mode": "batch", "batch": tele_batch}
+                if api_token:
+                    payload["token"] = api_token
+                data_bytes = json.dumps(payload, default=str).encode("utf-8")
+                req = urllib.request.Request(
+                    self.url,
+                    data=data_bytes,
+                    headers={
+                        "Content-Type": "application/json",
+                        "User-Agent": f"ChemStationBridge/{FW_VERSION}",
+                    },
+                    method="POST"
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    body = resp.read(200).decode("utf-8", "ignore")
+                    if resp.status == 200 and "OK_BATCH" in body:
+                        log.info("Đã xả thành công %d gói tin trong hàng đợi Retry lên Google Sheets!", len(tele_batch))
+                    else:
+                        requeue_items.extend(tele_batch)
+            except Exception:
+                requeue_items.extend(tele_batch)
+
+        for item in reversed(requeue_items):
+            self.retry_queue.appendleft(item)
+        self._save_retry_queue()
 
     def send(self, query):
         """Gửi GET tới Apps Script (tương thích ngược)."""
@@ -563,55 +456,23 @@ class Uploader:
                 )
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     body = resp.read(400).decode("utf-8", "ignore")
-                    if resp.status == 200 and not body.startswith("ERR"):
+                    if resp.status == 200 and body.strip().startswith("OK"):
                         self.ok_count += 1
                         return True
                     last_err = f"HTTP {resp.status}: {body[:120]}"
-            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+            except (urllib.error.URLError, urllib.error.HTTPError, http.client.HTTPException, TimeoutError, OSError) as exc:
                 last_err = str(exc)
             if attempt < self.retries:
                 time.sleep(min(2 ** attempt, 8))
         self.fail_count += 1
+        log.debug("Lỗi GET tới Web App: %s", last_err)
         return False
-
-    def _rotate_csv_if_needed(self, max_bytes=5 * 1024 * 1024, backups=3):
-        try:
-            if not self.csv_path or not os.path.exists(self.csv_path) or os.path.getsize(self.csv_path) < max_bytes:
-                return
-            for idx in range(backups, 0, -1):
-                src = f"{self.csv_path}.{idx}" if idx > 1 else self.csv_path
-                dst = f"{self.csv_path}.{idx + 1}" if idx < backups else f"{self.csv_path}.{backups}"
-                if os.path.exists(dst):
-                    try:
-                        os.remove(dst)
-                    except OSError:
-                        pass
-                if os.path.exists(src):
-                    try:
-                        os.replace(src, dst)
-                    except OSError:
-                        pass
-            log.info("Đã xoay vòng file CSV thành công: %s", self.csv_path)
-        except Exception as exc:
-            log.debug("Lỗi xoay vòng CSV: %s", exc)
 
     def append_csv(self, row):
         if not self.csv_path:
             return
-        self._rotate_csv_if_needed()
-        for attempt in range(3):
-            try:
-                need_header = (not os.path.exists(self.csv_path)) or os.path.getsize(self.csv_path) == 0
-                with open(self.csv_path, "a", newline="", encoding="utf-8-sig") as fh:
-                    writer = csv.writer(fh)
-                    if need_header:
-                        writer.writerow(CSV_HEADER)
-                    writer.writerow(row)
-                break
-            except OSError as exc:
-                if attempt == 2:
-                    log.error("Không ghi được CSV %s: %s", self.csv_path, exc)
-                time.sleep(0.05)
+        if not append_csv_row(self.csv_path, row, max_bytes=10 * 1024 * 1024, backups=3):
+            log.error("Không ghi được CSV %s", self.csv_path)
 
 
 # ===========================================================================
@@ -626,11 +487,18 @@ class SerialLink:
         self.ser = None
         self.port = None
         self.backoff = 1.0
+        self._http_queue = collections.deque(maxlen=1000)
+        self._http_since = 0
+        self._last_probe_mono = 0.0
 
     def open(self):
-        # Ưu tiên kiểm tra xem gcs_web_server.py đã mở cổng GCS chưa (tránh mở nhầm cổng Phao COM9)
+        # Ưu tiên kiểm tra xem gcs_web_server.py đã mở cổng GCS chưa (tránh mở nhầm cổng Phao)
         try:
-            with urllib.request.urlopen("http://127.0.0.1:8080/api/raw_line?since=0", timeout=0.35) as resp:
+            req = urllib.request.Request(
+                "http://127.0.0.1:8080/api/raw_line?since=0",
+                headers={"X-GCS-Token": GCS_ADMIN_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=0.35) as resp:
                 if resp.status == 200:
                     return False
         except Exception:
@@ -653,7 +521,7 @@ class SerialLink:
                 return True
             except (serial.SerialException, OSError) as exc:
                 log.debug("Không mở được %s: %s", port, exc)
-                if "PermissionError" in str(exc) or "Access is denied" in str(exc):
+                if self.explicit_port and ("PermissionError" in str(exc) or "Access is denied" in str(exc)):
                     break
         return False
 
@@ -678,22 +546,32 @@ class SerialLink:
 
     def readline(self):
         if self.ser is None or not self.ser.is_open:
-            if not self.open():
+            if self._http_queue:
+                return self._http_queue.popleft()
+            now_m = time.monotonic()
+            opened = False
+            if (now_m - self._last_probe_mono) >= 5.0:
+                self._last_probe_mono = now_m
+                opened = self.open()
+            if not opened:
                 # Nếu cổng COM đang được giữ bởi gcs_web_server.py, đọc chia sẻ qua HTTP /api/raw_line
                 try:
-                    since = getattr(self, "_http_since", 0)
-                    url = f"http://127.0.0.1:8080/api/raw_line?since={since}"
-                    with urllib.request.urlopen(url, timeout=0.6) as resp:
+                    url = f"http://127.0.0.1:8080/api/raw_line?since={self._http_since}"
+                    req = urllib.request.Request(url, headers={"X-GCS-Token": GCS_ADMIN_TOKEN})
+                    with urllib.request.urlopen(req, timeout=0.6) as resp:
                         data = json.loads(resp.read().decode("utf-8", "ignore"))
+                        max_id = safe_int(data.get("max_id"), 0)
+                        if max_id < self._http_since:
+                            self._http_since = 0
                         lines = data.get("lines", [])
                         if lines:
+                            if lines[-1]["id"] < self._http_since:
+                                self._http_since = 0
                             self._http_since = lines[-1]["id"]
                             self.port = lines[-1].get("port", "SHARED-HTTP")
-                            if not hasattr(self, "_http_queue"):
-                                self._http_queue = collections.deque()
                             for item in lines:
                                 self._http_queue.append(item["line"])
-                    if hasattr(self, "_http_queue") and self._http_queue:
+                    if self._http_queue:
                         return self._http_queue.popleft()
                     time.sleep(0.25)
                     return ""
@@ -720,39 +598,39 @@ class SerialLink:
 DEFAULT_DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK_URL", "")
 
 def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
-    if not webhook_url or not webhook_url.startswith("https://discord.com/api/webhooks/"):
+    if not webhook_url or not (
+        webhook_url.startswith("https://discord.com/api/webhooks/")
+        or webhook_url.startswith("https://discordapp.com/api/webhooks/")
+    ):
         return False
-    import urllib.request
-    import json
-    import datetime
 
-    seq = data.get("seq", 0)
-    ph = data.get("ph", 0.0)
-    do_mgl = data.get("do", 0.0)
-    tds = data.get("tds", 0.0)
-    ec = data.get("ec", 0.0)
-    ntu = data.get("ntu", 0.0)
-    temp = data.get("temp", 0.0)
-    bat = data.get("bat", 0.0)
-    amp = data.get("amp", 0.0)
+    seq = safe_int(data.get("seq"), 0)
+    ph = safe_float(data.get("ph"), 0.0)
+    do_mgl = safe_float(data.get("do"), 0.0)
+    tds = safe_float(data.get("tds"), 0.0)
+    ec = safe_float(data.get("ec"), 0.0)
+    ntu = safe_float(data.get("ntu"), 0.0)
+    temp = safe_float(data.get("temp"), 0.0)
+    bat = safe_float(data.get("bat"), 0.0)
+    amp = safe_float(data.get("amp"), 0.0)
     watt = bat * amp
-    roll = data.get("roll", 0.0)
-    pitch = data.get("pitch", 0.0)
-    hdg = data.get("hdg", 0.0)
-    depth = data.get("depth", 0.0)
-    sats = data.get("sats", 0)
-    spd = data.get("spd", 0.0)
-    lat = data.get("lat", 0.0)
-    lng = data.get("lng", 0.0)
-    wqi = data.get("wqi", 0)
-    rssi = data.get("rssi", 0)
-    snr = data.get("snr", 0.0)
-    s3_temp = data.get("s3ChipT", 0.0)
+    roll = safe_float(data.get("roll"), 0.0)
+    pitch = safe_float(data.get("pitch"), 0.0)
+    hdg = safe_float(data.get("hdg"), 0.0)
+    depth = safe_float(data.get("depth"), 0.0)
+    sats = safe_int(data.get("sats"), 0)
+    spd = safe_float(data.get("spd"), 0.0)
+    lat = safe_float(data.get("lat"), 0.0)
+    lng = safe_float(data.get("lng"), 0.0)
+    wqi = safe_int(data.get("wqi"), 0)
+    rssi = safe_int(data.get("rssi"), 0)
+    snr = safe_float(data.get("snr"), 0.0)
+    s3_temp = safe_float(data.get("s3ChipT"), 0.0)
     # Telemetry chỉ có 1 trường bitmask tên "hw"; hỗ trợ cả khoá "hwm" nếu nguồn khác gửi.
-    hwm = data.get("hwm", data.get("hw", 0)) or 0
-    
+    hwm = safe_int(data.get("hwm", data.get("hw", 0)), 0)
+
     bat_pct = battery_percent(bat)
-    
+
     if wqi >= 75:
         wqi_status = "🟢 MỨC A: RẤT TỐT (Nước cấp sinh hoạt)"
         embed_color = 0x06D6A0
@@ -765,11 +643,23 @@ def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
     else:
         wqi_status = "⚪ Đang hiệu chuẩn cảm biến"
         embed_color = 0x00F5D4
-    
-    hw_names = ["DS18B20", "pH", "TDS", "NTU", "ACS712", "Bat3S", "MPU6050", "GY271", "LoRa", "SIM4G", "GPS"]
+
+    hw_names = HW_NAMES
     ok_count = sum(1 for i in range(len(hw_names)) if (hwm & (1 << i)))
     missing = [hw_names[i] for i in range(len(hw_names)) if not (hwm & (1 << i))]
-    hw_str = f"**{ok_count}/11 OK**" + (f" (Thiếu: {', '.join(missing)})" if missing else "")
+    hw_str = f"**{ok_count}/{len(hw_names)} OK**" + (f" (Thiếu: {', '.join(missing)})" if missing else "")
+    dist_f = safe_float(data.get("dist"), -1.0)
+    dist_l = safe_float(data.get("distL"), -1.0)
+    dist_r = safe_float(data.get("distR"), -1.0)
+    pos_d = [v for v in (dist_f, dist_l, dist_r) if v > 0.0]
+    dist_cm = min(pos_d) if pos_d else -1.0
+    if dist_l >= 0 or dist_r >= 0:
+        dist_label = f"{dist_cm:.0f} cm (T:{max(0.0, dist_f):.0f}/Tr:{max(0.0, dist_l):.0f}/P:{max(0.0, dist_r):.0f})" if dist_cm >= 0 else "--"
+    else:
+        dist_label = f"{dist_cm:.0f} cm" if dist_cm >= 0 else "--"
+    sol_v = safe_float(data.get("solv"), 0.0)
+    bst_v = safe_float(data.get("bstv"), 0.0)
+    sol_w = safe_float(data.get("solw"), 0.0)
 
     payload = {
         "username": "USV ChemStation AI - Quan Trắc 3D",
@@ -785,8 +675,8 @@ def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
                     "inline": True
                 },
                 {
-                    "name": "⚡ NGUỒN PIN & NĂNG LƯỢNG 3S",
-                    "value": f"• **Điện áp:** `{bat:.2f} V` ({bat_pct}%)\n• **Dòng tải ACS712:** `{amp:.2f} A`\n• **Công suất:** `{watt:.1f} W`\n• **Độ sâu lồng tời:** `{depth:.2f} m`",
+                    "name": "⚡ NĂNG LƯỢNG, SOLAR & TĂNG ÁP",
+                    "value": f"• **Điện áp:** `{bat:.2f} V` ({bat_pct}%)\n• **Dòng tải:** `{amp:.2f} A` | **Tải:** `{watt:.1f} W`\n• **Solar:** `{sol_v:.1f} V` / `{sol_w:.1f} W` | **Boost:** `{bst_v:.1f} V`\n• **Độ sâu tời:** `{depth:.2f} m` | **LiDAR/JSN:** `{dist_label}`",
                     "inline": True
                 },
                 {
@@ -795,7 +685,7 @@ def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
                     "inline": False
                 },
                 {
-                    "name": "🛠️ KIỂM ĐỊNH PHẦN CỨNG 11 LINH KIỆN",
+                    "name": f"🛠️ KIỂM ĐỊNH PHẦN CỨNG {len(hw_names)} LINH KIỆN",
                     "value": hw_str,
                     "inline": True
                 },
@@ -806,9 +696,9 @@ def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
                 }
             ],
             "footer": {
-                "text": "USV ChemStation AI v4.3-DISCORD • Hệ Thống Quan Trắc Tự Hành Đa Tầng"
+                "text": "USV ChemStation AI v5.0-SOLAR-SONAR-PRO • Hệ Thống Quan Trắc Tự Hành Đa Tầng"
             },
-            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+            "timestamp": dt.datetime.now(dt.timezone.utc).isoformat()
         }]
     }
 
@@ -824,12 +714,13 @@ def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
         log.warning("Lỗi gửi Discord Webhook: %s", e)
         return False
 
+
 def send_discord_profile_report(prf, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
-    if not webhook_url or not webhook_url.startswith("https://discord.com/api/webhooks/"):
+    if not webhook_url or not (
+        webhook_url.startswith("https://discord.com/api/webhooks/")
+        or webhook_url.startswith("https://discordapp.com/api/webhooks/")
+    ):
         return False
-    import urllib.request
-    import json
-    import datetime
 
     payload = {
         "username": "USV ChemStation AI - Quan Trắc 3D",
@@ -841,17 +732,17 @@ def send_discord_profile_report(prf, src="LoRa", webhook_url=DEFAULT_DISCORD_WEB
             "fields": [
                 {
                     "name": "1️⃣ TẦNG MẶT (Độ sâu 0.3m)",
-                    "value": f"• **pH:** `{prf.get('ph1', 0.0):.2f}` | **DO:** `{prf.get('do1', 0.0):.2f} mg/L`\n• **TDS:** `{prf.get('tds1', 0.0):.0f} ppm` | **NTU:** `{prf.get('ntu1', 0.0):.0f}`\n• **Nhiệt độ:** `{prf.get('t1', 0.0):.1f}°C` | **WQI:** `{prf.get('wqi1', 0)}`",
+                    "value": f"• **pH:** `{safe_float(prf.get('ph1'), 0.0):.2f}` | **DO:** `{safe_float(prf.get('do1'), 0.0):.2f} mg/L`\n• **TDS:** `{safe_float(prf.get('tds1'), 0.0):.0f} ppm` | **NTU:** `{safe_float(prf.get('ntu1'), 0.0):.0f}`\n• **Nhiệt độ:** `{safe_float(prf.get('t1'), 0.0):.1f}°C` | **WQI:** `{safe_int(prf.get('wqi1'), 0)}`",
                     "inline": False
                 },
                 {
                     "name": "2️⃣ TẦNG GIỮA (Độ sâu 1.0m)",
-                    "value": f"• **pH:** `{prf.get('ph2', 0.0):.2f}` | **DO:** `{prf.get('do2', 0.0):.2f} mg/L`\n• **TDS:** `{prf.get('tds2', 0.0):.0f} ppm` | **NTU:** `{prf.get('ntu2', 0.0):.0f}`\n• **Nhiệt độ:** `{prf.get('t2', 0.0):.1f}°C` | **WQI:** `{prf.get('wqi2', 0)}`",
+                    "value": f"• **pH:** `{safe_float(prf.get('ph2'), 0.0):.2f}` | **DO:** `{safe_float(prf.get('do2'), 0.0):.2f} mg/L`\n• **TDS:** `{safe_float(prf.get('tds2'), 0.0):.0f} ppm` | **NTU:** `{safe_float(prf.get('ntu2'), 0.0):.0f}`\n• **Nhiệt độ:** `{safe_float(prf.get('t2'), 0.0):.1f}°C` | **WQI:** `{safe_int(prf.get('wqi2'), 0)}`",
                     "inline": False
                 },
                 {
                     "name": "3️⃣ TẦNG ĐÁY (Độ sâu 1.8m)",
-                    "value": f"• **pH:** `{prf.get('ph3', 0.0):.2f}` | **DO:** `{prf.get('do3', 0.0):.2f} mg/L`\n• **TDS:** `{prf.get('tds3', 0.0):.0f} ppm` | **NTU:** `{prf.get('ntu3', 0.0):.0f}`\n• **Nhiệt độ:** `{prf.get('t3', 0.0):.1f}°C` | **WQI:** `{prf.get('wqi3', 0)}`",
+                    "value": f"• **pH:** `{safe_float(prf.get('ph3'), 0.0):.2f}` | **DO:** `{safe_float(prf.get('do3'), 0.0):.2f} mg/L`\n• **TDS:** `{safe_float(prf.get('tds3'), 0.0):.0f} ppm` | **NTU:** `{safe_float(prf.get('ntu3'), 0.0):.0f}`\n• **Nhiệt độ:** `{safe_float(prf.get('t3'), 0.0):.1f}°C` | **WQI:** `{safe_int(prf.get('wqi3'), 0)}`",
                     "inline": False
                 },
                 {
@@ -861,9 +752,9 @@ def send_discord_profile_report(prf, src="LoRa", webhook_url=DEFAULT_DISCORD_WEB
                 }
             ],
             "footer": {
-                "text": "USV ChemStation AI v4.3-DISCORD • Khảo Sát Thể Tích Đa Tầng Tự Động"
+                "text": "USV ChemStation AI v5.0-SOLAR-SONAR-PRO • Khảo Sát Thể Tích Đa Tầng Tự Động"
             },
-            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+            "timestamp": dt.datetime.now(dt.timezone.utc).isoformat()
         }]
     }
 
@@ -895,17 +786,16 @@ def build_arg_parser():
     ap.add_argument("--no-discord", action="store_true", help="Tắt gửi thông báo Discord")
     ap.add_argument("--interval", type=float, default=5.0,
                     help="Giây giữa 2 lần đẩy telemetry (mặc định 5)")
-    ap.add_argument("--csv", default="gsheets_offline.csv",
-                    help="File CSV dự phòng khi upload lỗi (mặc định gsheets_offline.csv)")
+    ap.add_argument("--csv", default=os.path.join("data", "gsheets_offline.csv"),
+                    help="File CSV dự phòng khi upload lỗi (mặc định data/gsheets_offline.csv)")
     ap.add_argument("--spreadsheet", default=DEFAULT_SPREADSHEET_ID,
-                    help="ID bảng tính (chỉ dùng cho chế độ CLI gsheets cũ)")
-    ap.add_argument("--gsheets-cli", action="store_true",
-                    help="Dùng CLI 'gsheets' thay vì HTTP (không khuyến nghị)")
+                    help="ID bảng tính Google Sheets")
     ap.add_argument("--once", action="store_true", help="Đọc 1 gói rồi thoát")
     ap.add_argument("--print-only", action="store_true", help="Chỉ in dữ liệu, không upload")
     ap.add_argument("--no-crc", action="store_true", help="Bỏ qua kiểm tra CRC")
     ap.add_argument("--list-ports", action="store_true", help="Liệt kê cổng Serial rồi thoát")
-    ap.add_argument("--log-file", default="gsheets_bridge.log", help="File log (mặc định gsheets_bridge.log)")
+    ap.add_argument("--log-file", default=os.path.join("logs", "gsheets_bridge.log"),
+                    help="File log (mặc định logs/gsheets_bridge.log)")
     ap.add_argument("--verbose", "-v", action="store_true", help="Log chi tiết")
     return ap
 
@@ -922,47 +812,14 @@ def setup_logging(args):
 
     if args.log_file:
         try:
+            log_dir = os.path.dirname(os.path.abspath(args.log_file))
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
             fileh = RotatingFileHandler(args.log_file, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8")
             fileh.setFormatter(fmt)
             log.addHandler(fileh)
         except OSError:
             pass
-
-
-def build_profile_sheet_row(p, src):
-    """17 cột khớp đúng thứ tự PROFILE_HEADERS của Google Sheet."""
-    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    do1 = p.get("do1", 5.80)
-    do2 = p.get("do2", 5.65)
-    do3 = p.get("do3", 5.40)
-    return [
-        now_str,
-        p.get("ph1", ""), p.get("tds1", ""), p.get("ntu1", ""), p.get("t1", ""), do1,
-        p.get("ph2", ""), p.get("tds2", ""), p.get("ntu2", ""), p.get("t2", ""), do2,
-        p.get("ph3", ""), p.get("tds3", ""), p.get("ntu3", ""), p.get("t3", ""), do3,
-        src,
-    ]
-
-
-def upload_via_cli(spreadsheet_id, sheet_name, row):
-    import subprocess
-    import shutil
-    exe = shutil.which("gsheets") or shutil.which("gsheets.cmd") or "gsheets"
-    formatted_vals = []
-    for v in row:
-        s = str(v) if v is not None else ""
-        s = s.replace(",", "\,")
-        formatted_vals.append(s)
-    row_str = ",".join(formatted_vals)
-    cmd = [exe, "mutate", "append", spreadsheet_id, sheet_name, row_str]
-    try:
-        res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30, shell=(os.name == 'nt'))
-        if res.returncode == 0:
-            return True
-        log.warning("gsheets CLI lỗi (%d): %s", res.returncode, (res.stderr or "").strip()[:160])
-    except (OSError, subprocess.SubprocessError) as exc:
-        log.warning("Không chạy được gsheets CLI: %s", exc)
-    return False
 
 
 def main(argv=None):
@@ -991,19 +848,17 @@ def main(argv=None):
     last_seq = None
     last_seq_ts = 0.0
     last_discord_ts = 0.0
-    latest = None
-    latest_src = ""
     last_rssi = None
     last_snr = None
     start_time = time.time()
 
     try:
         while True:
+            if args.once and (time.time() - start_time > 15.0):
+                log.warning("Hết thời gian chờ mà chưa nhận được gói USV.")
+                return 1
             line = link.readline()
             if not line:
-                if args.once and (time.time() - start_time > 15.0):
-                    log.warning("Hết thời gian chờ mà chưa nhận được gói USV.")
-                    return 1
                 continue
 
             if args.verbose:
@@ -1035,8 +890,7 @@ def main(argv=None):
                     data["rssi"] = last_rssi
                 if last_snr is not None:
                     data["snr"] = last_snr
-                latest, latest_src = data, src
-                hw_text, hw_cnt, missing = hw_summary(data.get("hw"))
+                hw_text, _, missing = hw_summary(data.get("hw"))
 
                 if missing:
                     log.info(
@@ -1059,15 +913,14 @@ def main(argv=None):
                     if seq is not None and seq == last_seq and (now - last_seq_ts) < 3.0:
                         log.debug("Bỏ qua gói trùng #%s", seq)
                     else:
-                        query, hw_text, missing, qcvn, watt = build_tele_query(data, src)
+                        tele_payload, hw_text, missing, qcvn, _ = build_tele_payload(data, src)
                         if args.print_only:
-                            log.info("DATA: %s", query)
+                            log.info("DATA: %s", urllib.parse.urlencode(tele_payload))
                         else:
                             # 1. Luôn ghi CSV dự phòng song song để bảo toàn 100% dữ liệu
                             uploader.append_csv(build_csv_row(data, src))
                             # 2. Đẩy trực tiếp qua HTTP POST JSON tới Web App
                             if uploader.url and "YOUR_SCRIPT_ID" not in uploader.url:
-                                tele_payload = {"mode": "tele", **data, "src": src, "fw": FW_VERSION}
                                 if uploader.post_json(tele_payload):
                                     log.info("Đã đẩy #%s lên Google Sheets qua Web App (%s | OK:%d Lỗi:%d)",
                                              seq, qcvn, uploader.ok_count, uploader.fail_count)

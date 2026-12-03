@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ChemStation AI — X-Ray Đồng Bộ Toàn Hệ Thống</title>
+  <script src="/usv_core.js"></script>
+  <style>
+    :root {
+      --bg: #040b12;
+      --panel: #081725;
+      --bd: rgba(0, 229, 255, 0.22);
+      --aqua: #00e5ff;
+      --mint: #00ff9c;
+      --amb: #ffb020;
+      --cor: #ff4d6d;
+      --txt: #e2f1ff;
+      --dim: #7fa0b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top right, #0a2538 0%, var(--bg) 60%);
+      color: var(--txt);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      padding: 14px;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .wrap { max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      background: var(--panel); border: 1px solid var(--bd); border-radius: 12px; padding: 12px 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 1.05rem; letter-spacing: 0.02em; color: var(--aqua); }
+    .brand small { display: block; color: var(--dim); font-size: 0.74rem; }
+    .nav-rail { display: flex; flex-wrap: wrap; gap: 6px; }
+    .nav-btn {
+      padding: 6px 10px; border-radius: 7px; border: 1px solid rgba(127, 160, 184, 0.3);
+      background: #0c1d2e; color: var(--txt); text-decoration: none; font-size: 0.75rem; font-weight: 600; cursor: pointer;
+    }
+    .nav-btn.act { border-color: var(--aqua); color: #001018; background: var(--aqua); }
+    .grid-2 { display: grid; grid-template-columns: 1fr; gap: 12px; }
+    @media (min-width: 900px) { .grid-2 { grid-template-columns: 1.15fr 0.85fr; } }
+    .card { background: var(--panel); border: 1px solid var(--bd); border-radius: 12px; padding: 14px; }
+    .card h2 {
+      margin: 0 0 10px; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--aqua);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .sync-chain { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    @media (min-width: 640px) { .sync-chain { grid-template-columns: repeat(5, 1fr); } }
+    .node {
+      background: #05111c; border: 1px solid rgba(127, 160, 184, 0.25); border-radius: 9px; padding: 9px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .node.ok { border-color: rgba(0, 255, 156, 0.55); box-shadow: inset 0 0 12px rgba(0, 255, 156, 0.08); }
+    .node.warn { border-color: rgba(255, 176, 32, 0.6); }
+    .node.err { border-color: rgba(255, 77, 109, 0.6); }
+    .node .lbl { font-size: 0.68rem; color: var(--dim); text-transform: uppercase; }
+    .node .st { font-size: 0.82rem; font-weight: 700; }
+    .node .sub { font-size: 0.7rem; color: var(--dim); word-break: break-word; }
+    .kv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+    @media (min-width: 600px) { .kv-grid { grid-template-columns: repeat(4, 1fr); } }
+    .kv { background: #05111c; border: 1px solid #132c42; border-radius: 8px; padding: 8px; }
+    .kv .k { font-size: 0.67rem; color: var(--dim); }
+    .kv .v { font-size: 0.84rem; font-weight: 700; margin-top: 2px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chip { padding: 4px 8px; border-radius: 6px; font-size: 0.71rem; font-weight: 600; border: 1px solid #1e3b56; background: #06131f; color: var(--dim); }
+    .chip.ok { border-color: rgba(0, 255, 156, 0.5); color: var(--mint); background: rgba(0, 255, 156, 0.08); }
+    .chip.bad { border-color: rgba(255, 77, 109, 0.5); color: var(--cor); background: rgba(255, 77, 109, 0.08); }
+    label { display: block; font-size: 0.73rem; color: var(--dim); margin: 8px 0 4px; }
+    input {
+      width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid #1f4463;
+      background: #030a11; color: #fff; font-size: 0.8rem;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    button {
+      padding: 8px 12px; border-radius: 8px; border: none; background: #143652;
+      color: #fff; font-weight: 700; font-size: 0.76rem; cursor: pointer;
+    }
+    .btn-mint { background: var(--mint); color: #022014; }
+    .btn-aqua { background: var(--aqua); color: #001822; }
+    .btn-amb { background: var(--amb); color: #241400; }
+    .btn-cor { background: var(--cor); color: #fff; }
+    #statusMsg { margin-top: 8px; font-size: 0.78rem; min-height: 20px; color: var(--aqua); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <span style="font-size:1.5rem">🔬</span>
+        <div>
+          <h1>CHEMSTATION AI — X-RAY ĐỒNG BỘ TOÀN HỆ THỐNG</h1>
+          <small class="mono">Phao ESP32-S3 ↔ Tri-Link (Wi-Fi 20Hz / LoRa ADR / 4G LTE) ↔ Trạm bờ GCS ↔ PC ↔ Discord &amp; Cloud</small>
+        </div>
+      </div>
+      <nav class="nav-rail">
+        <a class="nav-btn act" href="/diag">🔬 X-Ray &amp; Sync</a>
+        <a class="nav-btn" href="/cockpit">🕹️ Buồng Lái 2 Motor</a>
+        <a class="nav-btn" href="/model3d">🧩 3D Mạch</a>
+        <a class="nav-btn" href="/">📊 Dashboard</a>
+        <a class="nav-btn" href="/3d">🌐 3D Lòng Hồ</a>
+        <a class="nav-btn" href="/map">🛰️ Bản Đồ</a>
+        <a class="nav-btn" href="/console">🖥️ Console</a>
+      </nav>
+    </header>
+
+    <section class="card">
+      <h2>
+        <span>1. Chuỗi Đồng Bộ Thời Gian Thực (End-to-End Sync Topology)</span>
+        <span class="mono" id="pillTier">LINK: --</span>
+      </h2>
+      <div class="sync-chain">
+        <div class="node" id="ndBuoy">
+          <span class="lbl">Phao ESP32-S3</span>
+          <span class="st mono" id="stBuoy">--</span>
+          <span class="sub mono" id="subBuoy">-</span>
+        </div>
+        <div class="node" id="ndTri">
+          <span class="lbl">Kênh Tri-Link</span>
+          <span class="st mono" id="stTri">--</span>
+          <span class="sub mono" id="subTri">-</span>
+        </div>
+        <div class="node" id="ndGcs">
+          <span class="lbl">PC / Serial GCS</span>
+          <span class="st mono" id="stGcs">--</span>
+          <span class="sub mono" id="subGcs">-</span>
+        </div>
+        <div class="node" id="ndDc">
+          <span class="lbl">Discord Webhook</span>
+          <span class="st mono" id="stDc">--</span>
+          <span class="sub mono" id="subDc">-</span>
+        </div>
+        <div class="node" id="ndCloud">
+          <span class="lbl">Google Sheets Cloud</span>
+          <span class="st mono" id="stCloud">--</span>
+          <span class="sub mono" id="subCloud">-</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2><span>2. Thông Số Kỹ Thuật Chuyên Sâu &amp; 14 Linh Kiện</span><span class="mono" id="hwSummary">0/14 OK</span></h2>
+        <div class="kv-grid">
+          <div class="kv"><div class="k">Động cơ L298N (L / R)</div><div class="v mono" id="kMot">-</div></div>
+          <div class="kv"><div class="k">LiDAR / JSN (F / L / R)</div><div class="v mono" id="kDist">-</div></div>
+          <div class="kv"><div class="k">Pin / Solar / Boost</div><div class="v mono" id="kPwr">-</div></div>
+          <div class="kv"><div class="k">pH / DO / WQI (QCVN)</div><div class="v mono" id="kWat">-</div></div>
+          <div class="kv"><div class="k">ADC Phao (mV)</div><div class="v mono" id="kAdc">-</div></div>
+          <div class="kv"><div class="k">CRC OK / Err / Queue</div><div class="v mono" id="kCrc">-</div></div>
+          <div class="kv"><div class="k">Wi-Fi AP Phao (UDP)</div><div class="v mono" id="kWifi">-</div></div>
+          <div class="kv"><div class="k">Heap S3 / Flags Bo Mạch</div><div class="v mono" id="kS3">-</div></div>
+        </div>
+        <div class="chips" id="hwChips"></div>
+      </section>
+
+      <section class="card">
+        <h2><span>3. Quản Lý Đồng Bộ Cloud, Discord &amp; Lệnh Hệ Thống</span><span class="mono" id="authBadge">🔒 CHƯA ĐĂNG NHẬP</span></h2>
+        <label for="inpToken">Mã quản trị GCS (X-GCS-Token)</label>
+        <div style="display:flex;gap:6px">
+          <input id="inpToken" type="password" placeholder="Nhập Token từ terminal GCS..." />
+          <button class="btn-aqua" onclick="doLogin()">Đăng nhập</button>
+        </div>
+        <label for="inpGs">URL Google Apps Script (Đồng bộ PC ↔ GCS ↔ Phao 4G)</label>
+        <input id="inpGs" placeholder="https://script.google.com/macros/s/.../exec" />
+        <label for="inpDc">URL Discord Webhook (Đồng bộ PC ↔ GCS NVS)</label>
+        <input id="inpDc" placeholder="https://discord.com/api/webhooks/..." />
+        <div class="btn-row">
+          <button class="btn-mint" onclick="saveSyncConfig()">💾 Lưu &amp; Đồng Bộ Xuống Mạch</button>
+          <button class="btn-aqua" onclick="testDiscord()">🔔 Gửi Test Discord Ngay</button>
+        </div>
+        <div class="btn-row">
+          <button onclick="sendCmd('trilink=0')">📶 Tri-Link AUTO</button>
+          <button onclick="sendCmd('trilink=2')">📡 Chỉ LoRa/4G</button>
+          <button onclick="sendCmd('sim4g_turbo=1')">⚡ 4G Turbo Bật</button>
+          <button onclick="sendCmd('adr=1')">📶 LoRa ADR Bật</button>
+          <button class="btn-amb" onclick="sendCmd('cal_ph=401')">🧪 pH 4.01</button>
+          <button class="btn-amb" onclick="sendCmd('cal_ph=686')">🧪 pH 6.86</button>
+          <button class="btn-amb" onclick="sendCmd('cal_ph=918')">🧪 pH 9.18</button>
+          <button class="btn-cor" onclick="sendCmd('estop=1')">🛑 E-STOP</button>
+        </div>
+        <div id="statusMsg" class="mono"></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const HW_LIST = ['DS18B20','pH','TDS','NTU','ACS712','Pin 3S','MPU6050','GY-271','LoRa','SIM 4G','GPS','LiDAR/JSN','Solar','Boost'];
+    const msgEl = document.getElementById('statusMsg');
+
+    function showMsg(txt, col = 'var(--aqua)') {
+      msgEl.style.color = col;
+      msgEl.textContent = txt;
+    }
+
+    async function refreshAuthBadge() {
+      const ok = await window.UsvCore.checkGcsAuthStatus();
+      const b = document.getElementById('authBadge');
+      b.textContent = ok ? '🔓 ĐÃ XÁC THỰC' : '🔒 CHƯA ĐĂNG NHẬP';
+      b.style.color = ok ? 'var(--mint)' : 'var(--amb)';
+      if (ok) {
+        try {
+          const cfg = await window.UsvCore.safeFetchJson('/api/config', { credentials: 'same-origin' });
+          if (cfg && cfg.config) {
+            if (!document.getElementById('inpGs').value && cfg.config.url) document.getElementById('inpGs').value = cfg.config.url;
+            if (!document.getElementById('inpDc').value && cfg.config.discord) document.getElementById('inpDc').value = cfg.config.discord;
+          }
+        } catch (_) {}
+      }
+    }
+
+    async function doLogin() {
+      const tok = (document.getElementById('inpToken').value || '').trim();
+      if (!tok) return showMsg('Vui lòng nhập Token!', 'var(--cor)');
+      const ok = await window.UsvCore.loginGcsSession(tok);
+      if (ok) {
+        showMsg('✅ Đăng nhập thành công! Có thể đồng bộ & điều khiển.', 'var(--mint)');
+        refreshAuthBadge();
+      } else {
+        showMsg('❌ Sai mã X-GCS-Token!', 'var(--cor)');
+      }
+    }
+
+    async function saveSyncConfig() {
+      const payload = {
+        url: document.getElementById('inpGs').value.trim(),
+        discord: document.getElementById('inpDc').value.trim(),
+      };
+      const tok = window.UsvCore.getGcsToken();
+      const hdrs = Object.assign({ 'Content-Type': 'application/json' }, tok ? { 'X-GCS-Token': tok } : {});
+      try {
+        const res = await fetch('/api/config', { method: 'POST', credentials: 'same-origin', headers: hdrs, body: JSON.stringify(payload) });
+        const d = await res.json();
+        if (res.ok && d.ok) {
+          showMsg('✅ Đã lưu & gửi SYNC_URL + DC_URL xuống Trạm bờ GCS!', 'var(--mint)');
+          pollDiag();
+        } else {
+          showMsg('❌ Lỗi lưu cấu hình: ' + (d.err || res.status), 'var(--cor)');
+        }
+      } catch (e) {
+        showMsg('❌ Không kết nối được Server: ' + e.message, 'var(--cor)');
+      }
+    }
+
+    async function testDiscord() {
+      const dcUrl = document.getElementById('inpDc').value.trim();
+      const tok = window.UsvCore.getGcsToken();
+      const hdrs = Object.assign({ 'Content-Type': 'application/json' }, tok ? { 'X-GCS-Token': tok } : {});
+      showMsg('⏳ Đang gửi thông báo kiểm thử tới Discord Webhook...', 'var(--amb)');
+      try {
+        const res = await fetch('/api/discord_test', { method: 'POST', credentials: 'same-origin', headers: hdrs, body: JSON.stringify({ url: dcUrl }) });
+        const d = await res.json();
+        if (res.ok && d.ok) {
+          showMsg('✅ Đã gửi Discord Webhook thành công (HTTP ' + d.status + ')!', 'var(--mint)');
+          pollDiag();
+        } else {
+          showMsg('❌ Discord từ chối: ' + (d.err || ('HTTP ' + d.status)), 'var(--cor)');
+        }
+      } catch (e) {
+        showMsg('❌ Lỗi gửi Discord: ' + e.message, 'var(--cor)');
+      }
+    }
+
+    async function sendCmd(qs) {
+      const res = await window.UsvCore.sendHardwareCmd(qs);
+      showMsg(res && res.ok ? ('✅ Đã gửi lệnh: ' + qs) : ('❌ Gửi lệnh thất bại (cần đăng nhập Token): ' + qs), res && res.ok ? 'var(--mint)' : 'var(--cor)');
+      setTimeout(pollDiag, 350);
+    }
+
+    function setNode(id, cls, st, sub) {
+      const el = document.getElementById(id);
+      el.className = 'node ' + cls;
+      el.querySelector('.st').textContent = st;
+      el.querySelector('.sub').textContent = sub;
+    }
+
+    async function pollDiag() {
+      try {
+        const d = await window.UsvCore.safeFetchJson('/api/diag', { credentials: 'same-origin' });
+        const t = d.telemetry || {};
+        document.getElementById('pillTier').textContent = 'LINK: ' + (d.link_tier || '--') + ' | HO#' + (d.ho_cnt || 0);
+
+        setNode('ndBuoy', d.online ? 'ok' : 'warn', d.online ? ('ONLINE #' + (t.seq || 0)) : 'CHỜ TÍN HIỆU', 'RSSI ' + (t.rssi ?? '--') + 'dBm | Age ' + (t.age ?? '--') + 's');
+        setNode('ndTri', d.wifi_buoy_online || d.link_tier === 'WIFI_20HZ' ? 'ok' : 'warn', d.link_tier || 'LORA_RF', 'Handover: ' + (d.ho_cnt || 0) + ' | 4G Trb: ' + (d.sim4g_trb ? 'ON' : 'OFF'));
+        setNode('ndGcs', d.serial_port ? 'ok' : 'warn', d.serial_port || 'USB IDLE', 'Q:' + d.queue_len + ' | Raw:' + d.raw_lines_count);
+        setNode('ndDc', d.discord_configured ? (d.discord_ok > 0 ? 'ok' : 'warn') : 'err', d.discord_configured ? ('SẴN SÀNG (' + d.discord_ok + ')') : 'CHƯA CẤU HÌNH', 'HTTP: ' + (d.discord_last_status || '--'));
+        setNode('ndCloud', d.gsheets_configured ? 'ok' : 'err', d.gsheets_configured ? 'ĐÃ KẾT NỐI' : 'CHƯA CẤU HÌNH', 'QCVN: ' + (t.qcvn || '--') + ' | WQI ' + (t.wqi || 0));
+
+        document.getElementById('kMot').textContent = (d.mot_l || 0) + '% / ' + (d.mot_r || 0) + '%';
+        document.getElementById('kDist').textContent = (t.dist_f ?? -1).toFixed(0) + ' / ' + (t.dist_l ?? -1).toFixed(0) + ' / ' + (t.dist_r ?? -1).toFixed(0) + ' cm';
+        document.getElementById('kPwr').textContent = (t.bat || 0).toFixed(2) + 'V | Sol ' + (t.solw || 0).toFixed(1) + 'W | Bst ' + (t.bstv || 0).toFixed(1) + 'V';
+        document.getElementById('kWat').textContent = (t.ph || 0).toFixed(2) + ' | ' + (t.do || 0).toFixed(2) + ' | WQI ' + (t.wqi || 0) + ' (' + (t.qcvn || '--') + ')';
+        document.getElementById('kAdc').textContent = (d.adc_mv || []).join('/') + ' (F:0x' + (d.adf || 0).toString(16) + ')';
+        document.getElementById('kCrc').textContent = (d.crc_ok || 0) + ' / ' + (d.crc_err || 0) + ' / Q:' + (d.queue_len || 0);
+        document.getElementById('kWifi').textContent = (d.wifi_buoy_online ? 'ONLINE ' : 'STANDBY ') + d.wifi_buoy_ip + ':' + d.wifi_udp_port;
+        document.getElementById('kS3').textContent = Math.round((d.s3_heap || 0) / 1024) + 'KB | 0x' + (d.s3_bflags || 0).toString(16);
+
+        const hwm = Number(d.hwm || 0);
+        let okCnt = 0;
+        document.getElementById('hwChips').innerHTML = HW_LIST.map((name, i) => {
+          const ok = (hwm & (1 << i)) !== 0;
+          if (ok) okCnt++;
+          return '<span class="chip mono ' + (ok ? 'ok' : 'bad') + '">' + name + '</span>';
+        }).join('');
+        document.getElementById('hwSummary').textContent = okCnt + '/14 OK';
+      } catch (_) {}
+    }
+
+    refreshAuthBadge();
+    pollDiag();
+    setInterval(pollDiag, 1500);
+  </script>
+</body>
+</html>

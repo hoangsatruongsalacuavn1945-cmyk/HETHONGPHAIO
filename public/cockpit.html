@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>USV-01 // Buồng Lái Vi Sai 2 Động Cơ &amp; Wi-Fi Direct 20Hz</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='8' y='8' width='84' height='84' rx='18' fill='%2306090c' stroke='%2300e5c3' stroke-width='5'/><path d='M26 70 L50 22 L74 70 L50 56 Z' fill='%2300e5c3'/></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
+  <script src="/usv_core.js"></script>
+  <style>
+    :root {
+      --bg-abyss: #05080b;
+      --bg-hull: #0a1016;
+      --bg-panel: #0f1722;
+      --bg-inset: #080d14;
+      --line-hair: rgba(56, 189, 248, 0.16);
+      --line-bright: rgba(0, 229, 195, 0.52);
+      --aqua: #00e5c3;
+      --aqua-dim: rgba(0, 229, 195, 0.14);
+      --amber: #f59e0b;
+      --crimson: #f43f5e;
+      --sky: #38bdf8;
+      --txt-main: #e2e8f0;
+      --txt-dim: #7a92aa;
+      --font-disp: "Syne", "Be Vietnam Pro", sans-serif;
+      --font-body: "Be Vietnam Pro", system-ui, sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      min-height: 100%;
+      background-color: var(--bg-abyss);
+      background-image:
+        radial-gradient(circle at 12% 10%, rgba(0, 229, 195, 0.08), transparent 36%),
+        radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.08), transparent 40%),
+        linear-gradient(rgba(0, 229, 195, 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 229, 195, 0.03) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+      color: var(--txt-main);
+      font-family: var(--font-body);
+      overflow-x: hidden;
+    }
+
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .disp { font-family: var(--font-disp); }
+
+    /* Top Naval Instrument Strip */
+    .top-strip {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 10px 16px;
+      background: rgba(10, 16, 22, 0.94);
+      border-bottom: 1px solid var(--line-hair);
+      position: sticky; top: 0; z-index: 30;
+      flex-wrap: wrap;
+    }
+    .brand-mark { display: flex; align-items: center; gap: 11px; }
+    .helm-emblem {
+      width: 34px; height: 34px; border-radius: 8px;
+      border: 1px solid var(--line-bright);
+      background: linear-gradient(145deg, rgba(0, 229, 195, 0.16), rgba(5, 8, 11, 0.9));
+      display: grid; place-items: center;
+    }
+    .brand-title { font-size: 15px; font-weight: 800; letter-spacing: 0.04em; color: #f8fafc; }
+    .brand-sub { font-size: 11px; color: var(--txt-dim); margin-top: 1px; }
+
+    .link-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .link-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      background: var(--bg-inset); border: 1px solid var(--line-hair);
+      font-size: 11px; font-weight: 600; color: var(--txt-dim);
+    }
+    .link-pill.live { border-color: var(--line-bright); color: var(--aqua); background: var(--aqua-dim); }
+    .link-pill.warn { border-color: rgba(245, 158, 11, 0.45); color: var(--amber); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+    .nav-rail { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .nav-btn {
+      text-decoration: none; font-size: 11px; font-weight: 600;
+      color: var(--txt-dim); background: var(--bg-inset);
+      border: 1px solid var(--line-hair); border-radius: 7px;
+      padding: 5px 9px; cursor: pointer; transition: 0.15s ease;
+    }
+    .nav-btn:hover, .nav-btn.active {
+      color: var(--aqua); border-color: var(--line-bright); background: var(--aqua-dim);
+    }
+
+    /* Main Asymmetric Cockpit Grid */
+    .cockpit-shell {
+      max-width: 1560px; margin: 0 auto; padding: 12px 14px 18px;
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr) 305px;
+      gap: 12px;
+      align-items: start;
+    }
+
+    .card {
+      background: var(--bg-panel);
+      border: 1px solid var(--line-hair);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .card-hd {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--line-hair);
+      background: rgba(8, 13, 18, 0.72);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--txt-dim);
+    }
+    .card-bd { padding: 11px 12px; }
+
+    /* Left Hydrology & Energy Stack */
+    .wqi-hero {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 10px;
+      background: var(--bg-inset); border: 1px solid var(--line-hair);
+      margin-bottom: 10px;
+    }
+    .wqi-num { font-size: 32px; font-weight: 700; line-height: 1; color: var(--aqua); }
+    .qcvn-tag {
+      padding: 4px 9px; border-radius: 6px; font-size: 11px; font-weight: 700;
+      border: 1px solid var(--line-bright); background: var(--aqua-dim); color: var(--aqua);
+    }
+
+    .metric-list { display: flex; flex-direction: column; gap: 7px; }
+    .metric-row {
+      display: grid; grid-template-columns: 76px 1fr auto; align-items: center; gap: 8px;
+      padding: 7px 9px; border-radius: 8px;
+      background: var(--bg-inset); border: 1px solid rgba(148, 179, 206, 0.09);
+    }
+    .metric-lbl { font-size: 11px; font-weight: 600; color: var(--txt-dim); }
+    .metric-bar-bg { height: 5px; border-radius: 99px; background: rgba(148, 179, 206, 0.12); overflow: hidden; }
+    .metric-bar { height: 100%; width: 0%; background: var(--aqua); transition: width 0.25s ease; }
+    .metric-val { font-size: 13px; font-weight: 700; color: var(--txt-main); }
+
+    .pwr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 10px; }
+    .pwr-box {
+      padding: 8px 9px; border-radius: 8px; background: var(--bg-inset);
+      border: 1px solid rgba(148, 179, 206, 0.1);
+    }
+    .pwr-box span { display: block; font-size: 10px; color: var(--txt-dim); margin-bottom: 2px; }
+    .pwr-box strong { font-size: 13px; color: #f8fafc; }
+
+    /* Center Vector Helm + Dual Joystick Deck */
+    .center-col { display: flex; flex-direction: column; gap: 12px; }
+    .helm-stage {
+      display: grid; grid-template-columns: 1fr 118px; gap: 10px; align-items: stretch;
+      padding: 12px;
+      background: radial-gradient(circle at 50% 48%, rgba(0, 229, 195, 0.06), rgba(6, 9, 12, 0.96) 72%);
+    }
+    .helm-svg-wrap {
+      display: flex; align-items: center; justify-content: center;
+      min-height: 270px; position: relative;
+    }
+    #vectorHelmSvg { width: 100%; max-width: 390px; height: 270px; display: block; }
+
+    .depth-ladder {
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 8px; border-radius: 9px;
+      background: var(--bg-inset); border: 1px solid var(--line-hair);
+    }
+    .depth-step {
+      padding: 6px 7px; border-radius: 6px; font-size: 11px;
+      border: 1px solid transparent; color: var(--txt-dim);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .depth-step.active {
+      border-color: var(--line-bright); background: var(--aqua-dim); color: var(--aqua); font-weight: 700;
+    }
+
+    /* Dual Joystick Deck */
+    .joy-deck {
+      display: grid; grid-template-columns: 230px 1fr; gap: 14px; align-items: center;
+      padding: 14px;
+    }
+    .stick-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .stick-pad {
+      width: 196px; height: 196px; border-radius: 50%;
+      position: relative; touch-action: none; user-select: none; cursor: grab;
+      background:
+        radial-gradient(circle at center, rgba(0, 229, 195, 0.10) 0%, rgba(8, 13, 18, 0.98) 68%);
+      border: 2px solid rgba(0, 229, 195, 0.34);
+      box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.78), 0 0 24px rgba(0, 229, 195, 0.08);
+    }
+    .stick-pad:active { cursor: grabbing; border-color: var(--aqua); }
+    .stick-cross-h, .stick-cross-v {
+      position: absolute; background: rgba(148, 179, 206, 0.18); pointer-events: none;
+    }
+    .stick-cross-h { left: 14px; right: 14px; top: 50%; height: 1px; }
+    .stick-cross-v { top: 14px; bottom: 14px; left: 50%; width: 1px; }
+    .stick-ring {
+      position: absolute; inset: 34px; border-radius: 50%;
+      border: 1px dashed rgba(148, 179, 206, 0.22); pointer-events: none;
+    }
+    .stick-knob {
+      width: 58px; height: 58px; border-radius: 50%;
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      background: radial-gradient(circle at 32% 30%, #2af5d4, #046c5c 78%);
+      border: 2px solid #99f6e4;
+      box-shadow: 0 6px 18px rgba(0, 229, 195, 0.38);
+      pointer-events: none;
+    }
+
+    .motor-meters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+    .m-meter {
+      padding: 6px 8px; border-radius: 7px; background: var(--bg-inset);
+      border: 1px solid var(--line-hair); font-size: 11px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+
+    .cmd-cluster { display: flex; flex-direction: column; gap: 10px; }
+    .gear-row, .winch-row, .safety-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .ctl-btn {
+      flex: 1 1 auto; min-width: 78px;
+      padding: 8px 10px; border-radius: 8px;
+      background: var(--bg-inset); border: 1px solid var(--line-hair);
+      color: var(--txt-main); font-size: 11.5px; font-weight: 600;
+      cursor: pointer; transition: 0.14s ease; text-align: center;
+    }
+    .ctl-btn:hover { border-color: var(--aqua); color: var(--aqua); }
+    .ctl-btn.active { background: var(--aqua-dim); border-color: var(--aqua); color: var(--aqua); }
+    .ctl-btn.amber { border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; }
+    .ctl-btn.amber:hover { background: rgba(245, 158, 11, 0.16); }
+    .ctl-btn.estop {
+      background: rgba(244, 63, 94, 0.18); border: 1px solid rgba(244, 63, 94, 0.65);
+      color: #fecdd3; font-weight: 800; letter-spacing: 0.04em;
+    }
+    .ctl-btn.estop:hover { background: #e11d48; color: #fff; }
+
+    .kbd-hint {
+      font-size: 11px; color: var(--txt-dim); line-height: 1.45;
+      padding: 7px 10px; border-radius: 8px;
+      background: rgba(8, 13, 18, 0.7); border: 1px dashed rgba(148, 179, 206, 0.2);
+    }
+
+    /* Right Column: Wi-Fi Config + Camera + Log */
+    .right-col { display: flex; flex-direction: column; gap: 12px; }
+    .cam-frame {
+      aspect-ratio: 4 / 3; width: 100%; border-radius: 8px;
+      background: #040608; border: 1px solid var(--line-hair);
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden; position: relative; color: var(--txt-dim); font-size: 12px;
+    }
+    .cam-frame img { width: 100%; height: 100%; object-fit: cover; display: none; }
+
+    .wifi-form { display: flex; flex-direction: column; gap: 8px; }
+    .inp-row { display: grid; grid-template-columns: 1fr 82px; gap: 6px; }
+    .inp {
+      width: 100%; background: var(--bg-inset);
+      border: 1px solid var(--line-hair); border-radius: 7px;
+      color: var(--txt-main); font-size: 12px; padding: 7px 9px; outline: none;
+    }
+    .inp:focus { border-color: var(--aqua); }
+
+    .log-box {
+      max-height: 145px; overflow-y: auto; font-size: 11px; line-height: 1.5;
+      color: #b8c9d9; background: var(--bg-inset);
+      border: 1px solid var(--line-hair); border-radius: 8px; padding: 8px;
+    }
+
+    @media (max-width: 1160px) {
+      .cockpit-shell { grid-template-columns: 260px minmax(0, 1fr); }
+      .right-col { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    }
+    @media (max-width: 780px) {
+      .cockpit-shell { grid-template-columns: 1fr; padding: 10px; }
+      .right-col { grid-template-columns: 1fr; }
+      .helm-stage { grid-template-columns: 1fr; }
+      .joy-deck { grid-template-columns: 1fr; }
+      .stick-pad { width: 184px; height: 184px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="top-strip">
+    <div class="brand-mark">
+      <div class="helm-emblem">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#00e5c3" stroke-width="2">
+          <path d="M4 20 L12 3 L20 20 L12 15 Z" />
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title disp">USV-01 // BUỒNG LÁI VI SAI KÉP</div>
+        <div class="brand-sub mono" id="subClock">L298N Dual Motor S-Curve • Wi-Fi Direct 20Hz + LoRa ADR</div>
+      </div>
+    </div>
+
+    <div class="link-pills">
+      <span id="pillWifi" class="link-pill mono"><span class="dot"></span><span id="txtWifiLink">WI-FI: CHỜ</span></span>
+      <span id="pillSse" class="link-pill mono"><span class="dot"></span><span id="txtSseLink">STREAM: --</span></span>
+      <span id="pillGamepad" class="link-pill mono"><span class="dot"></span><span id="txtGamepad">GAMEPAD: CHỜ</span></span>
+      <button id="btnUnlockAuth" class="nav-btn mono" style="display:none; color:#fcd34d; border-color:rgba(245,158,11,0.5);" onclick="unlockControl()">Mở khóa Lái</button>
+    </div>
+
+    <nav class="nav-rail">
+      <a class="nav-btn active" href="/cockpit">Buồng lái</a>
+      <a class="nav-btn" href="/model3d">3D Phần cứng</a>
+      <a class="nav-btn" href="/diag">X-Ray Sync</a>
+      <a class="nav-btn" href="/">Dashboard</a>
+      <a class="nav-btn" href="/3d">3D Lòng hồ</a>
+      <a class="nav-btn" href="/map">Bản đồ</a>
+      <a class="nav-btn" href="/console">Console</a>
+    </nav>
+  </header>
+
+  <main class="cockpit-shell">
+    <!-- LEFT: HYDROLOGY & POWER -->
+    <section class="card">
+      <div class="card-hd">
+        <span>Thủy văn QCVN 08:2023</span>
+        <span class="mono" id="hwPctPill">HW: --</span>
+      </div>
+      <div class="card-bd">
+        <div class="wqi-hero">
+          <div>
+            <div style="font-size:10px; color:var(--txt-dim); text-transform:uppercase;">Chỉ số VN-WQI</div>
+            <div id="valWqi" class="wqi-num mono">--</div>
+          </div>
+          <div style="text-align:right;">
+            <div id="valQcvn" class="qcvn-tag mono">CHỜ DỮ LIỆU</div>
+            <div id="valDepthNow" class="mono" style="font-size:11px; color:var(--txt-dim); margin-top:5px;">Độ sâu: 0.00 m</div>
+          </div>
+        </div>
+
+        <div class="metric-list">
+          <div class="metric-row">
+            <span class="metric-lbl">pH</span>
+            <div class="metric-bar-bg"><div id="barPh" class="metric-bar"></div></div>
+            <span id="valPh" class="metric-val mono">--</span>
+          </div>
+          <div class="metric-row">
+            <span class="metric-lbl">DO (Henry)</span>
+            <div class="metric-bar-bg"><div id="barDo" class="metric-bar"></div></div>
+            <span id="valDo" class="metric-val mono">--</span>
+          </div>
+          <div class="metric-row">
+            <span class="metric-lbl">TDS / EC</span>
+            <div class="metric-bar-bg"><div id="barTds" class="metric-bar"></div></div>
+            <span id="valTds" class="metric-val mono">--</span>
+          </div>
+          <div class="metric-row">
+            <span class="metric-lbl">Độ đục</span>
+            <div class="metric-bar-bg"><div id="barNtu" class="metric-bar"></div></div>
+            <span id="valNtu" class="metric-val mono">--</span>
+          </div>
+          <div class="metric-row">
+            <span class="metric-lbl">Nhiệt nước</span>
+            <div class="metric-bar-bg"><div id="barTemp" class="metric-bar"></div></div>
+            <span id="valTemp" class="metric-val mono">-- °C</span>
+          </div>
+        </div>
+
+        <div class="pwr-grid">
+          <div class="pwr-box"><span>Pin LiPo 3S</span><strong id="valBat" class="mono">-- V</strong></div>
+          <div class="pwr-box"><span>Dòng ACS712</span><strong id="valAmp" class="mono">-- A</strong></div>
+          <div class="pwr-box"><span>Solar INA219</span><strong id="valSolar" class="mono">-- W</strong></div>
+          <div class="pwr-box"><span>Sóng LoRa / RSSI</span><strong id="valRssi" class="mono">-- dBm</strong></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CENTER: VECTOR HELM + DUAL JOYSTICK -->
+    <section class="center-col">
+      <div class="card">
+        <div class="card-hd">
+          <span>La Bàn &amp; Vector Lực Đẩy 2 Thân Phao (LiDAR + JSN-SR04T)</span>
+          <span class="mono" id="txtPose">HDG: 000° • R: 0.0° • P: 0.0°</span>
+        </div>
+        <div class="helm-stage">
+          <div class="helm-svg-wrap">
+            <svg id="vectorHelmSvg" viewBox="0 0 380 270" aria-label="Biểu đồ Vector 2 Động Cơ">
+              <!-- Outer Compass Ring -->
+              <circle cx="190" cy="138" r="118" fill="none" stroke="rgba(148,179,206,0.18)" stroke-width="1.2" />
+              <circle cx="190" cy="138" r="96" fill="none" stroke="rgba(0,229,195,0.12)" stroke-dasharray="4 4" stroke-width="1" />
+              <g id="compassRing">
+                <text x="190" y="14" text-anchor="middle" fill="#00e5c3" font-family="IBM Plex Mono" font-size="11" font-weight="700">N 0°</text>
+                <text x="322" y="142" text-anchor="middle" fill="#7f94a8" font-family="IBM Plex Mono" font-size="10">E 90°</text>
+                <text x="190" y="266" text-anchor="middle" fill="#7f94a8" font-family="IBM Plex Mono" font-size="10">S 180°</text>
+                <text x="58" y="142" text-anchor="middle" fill="#7f94a8" font-family="IBM Plex Mono" font-size="10">W 270°</text>
+              </g>
+
+              <!-- Bow LiDAR & 3x JSN-SR04T Obstacle Arcs -->
+              <path id="arcFront" d="M 152 62 A 84 84 0 0 1 228 62" fill="none" stroke="rgba(0,229,195,0.35)" stroke-width="4" stroke-linecap="round" />
+              <path id="arcLeft" d="M 102 104 A 92 92 0 0 0 102 172" fill="none" stroke="rgba(0,229,195,0.3)" stroke-width="4" stroke-linecap="round" />
+              <path id="arcRight" d="M 278 104 A 92 92 0 0 1 278 172" fill="none" stroke="rgba(0,229,195,0.3)" stroke-width="4" stroke-linecap="round" />
+              <text id="lblDistF" x="190" y="52" text-anchor="middle" fill="#7dd3fc" font-family="IBM Plex Mono" font-size="10">F: -- cm</text>
+              <text id="lblDistL" x="72" y="142" text-anchor="middle" fill="#7dd3fc" font-family="IBM Plex Mono" font-size="10">L:--</text>
+              <text id="lblDistR" x="308" y="142" text-anchor="middle" fill="#7dd3fc" font-family="IBM Plex Mono" font-size="10">R:--</text>
+
+              <!-- Catamaran Twin Hulls -->
+              <rect x="134" y="88" width="18" height="98" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="1.5" />
+              <rect x="228" y="88" width="18" height="98" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="1.5" />
+              <!-- Deck & IP67 box + U cutout -->
+              <rect x="148" y="96" width="84" height="52" rx="4" fill="#0f172a" stroke="#00e5c3" stroke-width="1.2" />
+              <rect x="172" y="152" width="36" height="30" rx="3" fill="#05080b" stroke="#475569" stroke-width="1.2" />
+
+              <!-- Thrust Vector Bars Behind Left & Right Pontoons -->
+              <line x1="143" y1="190" x2="143" y2="190" id="vecLeftLine" stroke="#00e5c3" stroke-width="6" stroke-linecap="round" />
+              <line x1="237" y1="190" x2="237" y2="190" id="vecRightLine" stroke="#00e5c3" stroke-width="6" stroke-linecap="round" />
+              <text id="txtVecL" x="143" y="242" text-anchor="middle" fill="#00e5c3" font-family="IBM Plex Mono" font-size="11" font-weight="700">L 0%</text>
+              <text id="txtVecR" x="237" y="242" text-anchor="middle" fill="#00e5c3" font-family="IBM Plex Mono" font-size="11" font-weight="700">R 0%</text>
+            </svg>
+          </div>
+
+          <div class="depth-ladder mono">
+            <div style="font-size:10px; color:var(--txt-dim); text-align:center; border-bottom:1px solid var(--line-hair); padding-bottom:4px;">TỜI 3 TẦNG</div>
+            <div class="depth-step active" id="stHome"><span>HOME</span><span>0.0m</span></div>
+            <div class="depth-step" id="stSurf"><span>MẶT</span><span>0.3m</span></div>
+            <div class="depth-step" id="stMid"><span>GIỮA</span><span>1.0m</span></div>
+            <div class="depth-step" id="stBot"><span>ĐÁY</span><span>1.8m</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <span>Bàn Lái Joystick Vi Sai 2 Động Cơ (20Hz S-Curve)</span>
+          <span class="mono" id="txtRouteNow">Kênh lệnh: Sẵn sàng</span>
+        </div>
+        <div class="joy-deck">
+          <div class="stick-wrap">
+            <div id="joyPad" class="stick-pad" aria-label="Joystick Lái Vi Sai 2 Động Cơ">
+              <div class="stick-cross-h"></div>
+              <div class="stick-cross-v"></div>
+              <div class="stick-ring"></div>
+              <div id="joyKnob" class="stick-knob"></div>
+            </div>
+            <div class="motor-meters mono">
+              <div class="m-meter"><span>MOTOR L</span><strong id="meterL" style="color:var(--aqua);">0%</strong></div>
+              <div class="m-meter"><span>MOTOR R</span><strong id="meterR" style="color:var(--aqua);">0%</strong></div>
+            </div>
+          </div>
+
+          <div class="cmd-cluster">
+            <div style="font-size:10px; color:var(--txt-dim); text-transform:uppercase; letter-spacing:0.06em;">1. Cấp tốc độ &amp; Chế độ L298N</div>
+            <div class="gear-row">
+              <button class="ctl-btn" id="gearEco" onclick="setGear(0.45, this)">ECO (45%)</button>
+              <button class="ctl-btn active" id="gearCruise" onclick="setGear(0.75, this)">CRUISE (75%)</button>
+              <button class="ctl-btn" id="gearTurbo" onclick="setGear(1.0, this)">TURBO (100%)</button>
+            </div>
+
+            <div style="font-size:10px; color:var(--txt-dim); text-transform:uppercase; letter-spacing:0.06em;">2. Điều khiển Tời 3 Tầng &amp; Neo</div>
+            <div class="winch-row">
+              <button class="ctl-btn" onclick="sendWinchCmd('winch_home=1')">Thu Home</button>
+              <button class="ctl-btn" onclick="sendWinchCmd('winch_down=1')">Hạ tời</button>
+              <button class="ctl-btn" onclick="sendWinchCmd('winch_stop=1')">Dừng tời</button>
+              <button class="ctl-btn active" onclick="sendWinchCmd('auto_3=1')">Auto 3 tầng</button>
+            </div>
+
+            <div style="font-size:10px; color:var(--txt-dim); text-transform:uppercase; letter-spacing:0.06em;">3. Tự hành &amp; Phanh Khẩn Cấp</div>
+            <div class="safety-row">
+              <button class="ctl-btn amber" onclick="sendWinchCmd('goto=1')">Quay về Home (RTH)</button>
+              <button class="ctl-btn" onclick="sendWinchCmd('anchor=1')">Neo Ảo</button>
+              <button class="ctl-btn" onclick="sendWinchCmd('siren=1')">Còi tìm phao</button>
+              <button class="ctl-btn estop" onclick="triggerEstop()">E-STOP (SPACE)</button>
+            </div>
+            <div class="winch-row" style="margin-top:2px;">
+              <button class="ctl-btn active" onclick="sendWinchCmd('trilink=0')">📶 Tri-Link Auto</button>
+              <button class="ctl-btn" onclick="sendWinchCmd('trilink=2')">📡 Chỉ LoRa/4G</button>
+              <button class="ctl-btn active" onclick="sendWinchCmd('sim4g_turbo=1')">⚡ 4G Turbo Bật</button>
+              <button class="ctl-btn" onclick="sendWinchCmd('sim4g_turbo=0')">⚡ 4G Turbo Tắt</button>
+            </div>
+
+            <div class="kbd-hint mono">
+              Phím nhanh: <b>W/S</b> Tiến-Lùi • <b>A/D</b> Xoay vi sai • <b>Space</b> Dừng khẩn • Hỗ trợ tay cầm USB/Xbox Gamepad tự động.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT: WI-FI DIRECT CONFIG + CAMERA + LOG -->
+    <section class="right-col">
+      <div class="card">
+        <div class="card-hd">
+          <span>Kết Nối Wi-Fi Direct Phao (UDP 4210)</span>
+          <span class="mono" id="wifiAgeTxt">--</span>
+        </div>
+        <div class="card-bd wifi-form">
+          <div class="inp-row">
+            <input id="inpBuoyIp" class="inp mono" type="text" value="192.168.5.1" placeholder="IP Phao (VD: 192.168.5.1)" />
+            <input id="inpBuoyPort" class="inp mono" type="number" value="4210" min="1024" max="65535" />
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button class="ctl-btn active" onclick="saveWifiConfig()">Lưu &amp; Bật Wi-Fi Phao</button>
+            <button class="ctl-btn" onclick="refreshWifiConfig()">Làm mới</button>
+          </div>
+          <div class="mono" style="font-size:11px; color:var(--txt-dim); line-height:1.45;">
+            Khi PC kết nối vào Wi-Fi phao (<code>ChemStation-USV-OTA</code> / IP nội bộ), Joystick gửi thẳng 20Hz qua UDP 4210 và tự dự phòng sang LoRa nếu đi xa.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <span>Camera Mặt Nước (ESP32-CAM)</span>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button id="btnOpenOmniCam" class="nav-btn" onclick="window.OmniVisionAI && window.OmniVisionAI.openModal()">📷 Cam AI / Webcam</button>
+            <button id="btnToggleCam" class="nav-btn" onclick="toggleCamera()">Bật Stream</button>
+          </div>
+        </div>
+        <div class="card-bd">
+          <div class="cam-frame">
+            <img id="camImg" alt="ESP32-CAM Live Stream" />
+            <span id="camPlaceholder" class="mono">Chưa bật luồng video (Bấm "Bật Stream" khi cần xem)</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <span>Nhật Ký Điều Khiển &amp; Cảm Biến</span>
+          <span class="mono" id="txtRate">0 Hz</span>
+        </div>
+        <div class="card-bd">
+          <div id="logBox" class="log-box mono"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const isLocal = window.UsvCore ? window.UsvCore.isLocalGcsHost() : ['localhost', '127.0.0.1'].includes(location.hostname);
+    let gearScale = 0.75;
+    let joyState = { thr: 0, str: 0, motL: 0, motR: 0 };
+    let kbdState = { w: false, s: false, a: false, d: false };
+    let dragActive = false;
+    let lastSentThr = 0, lastSentStr = 0, lastSendMs = 0;
+    let sseSource = null;
+    let rxCount = 0;
+    let camOn = false;
+    let authedOk = false;
+
+    function addLog(msg) {
+      const box = document.getElementById('logBox');
+      const ts = new Date().toTimeString().slice(0, 8);
+      const line = document.createElement('div');
+      line.textContent = `[${ts}] ${msg}`;
+      box.prepend(line);
+      while (box.children.length > 35) box.removeChild(box.lastChild);
+    }
+
+    function mixDifferential(thrPct, strPct) {
+      // Cubic expo for ultra-smooth micro-corrections near center
+      const expo = (v) => {
+        const n = Math.max(-1, Math.min(1, v / 100));
+        return (0.45 * n + 0.55 * n * n * n) * 100;
+      };
+      const t = expo(thrPct) * gearScale;
+      const s = expo(strPct) * gearScale * 0.85;
+      let l = t + s;
+      let r = t - s;
+      const maxAbs = Math.max(Math.abs(l), Math.abs(r), 100);
+      if (maxAbs > 100) {
+        l = (l / maxAbs) * 100;
+        r = (r / maxAbs) * 100;
+      }
+      return { motL: Math.round(l), motR: Math.round(r) };
+    }
+
+    function renderThrustVectors(motL, motR) {
+      const lEl = document.getElementById('meterL');
+      const rEl = document.getElementById('meterR');
+      lEl.textContent = `${motL > 0 ? '+' : ''}${motL}%`;
+      rEl.textContent = `${motR > 0 ? '+' : ''}${motR}%`;
+      lEl.style.color = motL < 0 ? 'var(--amber)' : 'var(--aqua)';
+      rEl.style.color = motR < 0 ? 'var(--amber)' : 'var(--aqua)';
+
+      const updateLine = (lineId, txtId, val) => {
+        const line = document.getElementById(lineId);
+        const txt = document.getElementById(txtId);
+        const y2 = 190 + Math.round((val / 100) * 38);
+        line.setAttribute('y2', String(y2));
+        line.setAttribute('stroke', val < 0 ? '#f59e0b' : '#00e5c3');
+        txt.textContent = `${lineId.includes('Left') ? 'L' : 'R'} ${val}%`;
+        txt.setAttribute('fill', val < 0 ? '#f59e0b' : '#00e5c3');
+      };
+      updateLine('vecLeftLine', 'txtVecL', motL);
+      updateLine('vecRightLine', 'txtVecR', motR);
+    }
+
+    function setJoyUi(normX, normY) {
+      // normX [-1..1] right positive, normY [-1..1] up positive
+      const knob = document.getElementById('joyKnob');
+      const radius = 64;
+      knob.style.left = `${50 + (normX * radius / 196) * 100}%`;
+      knob.style.top = `${50 - (normY * radius / 196) * 100}%`;
+      joyState.thr = Math.round(normY * 100);
+      joyState.str = Math.round(normX * 100);
+      const mixed = mixDifferential(joyState.thr, joyState.str);
+      joyState.motL = mixed.motL;
+      joyState.motR = mixed.motR;
+      renderThrustVectors(joyState.motL, joyState.motR);
+    }
+
+    async function postJsonAuth(url, bodyObj) {
+      const headers = { 'Content-Type': 'application/json', 'X-Requested-With': 'USV-GCS' };
+      const tok = window.UsvCore ? window.UsvCore.getGcsToken() : '';
+      if (tok) headers['X-GCS-Token'] = tok;
+      return fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify(bodyObj),
+        cache: 'no-store'
+      });
+    }
+
+    async function dispatchJoy(force) {
+      const now = performance.now();
+      const changed = (joyState.thr !== lastSentThr) || (joyState.str !== lastSentStr);
+      const moving = (joyState.thr !== 0 || joyState.str !== 0);
+      if (!force) {
+        if (changed && now - lastSendMs < 45) return;
+        if (!changed && moving && now - lastSendMs < 140) return;
+        if (!changed && !moving) return;
+      }
+      lastSentThr = joyState.thr;
+      lastSentStr = joyState.str;
+      lastSendMs = now;
+
+      if (!isLocal || !authedOk) {
+        document.getElementById('txtRouteNow').textContent = isLocal ? 'Cần mở khóa token để gửi phần cứng' : 'Chế độ xem Cloud (chỉ đọc)';
+        return;
+      }
+      try {
+        const res = await postJsonAuth('/api/joy', {
+          thr: Math.round(joyState.thr * gearScale),
+          str: Math.round(joyState.str * gearScale * 0.85)
+        });
+        if (res.status === 401 || res.status === 403) {
+          authedOk = false;
+          document.getElementById('btnUnlockAuth').style.display = 'inline-block';
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          document.getElementById('txtRouteNow').textContent = `Kênh lệnh: ${data.route || 'OK'} (L:${data.mot_l}% R:${data.mot_r}%)`;
+        }
+      } catch (_) {}
+    }
+
+    async function sendWinchCmd(paramStr) {
+      if (!window.UsvCore) return;
+      const r = await window.UsvCore.sendHardwareCmd(paramStr);
+      addLog(r.ok ? `Đã gửi lệnh: ${paramStr}` : `Lỗi lệnh ${paramStr}: ${r.message}`);
+    }
+
+    function triggerEstop() {
+      kbdState = { w: false, s: false, a: false, d: false };
+      setJoyUi(0, 0);
+      dispatchJoy(true);
+      sendWinchCmd('estop=1');
+      addLog('KÍCH HOẠT DỪNG KHẨN CẤP E-STOP!');
+    }
+
+    function setGear(scale, btn) {
+      gearScale = scale;
+      document.querySelectorAll('.gear-row .ctl-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      const mixed = mixDifferential(joyState.thr, joyState.str);
+      renderThrustVectors(mixed.motL, mixed.motR);
+      addLog(`Đổi cấp công suất: ${Math.round(scale * 100)}%`);
+    }
+
+    function applyTelemetry(d) {
+      if (!d || typeof d !== 'object') return;
+      rxCount++;
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      const setBar = (id, pct) => { const el = document.getElementById(id); if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`; };
+
+      const ph = Number(d.ph);
+      const doVal = Number(d.do);
+      const tds = Number(d.tds);
+      const ntu = Number(d.ntu);
+      const temp = Number(d.temp);
+      const wqi = Number(d.wqi);
+
+      setTxt('valWqi', Number.isFinite(wqi) && wqi > 0 ? Math.round(wqi) : '--');
+      setTxt('valQcvn', d.qcvn || d.qcvn_grade || 'CHỜ DỮ LIỆU');
+      setTxt('valDepthNow', `Độ sâu: ${Number.isFinite(Number(d.depth)) ? Number(d.depth).toFixed(2) : '0.00'} m`);
+
+      setTxt('valPh', Number.isFinite(ph) && ph > 0 ? ph.toFixed(2) : '--');
+      setBar('barPh', Number.isFinite(ph) ? (ph / 14) * 100 : 0);
+
+      setTxt('valDo', Number.isFinite(doVal) && doVal > 0 ? `${doVal.toFixed(2)} mg/L` : '--');
+      setBar('barDo', Number.isFinite(doVal) ? (doVal / 12) * 100 : 0);
+
+      setTxt('valTds', Number.isFinite(tds) && tds > 0 ? `${Math.round(tds)} ppm` : '--');
+      setBar('barTds', Number.isFinite(tds) ? (tds / 1200) * 100 : 0);
+
+      setTxt('valNtu', Number.isFinite(ntu) && ntu >= 0 ? `${Math.round(ntu)} NTU` : '--');
+      setBar('barNtu', Number.isFinite(ntu) ? (ntu / 300) * 100 : 0);
+
+      setTxt('valTemp', Number.isFinite(temp) && temp > 0 ? `${temp.toFixed(1)} °C` : '-- °C');
+      setBar('barTemp', Number.isFinite(temp) ? (temp / 50) * 100 : 0);
+
+      setTxt('valBat', Number.isFinite(Number(d.bat)) && Number(d.bat) > 0 ? `${Number(d.bat).toFixed(2)} V` : '-- V');
+      setTxt('valAmp', Number.isFinite(Number(d.amp)) ? `${Number(d.amp).toFixed(2)} A` : '-- A');
+      setTxt('valSolar', Number.isFinite(Number(d.solw)) ? `${Number(d.solw).toFixed(1)} W` : '-- W');
+      setTxt('valRssi', Number.isFinite(Number(d.rssi)) && Number(d.rssi) !== 0 ? `${Math.round(d.rssi)} dBm` : '-- dBm');
+
+      const hwPct = Number.isFinite(Number(d.hw_pct)) ? `${Math.round(d.hw_pct)}%` : '--';
+      setTxt('hwPctPill', `HW: ${hwPct}`);
+
+      // Heading & Distances
+      const hdg = Number(d.hdg) || 0;
+      const roll = Number(d.roll) || 0;
+      const pitch = Number(d.pitch) || 0;
+      setTxt('txtPose', `HDG: ${String(Math.round(hdg)).padStart(3, '0')}° • R: ${roll.toFixed(1)}° • P: ${pitch.toFixed(1)}°`);
+      const ring = document.getElementById('compassRing');
+      if (ring) ring.setAttribute('transform', `rotate(${-hdg} 190 138)`);
+
+      const paintArc = (arcId, lblId, cm, prefix) => {
+        const val = Number(cm);
+        const arc = document.getElementById(arcId);
+        const lbl = document.getElementById(lblId);
+        if (!Number.isFinite(val) || val <= 0) {
+          lbl.textContent = `${prefix}: --`;
+          arc.setAttribute('stroke', 'rgba(0,229,195,0.28)');
+          return;
+        }
+        lbl.textContent = `${prefix}:${Math.round(val)}`;
+        arc.setAttribute('stroke', val <= 60 ? '#f43f5e' : (val <= 150 ? '#f59e0b' : '#00e5c3'));
+      };
+      paintArc('arcFront', 'lblDistF', d.dist, 'F');
+      paintArc('arcLeft', 'lblDistL', d.distL, 'L');
+      paintArc('arcRight', 'lblDistR', d.distR, 'R');
+
+      // Depth highlight
+      const dp = Number(d.depth) || 0;
+      ['stHome', 'stSurf', 'stMid', 'stBot'].forEach(id => document.getElementById(id).classList.remove('active'));
+      if (dp >= 1.4) document.getElementById('stBot').classList.add('active');
+      else if (dp >= 0.7) document.getElementById('stMid').classList.add('active');
+      else if (dp >= 0.18) document.getElementById('stSurf').classList.add('active');
+      else document.getElementById('stHome').classList.add('active');
+
+      // Wi-Fi link pill
+      const wifiOnline = Boolean(d.wifi_buoy_online);
+      const pWifi = document.getElementById('pillWifi');
+      pWifi.classList.toggle('live', wifiOnline);
+      setTxt('txtWifiLink', wifiOnline ? `WI-FI: ONLINE (${d.wifi_buoy_ip || '192.168.5.1'})` : 'WI-FI: DỰ PHÒNG LORA');
+      if (d.wifi_rx_age_s !== undefined && d.wifi_rx_age_s !== null) {
+        setTxt('wifiAgeTxt', wifiOnline ? `Trễ ${Number(d.wifi_rx_age_s).toFixed(1)}s` : 'Ngoại tuyến');
+      }
+      if (!dragActive && joyState.thr === 0 && joyState.str === 0 && (d.mot_l !== undefined || d.mot_r !== undefined)) {
+        renderThrustVectors(Number(d.mot_l) || 0, Number(d.mot_r) || 0);
+      }
+    }
+
+    async function refreshWifiConfig() {
+      if (!isLocal) return;
+      try {
+        const res = await fetch('/api/wifi_buoy_config', { credentials: 'same-origin', cache: 'no-store' });
+        if (!res.ok) return;
+        const cfg = await res.json();
+        if (cfg.buoy_ip) document.getElementById('inpBuoyIp').value = cfg.buoy_ip;
+        if (cfg.udp_port) document.getElementById('inpBuoyPort').value = cfg.udp_port;
+      } catch (_) {}
+    }
+
+    async function saveWifiConfig() {
+      if (!isLocal) return;
+      const ip = document.getElementById('inpBuoyIp').value.trim();
+      const port = Number(document.getElementById('inpBuoyPort').value) || 4210;
+      const res = await postJsonAuth('/api/wifi_buoy_config', { enabled: true, buoy_ip: ip, udp_port: port });
+      if (res.ok) addLog(`Đã cập nhật Wi-Fi Direct Phao -> ${ip}:${port}`);
+      else addLog(`Lưu Wi-Fi Phao thất bại (HTTP ${res.status})`);
+    }
+
+    async function unlockControl() {
+      if (!window.UsvCore) return;
+      const tok = window.UsvCore.promptGcsToken('Nhập mã quản trị GCS để mở khóa điều khiển:');
+      if (tok) {
+        authedOk = await window.UsvCore.loginGcsSession(tok);
+        document.getElementById('btnUnlockAuth').style.display = authedOk ? 'none' : 'inline-block';
+        addLog(authedOk ? 'Đã xác thực điều khiển phần cứng.' : 'Sai mã quản trị.');
+      }
+    }
+
+    function toggleCamera() {
+      camOn = !camOn;
+      const img = document.getElementById('camImg');
+      const ph = document.getElementById('camPlaceholder');
+      const btn = document.getElementById('btnToggleCam');
+      if (camOn) {
+        let savedUrl = 'http://192.168.4.20:81/stream';
+        try {
+          const u = localStorage.getItem('usv_cam_url');
+          if (u && /^https?:\/\//i.test(u.trim())) savedUrl = u.trim();
+        } catch (_) {}
+        let triedCapture = false;
+        img.onerror = () => {
+          if (!camOn) return;
+          if (!triedCapture && /:81|\/stream/i.test(savedUrl)) {
+            triedCapture = true;
+            const capUrl = savedUrl.replace(/:81(\/stream)?/i, '/capture').replace(/\/stream$/i, '/capture');
+            img.src = (authedOk && isLocal)
+              ? `/api/cam_proxy?url=${encodeURIComponent(capUrl)}&_t=${Date.now()}`
+              : `${capUrl}${capUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+            return;
+          }
+          img.style.display = 'none';
+          ph.textContent = 'Không kết nối được ESP32-CAM — bấm "📷 Cam AI / Webcam" để dùng Webcam hoặc đổi IP';
+          ph.style.display = 'block';
+        };
+        img.onload = () => {
+          if (!camOn) return;
+          img.style.display = 'block';
+          ph.style.display = 'none';
+        };
+        img.src = (authedOk && isLocal)
+          ? `/api/cam_stream?url=${encodeURIComponent(savedUrl)}&_t=${Date.now()}`
+          : `${savedUrl}${savedUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+        img.style.display = 'block';
+        ph.style.display = 'none';
+        btn.textContent = 'Tắt Stream';
+      } else {
+        img.onload = null;
+        img.onerror = null;
+        img.removeAttribute('src');
+        img.style.display = 'none';
+        ph.textContent = 'Chưa bật luồng video (Bấm "Bật Stream" khi cần xem)';
+        ph.style.display = 'block';
+        btn.textContent = 'Bật Stream';
+      }
+    }
+
+    function initJoystick() {
+      const pad = document.getElementById('joyPad');
+      const updateFromEvent = (e) => {
+        const rect = pad.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const maxR = rect.width / 2 - 28;
+        let dx = e.clientX - cx;
+        let dy = cy - e.clientY;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) {
+          dx = (dx / dist) * maxR;
+          dy = (dy / dist) * maxR;
+        }
+        setJoyUi(dx / maxR, dy / maxR);
+        dispatchJoy(false);
+      };
+
+      pad.addEventListener('pointerdown', (e) => {
+        dragActive = true;
+        pad.setPointerCapture(e.pointerId);
+        updateFromEvent(e);
+      });
+      pad.addEventListener('pointermove', (e) => {
+        if (dragActive) updateFromEvent(e);
+      });
+      const releaseStick = () => {
+        if (!dragActive) return;
+        dragActive = false;
+        setJoyUi(0, 0);
+        dispatchJoy(true);
+      };
+      pad.addEventListener('pointerup', releaseStick);
+      pad.addEventListener('pointercancel', releaseStick);
+
+      // Keyboard WASD + Space
+      const syncKbd = () => {
+        if (dragActive) return;
+        const y = (kbdState.w ? 1 : 0) - (kbdState.s ? 1 : 0);
+        const x = (kbdState.d ? 1 : 0) - (kbdState.a ? 1 : 0);
+        setJoyUi(x, y);
+        dispatchJoy(true);
+      };
+      window.addEventListener('keydown', (e) => {
+        if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+        const k = e.key.toLowerCase();
+        if (k === ' ') { e.preventDefault(); triggerEstop(); return; }
+        if (k in kbdState && !kbdState[k]) { kbdState[k] = true; syncKbd(); }
+      });
+      window.addEventListener('keyup', (e) => {
+        const k = e.key.toLowerCase();
+        if (k in kbdState && kbdState[k]) { kbdState[k] = false; syncKbd(); }
+      });
+    }
+
+    function pollGamepad() {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const gp = Array.from(pads || []).find(Boolean);
+      const pill = document.getElementById('pillGamepad');
+      if (gp) {
+        pill.classList.add('live');
+        document.getElementById('txtGamepad').textContent = 'GAMEPAD: ĐÃ KẾT NỐI';
+        if (!dragActive && !kbdState.w && !kbdState.s && !kbdState.a && !kbdState.d) {
+          const axX = Math.abs(gp.axes[0] || 0) > 0.12 ? gp.axes[0] : 0;
+          const axY = Math.abs(gp.axes[1] || 0) > 0.12 ? -(gp.axes[1]) : 0;
+          if (axX !== 0 || axY !== 0) {
+            setJoyUi(axX, axY);
+            dispatchJoy(false);
+          }
+        }
+      }
+      requestAnimationFrame(pollGamepad);
+    }
+
+    function startSseStream() {
+      if (!isLocal) {
+        document.getElementById('txtSseLink').textContent = 'STREAM: CLOUD MODE';
+        return;
+      }
+      if (sseSource) sseSource.close();
+      sseSource = new EventSource('/api/stream');
+      sseSource.onopen = () => {
+        document.getElementById('pillSse').classList.add('live');
+        document.getElementById('txtSseLink').textContent = 'STREAM: 10Hz LIVE';
+      };
+      sseSource.onmessage = (ev) => {
+        try { applyTelemetry(JSON.parse(ev.data)); } catch (_) {}
+      };
+      sseSource.onerror = () => {
+        document.getElementById('pillSse').classList.remove('live');
+        document.getElementById('txtSseLink').textContent = 'STREAM: RECONNECT';
+      };
+    }
+
+    (async () => {
+      initJoystick();
+      requestAnimationFrame(pollGamepad);
+      setInterval(() => {
+        document.getElementById('txtRate').textContent = `${rxCount} Hz`;
+        rxCount = 0;
+      }, 1000);
+
+      if (isLocal && window.UsvCore) {
+        authedOk = await window.UsvCore.checkGcsAuthStatus();
+        if (!authedOk) document.getElementById('btnUnlockAuth').style.display = 'inline-block';
+        await refreshWifiConfig();
+        startSseStream();
+        try {
+          const snap = await window.UsvCore.safeFetchJson('/api/telemetry');
+          applyTelemetry(snap);
+        } catch (_) {}
+      }
+      if (window.OmniVisionAI && typeof window.OmniVisionAI.configure === 'function') {
+        window.OmniVisionAI.configure({ onToast: (msg) => addLog(msg) });
+      }
+      addLog('Khởi động Buồng lái L298N Vi sai Kép & Wi-Fi Direct sẵn sàng.');
+    })();
+  </script>
+  <script src="/omni_vision_ai.js"></script>
+</body>
+</html>

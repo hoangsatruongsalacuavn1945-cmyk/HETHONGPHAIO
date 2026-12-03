@@ -2,21 +2,30 @@
 .pio/
 __pycache__/
 *.pyc
+.ruff_cache/
+.pytest_cache/
 .env
+include/usv_secrets.h
+gcs_local_config.json
+cam_config.json
+gsheets_retry_queue.json
 
-# Logs, offline data dumps, scratch & agent skills
+# Logs, offline data dumps, scratch, archive & agent skills
 *.log
 *.log.*
 logs/
 scratch/
 data/
+archive/
 gsheets_offline.csv
 gsheets_offline.csv.*
 component_images/
 .agents/
 Chon
+hardware_3d.html.url
+SYSTEM_AUDIT_REPORT.md
 
-# Sensitive keys & unrelated projects in local workspace (not part of USV ChemStation)
+# Sensitive keys & unrelated host scripts in local workspace (not part of USV ChemStation)
 hisense_keys/
 check_mute.py
 debug_pyvidaa.py
@@ -29,8 +38,3 @@ remote_shutdown_server.py
 PCCommandCenter.vbs
 SETUP_AUTORUN_FIREWALL.bat
 KICH_HOAT_VIRTUAL_MACHINE_PLATFORM.bat
-main.py
-nap_code.py
-NAP_CODE_ROBOT.bat
-ORC_2027_ROBOT_YOLO_UNO.json
-web_dieu_khien_robot.html

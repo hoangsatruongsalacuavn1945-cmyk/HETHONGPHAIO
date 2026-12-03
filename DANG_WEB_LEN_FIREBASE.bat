@@ -1,28 +1,37 @@
 @echo off
-title DANG TAI WEBSITE LEN GOOGLE FIREBASE HOSTING
+chcp 65001 >nul
+cd /d "%~dp0"
+title CHEMSTATION AI v5.0 - DANG TAI WEBSITE LEN GOOGLE FIREBASE HOSTING
 echo =======================================================================
 echo    DANG TAI HE THONG QUAN TRAC USV LEN GOOGLE FIREBASE CLOUD
 echo    Du an: USV-Aqua-Sentinel
 echo =======================================================================
 echo.
-cd /d "%~dp0"
 
-echo [1/3] Dang dong bo toan bo giao dien HTML vao thu muc public...
-if not exist public mkdir public
-copy /Y aqua_sentinel_dashboard.html public\index.html >nul
-copy /Y aqua_sentinel_dashboard.html public\sentinel.html >nul
-copy /Y google_satellite_tracker.html public\map.html >nul
-copy /Y water_map_3d.html public\water_map_3d.html >nul
-if exist cloud_dashboard_mobile.html copy /Y cloud_dashboard_mobile.html public\cloud_dashboard_mobile.html >nul
-if exist console_dashboard.html copy /Y console_dashboard.html public\console.html >nul
+echo [1/3] Kiem tra thu muc nguon chuan Single Source of Truth (public\)...
+if not exist public\index.html (
+    echo [LOI] Khong tim thay public\index.html!
+    pause
+    exit /b 1
+)
 
 echo.
 echo [2/3] Dang kiem tra dang nhap Google...
 call firebase login
+if %errorlevel% neq 0 (
+    echo [LOI] Dang nhap Firebase that bai (ma loi %errorlevel%).
+    pause
+    exit /b %errorlevel%
+)
 
 echo.
 echo [3/3] Dang tai website len Google Hosting...
 call firebase deploy --only hosting
+if %errorlevel% neq 0 (
+    echo [LOI] Firebase deploy that bai (ma loi %errorlevel%).
+    pause
+    exit /b %errorlevel%
+)
 
 echo.
 echo =======================================================================

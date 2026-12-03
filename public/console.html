@@ -4,19 +4,25 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>USV Buoy Hydro-Telemetry Console | Giám Sát Phao Quan Trắc Nước 4G LTE</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <!-- TailwindCSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Chart.js CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <!-- Lucide Icons CDN -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Lucide Icons CDN (pinned) -->
+  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
   <!-- Leaflet CSS & JS CDN -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- Shared Core Module -->
+  <script src="/usv_core.js"></script>
   <!-- Google Fonts -->
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
-    body {
+    html, body {
+      max-width: 100vw;
+      overflow-x: hidden;
       background-color: #0b0f19;
       color: #f1f5f9;
       font-family: 'Plus Jakarta Sans', sans-serif;
@@ -31,22 +37,30 @@
     .leaflet-container { background: #070b12 !important; }
   </style>
 </head>
-<body class="min-h-screen p-4 md:p-6">
-  <header class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 pb-4 mb-6 border-b border-cyan-500/30">
+<body class="min-h-screen p-3 sm:p-4 md:p-6">
+  <header class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 pb-4 mb-6 border-b border-cyan-500/30">
     <div>
-      <h1 class="text-xl md:text-2xl font-bold font-display text-cyan-400 tracking-tight">
+      <h1 class="text-lg sm:text-xl md:text-2xl font-bold font-display text-cyan-400 tracking-tight">
         USV BUOY HYDRO-TELEMETRY CONSOLE
       </h1>
       <p class="text-xs font-mono text-slate-400">
-        Phao Quan Trắc Chất Lượng Nước Tự Hành 4G LTE · Chuẩn QCVN 08:2023/BTNMT · Chu kỳ Polling 4s (?mode=status)
+        Phao Quan Trắc Chất Lượng Nước Tự Hành 4G LTE · Chuẩn QCVN 08:2023/BTNMT · Polling 4s
       </p>
     </div>
-    <div class="flex items-center gap-2">
-      <input id="api-url-input" type="url" value="https://script.google.com/macros/s/AKfycbzcdsFjdE1jkOlEQcafJ4BhnYB4wLumgYNlLkmcj7EeUUatMWIqFr6OJZfGpW2uuB1hZg/exec" placeholder="Nhập URL Google Apps Script / REST Endpoint..."
-        class="px-3 py-1.5 text-xs font-mono bg-slate-900 border border-slate-700 rounded-lg text-cyan-300 w-80 focus:outline-none focus:border-cyan-400" />
-      <button onclick="pollTelemetryNow()" class="px-3 py-1.5 text-xs font-mono bg-cyan-500 text-slate-950 font-semibold rounded-lg hover:bg-cyan-400 transition">
-        Fetch Ngay
-      </button>
+    <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+      <nav class="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+        <a href="/" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/40 font-semibold transition">📊 Dashboard</a>
+        <a href="/map" class="px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 text-emerald-300 border border-emerald-500/40 font-semibold transition">🛰️ Vệ Tinh</a>
+        <a href="/3d" class="px-2.5 py-1.5 rounded-lg bg-indigo-950/70 hover:bg-indigo-900 text-indigo-300 border border-indigo-500/40 font-semibold transition">🌊 3D</a>
+        <a href="/cloud" class="px-2.5 py-1.5 rounded-lg bg-teal-950/70 hover:bg-teal-900 text-teal-300 border border-teal-500/40 font-semibold transition">☁️ Cloud</a>
+      </nav>
+      <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+        <input id="api-url-input" type="url" value="https://script.google.com/macros/s/AKfycbzcdsFjdE1jkOlEQcafJ4BhnYB4wLumgYNlLkmcj7EeUUatMWIqFr6OJZfGpW2uuB1hZg/exec" placeholder="Nhập URL Google Apps Script / REST Endpoint..."
+          class="px-3 py-1.5 text-xs font-mono bg-slate-900 border border-slate-700 rounded-lg text-cyan-300 w-full sm:w-80 focus:outline-none focus:border-cyan-400" />
+        <button onclick="pollTelemetryNow()" class="px-3 py-1.5 text-xs font-mono bg-cyan-500 text-slate-950 font-semibold rounded-lg hover:bg-cyan-400 transition shrink-0">
+          Fetch Ngay
+        </button>
+      </div>
     </div>
   </header>
 
@@ -58,15 +72,14 @@
           <span class="text-xs font-mono text-cyan-400">01 · CHỈ SỐ VN-WQI (QCVN 08:2023/BTNMT)</span>
           <div class="my-5 flex items-center justify-around">
             <div class="text-center">
-              <div id="wqi-score" class="text-5xl font-bold font-mono text-cyan-400">92</div>
-              <div id="wqi-grade" class="text-sm font-mono mt-1 text-cyan-300">Hạng A1 · Rất tốt</div>
+              <div id="wqi-score" class="text-5xl font-bold font-mono text-slate-300">--</div>
+              <div id="wqi-grade" class="text-sm font-mono mt-1 text-slate-400">Đang chờ dữ liệu</div>
             </div>
             <div class="text-xs font-mono space-y-1 text-slate-300">
-              <div>A1 (&gt;90): Xanh ngọc</div>
-              <div>A2 (76-90): Xanh lục</div>
-              <div>B1 (51-75): Vàng</div>
-              <div>B2 (26-50): Cam</div>
-              <div>C (&le;25): Đỏ</div>
+              <div>Mức A (&ge;91): Xanh ngọc</div>
+              <div>Mức B (76-90): Xanh lục</div>
+              <div>Mức C (51-75): Vàng</div>
+              <div>Mức D (&le;50): Đỏ</div>
             </div>
           </div>
         </div>
@@ -80,33 +93,33 @@
         <div class="mt-4 grid grid-cols-2 md:grid-cols-3 gap-4 font-mono">
           <div class="p-3.5 rounded-lg bg-slate-950/90 border border-slate-800">
             <div class="text-xs text-slate-400">pH (Chuẩn 6.5 - 8.5)</div>
-            <div id="val-ph" class="text-2xl font-bold mt-1">7.38</div>
-            <div id="alert-ph" class="text-xs text-emerald-400 mt-1">● Ổn định</div>
+            <div id="val-ph" class="text-2xl font-bold mt-1">--</div>
+            <div id="alert-ph" class="text-xs text-slate-400 mt-1">● Chờ dữ liệu</div>
           </div>
           <div class="p-3.5 rounded-lg bg-slate-950/90 border border-slate-800">
             <div class="text-xs text-slate-400">Oxy Hòa Tan DO (Henry)</div>
-            <div id="val-do" class="text-2xl font-bold mt-1">7.68 mg/L</div>
-            <div id="val-dosat" class="text-xs text-cyan-400 mt-1">95.8% Bão hòa</div>
+            <div id="val-do" class="text-2xl font-bold mt-1">-- mg/L</div>
+            <div id="val-dosat" class="text-xs text-cyan-400 mt-1">--% Bão hòa</div>
           </div>
           <div class="p-3.5 rounded-lg bg-slate-950/90 border border-slate-800">
-            <div class="text-xs text-slate-400">Khoáng TDS & EC</div>
-            <div id="val-tds" class="text-2xl font-bold mt-1">164 ppm</div>
-            <div id="val-ec" class="text-xs text-cyan-400 mt-1">328 µS/cm</div>
+            <div class="text-xs text-slate-400">Khoáng TDS &amp; EC</div>
+            <div id="val-tds" class="text-2xl font-bold mt-1">-- ppm</div>
+            <div id="val-ec" class="text-xs text-cyan-400 mt-1">-- µS/cm</div>
           </div>
           <div class="p-3.5 rounded-lg bg-slate-950/90 border border-slate-800">
             <div class="text-xs text-slate-400">Độ Đục Quang Học NTU</div>
-            <div id="val-ntu" class="text-2xl font-bold mt-1">4.2 NTU</div>
+            <div id="val-ntu" class="text-2xl font-bold mt-1">-- NTU</div>
             <div class="text-xs text-slate-400 mt-1">Thang 0 - 1000 NTU</div>
           </div>
           <div class="p-3.5 rounded-lg bg-slate-950/90 border border-slate-800">
             <div class="text-xs text-slate-400">Nhiệt Độ Nước DS18B20</div>
-            <div id="val-temp" class="text-2xl font-bold mt-1">26.4 °C</div>
+            <div id="val-temp" class="text-2xl font-bold mt-1">-- °C</div>
             <div class="text-xs text-slate-400 mt-1">Bù nhiệt tự động ATC</div>
           </div>
           <div class="p-3.5 rounded-lg bg-slate-950/90 border border-slate-800">
-            <div class="text-xs text-slate-400">Độ Sâu Lồng Tời & CT1</div>
-            <div id="val-depth" class="text-2xl font-bold mt-1 text-cyan-400">1.00 m</div>
-            <div id="val-ct1" class="text-xs text-emerald-400 mt-1">● CT1=0 (An toàn)</div>
+            <div class="text-xs text-slate-400">Độ Sâu Lồng Tời &amp; CT1</div>
+            <div id="val-depth" class="text-2xl font-bold mt-1 text-cyan-400">-- m</div>
+            <div id="val-ct1" class="text-xs text-slate-400 mt-1">● CT1: Chờ</div>
           </div>
         </div>
       </section>
@@ -129,9 +142,9 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-800">
-            <tr><td class="py-2.5">Tầng Mặt (0.3m)</td><td id="t1-ph">7.52</td><td id="t1-do">7.95</td><td id="t1-temp">27.6°C</td><td id="t1-ntu">3.4</td><td id="t1-ec">315</td><td id="t1-wqi" class="text-cyan-400 font-bold">94 (A1)</td></tr>
-            <tr><td class="py-2.5">Tầng Giữa (1.0m)</td><td id="t2-ph">7.38</td><td id="t2-do">7.68</td><td id="t2-temp">26.4°C</td><td id="t2-ntu">4.2</td><td id="t2-ec">328</td><td id="t2-wqi" class="text-cyan-400 font-bold">92 (A1)</td></tr>
-            <tr><td class="py-2.5">Tầng Đáy (1.8m)</td><td id="t3-ph">6.92</td><td id="t3-do">6.14</td><td id="t3-temp">24.8°C</td><td id="t3-ntu">18.6</td><td id="t3-ec">376</td><td id="t3-wqi" class="text-emerald-400 font-bold">81 (A2)</td></tr>
+            <tr><td class="py-2.5">Tầng Mặt (0.3m)</td><td id="t1-ph">--</td><td id="t1-do">--</td><td id="t1-temp">--</td><td id="t1-ntu">--</td><td id="t1-ec">--</td><td id="t1-wqi" class="text-slate-400 font-bold">--</td></tr>
+            <tr><td class="py-2.5">Tầng Giữa (1.0m)</td><td id="t2-ph">--</td><td id="t2-do">--</td><td id="t2-temp">--</td><td id="t2-ntu">--</td><td id="t2-ec">--</td><td id="t2-wqi" class="text-slate-400 font-bold">--</td></tr>
+            <tr><td class="py-2.5">Tầng Đáy (1.8m)</td><td id="t3-ph">--</td><td id="t3-do">--</td><td id="t3-temp">--</td><td id="t3-ntu">--</td><td id="t3-ec">--</td><td id="t3-wqi" class="text-slate-400 font-bold">--</td></tr>
           </tbody>
         </table>
       </div>
@@ -140,28 +153,28 @@
     <!-- ROW 3: GPS MAP, ROLL/PITCH, 3S BATTERY & 4G VIETTEL -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
       <section class="lg:col-span-7 glass-panel rounded-xl p-5">
-        <span class="text-xs font-mono text-cyan-400">04 · BẢN ĐỒ VỆ TINH GPS & KINEMATICS (HEADING · ROLL · PITCH)</span>
+        <span class="text-xs font-mono text-cyan-400">04 · BẢN ĐỒ VỆ TINH GPS &amp; KINEMATICS (HEADING · ROLL · PITCH)</span>
         <div id="map" class="h-64 rounded-lg mt-3 border border-slate-800"></div>
         <div class="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs font-mono">
-          <div class="p-2 bg-slate-950 rounded border border-slate-800">LAT: <span id="val-lat">11.11462</span></div>
-          <div class="p-2 bg-slate-950 rounded border border-slate-800">LNG: <span id="val-lng">107.04685</span></div>
-          <div class="p-2 bg-slate-950 rounded border border-slate-800">HEADING: <span id="val-heading">64°</span></div>
-          <div class="p-2 bg-slate-950 rounded border border-slate-800">SATS: <span id="val-sats">14</span> | <span id="val-speed">2.8</span> km/h</div>
-          <div class="p-2 bg-slate-950 rounded border border-slate-800">ROLL/PITCH: <span id="val-imu">2.4° / -1.6°</span></div>
+          <div class="p-2 bg-slate-950 rounded border border-slate-800">LAT: <span id="val-lat">--</span></div>
+          <div class="p-2 bg-slate-950 rounded border border-slate-800">LNG: <span id="val-lng">--</span></div>
+          <div class="p-2 bg-slate-950 rounded border border-slate-800">HEADING: <span id="val-heading">--°</span></div>
+          <div class="p-2 bg-slate-950 rounded border border-slate-800">SATS: <span id="val-sats">--</span> | <span id="val-speed">--</span> km/h</div>
+          <div class="p-2 bg-slate-950 rounded border border-slate-800">ROLL/PITCH: <span id="val-imu">-- / --</span></div>
         </div>
       </section>
 
       <section class="lg:col-span-5 glass-panel rounded-xl p-5 flex flex-col justify-between font-mono">
         <div>
-          <span class="text-xs text-cyan-400">05 · NĂNG LƯỢNG PIN 3S & TRẠNG THÁI 4G LTE VIETTEL</span>
+          <span class="text-xs text-cyan-400">05 · NĂNG LƯỢNG PIN 1S–4S &amp; TRẠNG THÁI 4G LTE VIETTEL</span>
           <div class="mt-4 grid grid-cols-2 gap-3">
             <div class="p-3 bg-slate-950 rounded-lg border border-slate-800">
-              <div class="text-xs text-slate-400">ĐIỆN ÁP PIN 3S</div>
-              <div id="val-volt" class="text-2xl font-bold text-cyan-400 mt-1">12.18 V (86%)</div>
+              <div class="text-xs text-slate-400">ĐIỆN ÁP PIN</div>
+              <div id="val-volt" class="text-2xl font-bold text-cyan-400 mt-1">-- V (--%)</div>
             </div>
             <div class="p-3 bg-slate-950 rounded-lg border border-slate-800">
-              <div class="text-xs text-slate-400">DÒNG TẢI & CÔNG SUẤT</div>
-              <div id="val-power" class="text-2xl font-bold text-emerald-400 mt-1">2.45A · 29.8W</div>
+              <div class="text-xs text-slate-400">DÒNG TẢI &amp; CÔNG SUẤT</div>
+              <div id="val-power" class="text-2xl font-bold text-emerald-400 mt-1">--A · --W</div>
             </div>
             <div class="p-3 bg-slate-950 rounded-lg border border-slate-800">
               <div class="text-xs text-slate-400">MODEM SIM 4G LTE</div>
@@ -169,151 +182,302 @@
             </div>
             <div class="p-3 bg-slate-950 rounded-lg border border-slate-800">
               <div class="text-xs text-slate-400">CƯỜNG ĐỘ SÓNG CSQ</div>
-              <div id="val-csq" class="text-lg font-bold text-cyan-400 mt-1">-65 dBm (CSQ 24)</div>
+              <div id="val-csq" class="text-lg font-bold text-cyan-400 mt-1">-- dBm (CSQ --)</div>
             </div>
           </div>
         </div>
         <div id="poll-status" class="text-xs text-slate-400 pt-3 border-t border-slate-800">
-          Trạng thái Polling: Đang chạy định kỳ 4 giây (?mode=status)
+          Trạng thái Polling: Đang chờ kết nối (?mode=status)
         </div>
       </section>
     </div>
   </main>
 
   <script>
-    lucide.createIcons();
-    const map = L.map('map').setView([11.11462, 107.04685], 16);
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      attribution: 'Esri Satellite'
-    }).addTo(map);
-    const trackCoords = [[11.11462, 107.04685]];
-    const marker = L.marker([11.11462, 107.04685]).addTo(map);
-    const polyline = L.polyline(trackCoords, { color: '#06b6d4', weight: 3 }).addTo(map);
+    if (window.lucide && typeof window.lucide.createIcons === 'function') {
+      window.lucide.createIcons();
+    }
+    const DEFAULT_HOME = (window.UsvCore && window.UsvCore.DEFAULT_HOME) || { lat: 21.05482, lng: 105.82145 };
 
-    const ctx = document.getElementById('wqiChart').getContext('2d');
-    const chart = new Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: ['T-16s', 'T-12s', 'T-8s', 'T-4s', 'Now'],
-        datasets: [{ label: 'VN-WQI', data: [91, 92, 92, 93, 92], borderColor: '#06b6d4', tension: 0.35 }]
-      },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
-    });
+    let map = null;
+    let marker = null;
+    let polyline = null;
+    const trackCoords = [];
 
-    async function pollTelemetryNow() {
+    if (window.L) {
+      map = L.map('map').setView([DEFAULT_HOME.lat, DEFAULT_HOME.lng], 16);
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+        attribution: 'Esri Satellite'
+      }).addTo(map);
+      marker = L.marker([DEFAULT_HOME.lat, DEFAULT_HOME.lng]).addTo(map);
+      polyline = L.polyline(trackCoords, { color: '#06b6d4', weight: 3 }).addTo(map);
+    } else {
+      const mEl = document.getElementById('map');
+      if (mEl) mEl.innerHTML = '<div style="padding:24px;text-align:center;color:#94a3b8;font-family:monospace;font-size:12px;">Bản đồ Leaflet tạm thời không khả dụng (Offline)</div>';
+    }
+
+    let chart = null;
+    if (window.Chart) {
+      const ctx = document.getElementById('wqiChart').getContext('2d');
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: [],
+          datasets: [{ label: 'VN-WQI', data: [], borderColor: '#06b6d4', tension: 0.35 }]
+        },
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+      });
+    }
+
+    const maxChartPoints = 15;
+    let pollTimer = null;
+    let activePollCtrl = null;
+    let lastChartKey = '';
+
+    const numOrNull = (v) => window.UsvCore
+      ? window.UsvCore.finiteOrNull(v)
+      : ((v !== undefined && v !== null && String(v).trim() !== '' && !Number.isNaN(Number(v))) ? Number(v) : null);
+
+    const calcHenryDo = (t) => window.UsvCore
+      ? window.UsvCore.calcHenryFreshwaterDoSat(t)
+      : +(14.652 - 0.41022 * t + 0.007991 * t * t - 0.000077774 * t * t * t).toFixed(2);
+
+    function updateProfileRow(prefix, p) {
+      if (!p || (p.v === false)) return;
+      const ph = numOrNull(p.ph);
+      const temp = numOrNull(p.t ?? p.temp);
+      const ntu = numOrNull(p.ntu);
+      const tds = numOrNull(p.tds);
+      let doVal = numOrNull(p.do ?? p.do_mgl);
+      if (doVal === null && temp !== null && window.UsvCore) {
+        doVal = window.UsvCore.estimateVirtualDo(temp, tds ?? 0, ph ?? 0, ntu ?? 0);
+      }
+      const ecVal = p.ec !== undefined ? numOrNull(p.ec) : (tds !== null ? Math.round(tds * 2) : null);
+      if (ph !== null) document.getElementById(`${prefix}-ph`).textContent = ph.toFixed(2);
+      if (doVal !== null) document.getElementById(`${prefix}-do`).textContent = doVal.toFixed(2);
+      if (temp !== null) document.getElementById(`${prefix}-temp`).textContent = temp.toFixed(1) + '°C';
+      if (ntu !== null) document.getElementById(`${prefix}-ntu`).textContent = ntu.toFixed(1);
+      if (ecVal !== null) document.getElementById(`${prefix}-ec`).textContent = Math.round(ecVal);
+      if (ph !== null && doVal !== null) {
+        const wqi = window.UsvCore ? window.UsvCore.calcWqi(ph, doVal, tds ?? 0, ntu ?? 0, temp ?? 26) : 0;
+        const grade = window.UsvCore ? window.UsvCore.calcQcvn08Grade(ph, doVal, ntu ?? 0, tds ?? 0) : '--';
+        const wEl = document.getElementById(`${prefix}-wqi`);
+        if (wqi > 0) {
+          wEl.textContent = `${wqi} (${grade})`;
+          wEl.className = (grade === 'A' || grade === 'B' ? 'text-cyan-400' : (grade === 'C' ? 'text-amber-400' : 'text-red-400')) + ' font-bold';
+        }
+      }
+    }
+
+    async function pollTelemetryNow(isScheduled = false) {
+      if (!isScheduled && pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
       const baseUrl = document.getElementById('api-url-input').value.trim();
-      const targetUrl = baseUrl.includes('?') ? baseUrl + '&mode=status' : baseUrl + '?mode=status';
+      if (!baseUrl) {
+        document.getElementById('poll-status').textContent = 'Chưa nhập URL Endpoint!';
+        if (!isScheduled) pollTimer = setTimeout(() => pollTelemetryNow(true), 4000);
+        return;
+      }
+      if (activePollCtrl) {
+        try { activePollCtrl.abort(); } catch (_) {}
+      }
+      activePollCtrl = new AbortController();
+      const targetUrl = baseUrl.includes('?') ? baseUrl + '&mode=status&_t=' + Date.now() : baseUrl + '?mode=status&_t=' + Date.now();
       try {
-        const res = await fetch(targetUrl, { cache: 'no-store' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        
-        // Handle Google Apps Script format: data.sheets.Telemetry_Realtime.last
-        if (data.sheets && data.sheets.Telemetry_Realtime && Array.isArray(data.sheets.Telemetry_Realtime.last)) {
-          const r = data.sheets.Telemetry_Realtime.last;
-          applyTelemetry({
-            seq: r[1],
-            ph: r[2] ? Number(r[2]).toFixed(2) : 7.38,
-            do: r[3] ? Number(r[3]).toFixed(2) : 7.68,
-            tds: r[4] ? Math.round(Number(r[4])) : 164,
-            ec: r[5] ? Math.round(Number(r[5])) : 328,
-            ntu: r[6] ? Number(r[6]).toFixed(1) : 4.2,
-            temp: r[7] ? Number(r[7]).toFixed(1) : 26.4,
-            depth: r[8] ? Number(r[8]).toFixed(2) : 1.0,
-            watt: r[9] ? Number(r[9]).toFixed(1) : 29.8,
-            amp: r[10] ? Number(r[10]).toFixed(2) : 2.45,
-            bat: r[11] ? Number(r[11]).toFixed(2) : 12.18,
-            roll: r[12] ? Number(r[12]).toFixed(1) : 2.4,
-            pitch: r[13] ? Number(r[13]).toFixed(1) : -1.6,
-            heading: r[14] ? Math.round(Number(r[14])) : 64,
-            lat: r[15] ? Number(r[15]).toFixed(5) : 11.11462,
-            lng: r[16] ? Number(r[16]).toFixed(5) : 107.04685,
-            sats: r[17] || 14,
-            speed: r[18] ? Number(r[18]).toFixed(1) : 2.8,
-            csq: r[23] || 24,
-            wqi: r[25] || 92
-          }, '4G LIVE GOOGLE SHEETS');
+        const data = window.UsvCore
+          ? await window.UsvCore.safeFetchJson(targetUrl, { signal: activePollCtrl.signal }, 6500)
+          : await (await fetch(targetUrl, { signal: activePollCtrl.signal, cache: 'no-store' })).json();
+
+        const norm = window.UsvCore ? window.UsvCore.normalizeTelemetry(data) : null;
+        if (norm && (norm.seq !== null || norm.ph !== null || norm.temp !== null)) {
+          const isGas = Boolean(data && data.sheets && data.sheets.Telemetry_Realtime);
+          const isFresh = window.UsvCore && typeof window.UsvCore.isFreshTimestamp === 'function'
+            ? (norm.ts ? window.UsvCore.isFreshTimestamp(norm.ts, 120000) : !norm.stale)
+            : !norm.stale;
+          const modeLbl = isGas ? (isFresh ? '4G LIVE GOOGLE SHEETS' : 'DỮ LIỆU CŨ (CLOUD)') : 'LIVE API';
+          applyTelemetry(norm, modeLbl);
+          if (norm.prf) {
+            if (norm.prf.s && norm.prf.s.v) updateProfileRow('t1', norm.prf.s);
+            if (norm.prf.m && norm.prf.m.v) updateProfileRow('t2', norm.prf.m);
+            if (norm.prf.b && norm.prf.b.v) updateProfileRow('t3', norm.prf.b);
+          }
         } else {
-          applyTelemetry(data.data || data, 'LIVE API');
+          document.getElementById('poll-status').textContent =
+            'Kết nối OK lúc ' + new Date().toLocaleTimeString('vi-VN') + ' · Chưa có dòng dữ liệu phần cứng';
         }
       } catch (err) {
-        // Fallback realistic hydrological micro-fluctuation when offline
-        applyTelemetry({
-          wqi: 91 + Math.round(Math.random() * 3),
-          ph: +(7.32 + (Math.random() - 0.5) * 0.12).toFixed(2),
-          do: +(7.6 + (Math.random() - 0.5) * 0.2).toFixed(2),
-          tds: 162 + Math.round(Math.random() * 6),
-          ntu: +(4.0 + Math.random() * 0.8).toFixed(1),
-          temp: +(26.3 + Math.random() * 0.3).toFixed(1),
-          lat: +(trackCoords[trackCoords.length - 1][0] + 0.00006).toFixed(5),
-          lng: +(trackCoords[trackCoords.length - 1][1] + 0.00008).toFixed(5),
-        }, 'SIMULATION FALLBACK (4s)');
+        if (err && err.name === 'AbortError') return;
+        document.getElementById('poll-status').textContent =
+          'OFFLINE / MẤT KẾT NỐI (' + (err && err.message ? err.message : 'Network error') + ') · ' + new Date().toLocaleTimeString('vi-VN');
+      } finally {
+        if (pollTimer) clearTimeout(pollTimer);
+        pollTimer = setTimeout(() => pollTelemetryNow(true), 4000);
       }
     }
 
     function applyTelemetry(d, modeLabel) {
-      document.getElementById('wqi-score').textContent = d.wqi || 92;
-      const wqiNum = Number(d.wqi) || 92;
-      const wqiGradeEl = document.getElementById('wqi-grade');
-      if (wqiNum > 90) { wqiGradeEl.textContent = 'Hạng A1 · Rất tốt'; wqiGradeEl.className = 'text-sm font-mono mt-1 text-cyan-400'; }
-      else if (wqiNum >= 76) { wqiGradeEl.textContent = 'Hạng A2 · Tốt'; wqiGradeEl.className = 'text-sm font-mono mt-1 text-emerald-400'; }
-      else if (wqiNum >= 51) { wqiGradeEl.textContent = 'Hạng B1 · Trung bình'; wqiGradeEl.className = 'text-sm font-mono mt-1 text-yellow-400'; }
-      else { wqiGradeEl.textContent = 'Hạng C · Ô nhiễm'; wqiGradeEl.className = 'text-sm font-mono mt-1 text-red-400'; }
+      const phVal = numOrNull(d.ph);
+      const doVal = numOrNull(d.do ?? d.do_mgl);
+      const tdsVal = numOrNull(d.tds);
+      const ecVal = numOrNull(d.ec);
+      const ntuVal = numOrNull(d.ntu);
+      const tempVal = numOrNull(d.temp ?? d.water_temp);
+      const depthVal = numOrNull(d.depth ?? d.winch_depth ?? d.dep);
+      const hdgVal = numOrNull(d.hdg ?? d.heading);
+      const satsVal = numOrNull(d.sats ?? d.gps_sats);
+      const spdVal = numOrNull(d.spd ?? d.speed);
+      const batVal = numOrNull(d.bat ?? d.batt_v);
+      const ampVal = numOrNull(d.amp ?? d.load_a);
+      const wattVal = numOrNull(d.watt ?? d.power_w);
+      const flags2Val = numOrNull(d.flags2) ?? 0;
+      const ct1Val = (d.ct1 !== undefined || d.ct1_bottom !== undefined)
+        ? (Number(d.ct1 ?? d.ct1_bottom) ? 1 : 0)
+        : ((flags2Val & 0x0020) ? 1 : 0);
+      const rollVal = numOrNull(d.roll);
+      const pitchVal = numOrNull(d.pitch);
 
-      document.getElementById('val-ph').textContent = d.ph || 7.38;
-      const phNum = Number(d.ph) || 7.38;
-      const phAlertEl = document.getElementById('alert-ph');
-      if (phNum < 6.5 || phNum > 8.5) {
-        phAlertEl.textContent = '▲ VƯỢT CHUẨN!';
-        phAlertEl.className = 'text-xs text-red-400 mt-1 font-bold';
+      const wqiNum = numOrNull(d.wqi);
+      if (wqiNum !== null && wqiNum > 0) {
+        const wqiRounded = Math.round(wqiNum);
+        document.getElementById('wqi-score').textContent = wqiRounded;
+        document.getElementById('wqi-score').className = 'text-5xl font-bold font-mono text-cyan-400';
+        const qInfo = window.UsvCore
+          ? window.UsvCore.getQcvnText(phVal ?? 0, doVal ?? 0, ntuVal ?? 0, tdsVal ?? 0, d.adf ?? 0)
+          : { label: 'QCVN 08:2023', color: '#22d3ee' };
+        const wqiGradeEl = document.getElementById('wqi-grade');
+        wqiGradeEl.textContent = qInfo.label;
+        wqiGradeEl.className = 'text-sm font-mono mt-1 font-bold';
+        wqiGradeEl.style.color = qInfo.color;
+
+        const chartKey = `${d.seq ?? ''}|${d.ts ?? ''}`;
+        if (chart && (chartKey === '|' || chartKey !== lastChartKey)) {
+          lastChartKey = chartKey;
+          const tLabel = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+          chart.data.labels.push(tLabel);
+          chart.data.datasets[0].data.push(wqiRounded);
+          if (chart.data.labels.length > maxChartPoints) {
+            chart.data.labels.shift();
+            chart.data.datasets[0].data.shift();
+          }
+          chart.update('none');
+        }
       } else {
-        phAlertEl.textContent = '● Ổn định';
-        phAlertEl.className = 'text-xs text-emerald-400 mt-1';
+        document.getElementById('wqi-score').textContent = '--';
+        document.getElementById('wqi-score').className = 'text-5xl font-bold font-mono text-slate-300';
+        const wqiGradeEl = document.getElementById('wqi-grade');
+        wqiGradeEl.textContent = 'Đang chờ dữ liệu';
+        wqiGradeEl.className = 'text-sm font-mono mt-1 text-slate-400';
+        wqiGradeEl.style.color = '';
       }
 
-      document.getElementById('val-do').textContent = (d.do || 7.68) + ' mg/L';
-      document.getElementById('val-tds').textContent = (d.tds || 164) + ' ppm';
-      document.getElementById('val-ec').textContent = (d.ec || ((d.tds || 164) * 2)) + ' µS/cm';
-      document.getElementById('val-ntu').textContent = (d.ntu || 4.2) + ' NTU';
-      document.getElementById('val-temp').textContent = (d.temp || 26.4) + ' °C';
-      if (d.depth !== undefined) document.getElementById('val-depth').textContent = Number(d.depth).toFixed(2) + ' m';
-      
-      if (d.bat) {
-        const batV = Number(d.bat);
-        const batPct = Math.min(100, Math.max(0, Math.round(((batV - 9.6) / (12.6 - 9.6)) * 100)));
-        document.getElementById('val-volt').textContent = `${batV.toFixed(2)} V (${batPct}%)`;
-      }
-      if (d.watt || d.amp) {
-        document.getElementById('val-power').textContent = `${d.amp || 2.45}A · ${d.watt || 29.8}W`;
-      }
-      if (d.csq) {
-        const csqNum = Number(d.csq);
-        const rssi = -113 + csqNum * 2;
-        document.getElementById('val-csq').textContent = `${rssi} dBm (CSQ ${csqNum})`;
-      }
-      if (d.heading !== undefined) document.getElementById('val-heading').textContent = d.heading + '°';
-      if (d.sats !== undefined) document.getElementById('val-sats').textContent = d.sats;
-      if (d.speed !== undefined) document.getElementById('val-speed').textContent = d.speed;
-      if (d.roll !== undefined && d.pitch !== undefined) {
-        document.getElementById('val-imu').textContent = `${d.roll}° / ${d.pitch}°`;
+      const phAlertEl = document.getElementById('alert-ph');
+      if (phVal === null) {
+        document.getElementById('val-ph').textContent = '--';
+        phAlertEl.textContent = '● Chờ dữ liệu';
+        phAlertEl.className = 'text-xs text-slate-400 mt-1';
+      } else if (phVal <= 0.1) {
+        document.getElementById('val-ph').textContent = '0.00';
+        phAlertEl.textContent = '● Chưa cắm đầu dò';
+        phAlertEl.className = 'text-xs text-amber-400 mt-1';
+      } else {
+        document.getElementById('val-ph').textContent = phVal.toFixed(2);
+        if (phVal < 6.5 || phVal > 8.5) {
+          phAlertEl.textContent = '▲ VƯỢT CHUẨN!';
+          phAlertEl.className = 'text-xs text-red-400 mt-1 font-bold';
+        } else {
+          phAlertEl.textContent = '● Ổn định';
+          phAlertEl.className = 'text-xs text-emerald-400 mt-1';
+        }
       }
 
-      if (d.lat && d.lng && Number(d.lat) !== 0) {
-        const nLat = Number(d.lat), nLng = Number(d.lng);
-        trackCoords.push([nLat, nLng]);
+      document.getElementById('val-do').textContent = doVal !== null ? (doVal.toFixed(2) + ' mg/L') : '-- mg/L';
+      if (doVal !== null && tempVal !== null) {
+        const doTheo = calcHenryDo(tempVal);
+        const doSatPct = doTheo > 0 ? Math.min(200, (doVal / doTheo) * 100) : 0;
+        document.getElementById('val-dosat').textContent = `${doSatPct.toFixed(1)}% Bão hòa`;
+      } else {
+        document.getElementById('val-dosat').textContent = '--% Bão hòa';
+      }
+      document.getElementById('val-tds').textContent = tdsVal !== null ? (Math.round(tdsVal) + ' ppm') : '-- ppm';
+      if (ecVal !== null || tdsVal !== null) {
+        const ecShow = ecVal !== null ? Math.round(ecVal) : Math.round(tdsVal * 2);
+        document.getElementById('val-ec').textContent = ecShow + ' µS/cm';
+      } else {
+        document.getElementById('val-ec').textContent = '-- µS/cm';
+      }
+      document.getElementById('val-ntu').textContent = ntuVal !== null ? (ntuVal.toFixed(1) + ' NTU') : '-- NTU';
+      document.getElementById('val-temp').textContent = tempVal !== null ? (tempVal.toFixed(1) + ' °C') : '-- °C';
+      document.getElementById('val-depth').textContent = depthVal !== null ? (depthVal.toFixed(2) + ' m') : '-- m';
+
+      const ct1El = document.getElementById('val-ct1');
+      if (ct1Val) {
+        ct1El.textContent = '▲ CT1=1 (CHẠM BÙN!)';
+        ct1El.className = 'text-xs text-red-400 mt-1 font-bold animate-pulse';
+      } else {
+        ct1El.textContent = '● CT1=0 (An toàn)';
+        ct1El.className = 'text-xs text-emerald-400 mt-1';
+      }
+
+      if (batVal !== null) {
+        const cells = window.UsvCore ? window.UsvCore.calcBatteryCellCount(batVal) : 3;
+        const batPct = window.UsvCore
+          ? window.UsvCore.calcBatterySoc(batVal, cells)
+          : Math.min(100, Math.max(0, Math.round(((batVal - 9.6) / 3.0) * 100)));
+        document.getElementById('val-volt').textContent = `${batVal.toFixed(2)} V (${batPct}%)`;
+      } else {
+        document.getElementById('val-volt').textContent = '-- V (--%)';
+      }
+      if (wattVal !== null || ampVal !== null) {
+        const aShow = ampVal !== null ? ampVal.toFixed(2) : '0.00';
+        const wShow = wattVal !== null ? wattVal.toFixed(1) : (batVal !== null && ampVal !== null ? (batVal * ampVal).toFixed(1) : '0.0');
+        document.getElementById('val-power').textContent = `${aShow}A · ${wShow}W`;
+      } else {
+        document.getElementById('val-power').textContent = '--A · --W';
+      }
+      const rssiVal = numOrNull(d.rssi);
+      const csqVal = numOrNull(d.csq);
+      const csqEl = document.getElementById('val-csq');
+      if (csqEl) {
+        if (csqVal !== null && csqVal > 0 && csqVal <= 31) {
+          const dbm = (rssiVal !== null && rssiVal < 0) ? rssiVal : (-113 + 2 * csqVal);
+          csqEl.textContent = `${dbm} dBm (CSQ ${csqVal})`;
+        } else if (rssiVal !== null && rssiVal < 0) {
+          csqEl.textContent = `${rssiVal} dBm (LoRa)`;
+        } else {
+          csqEl.textContent = '-- dBm';
+        }
+      }
+      document.getElementById('val-heading').textContent = hdgVal !== null ? (Math.round(hdgVal) + '°') : '--°';
+      document.getElementById('val-sats').textContent = satsVal !== null ? satsVal : '--';
+      document.getElementById('val-speed').textContent = spdVal !== null ? spdVal.toFixed(1) : '--';
+      document.getElementById('val-imu').textContent = (rollVal !== null && pitchVal !== null)
+        ? `${rollVal.toFixed(1)}° / ${pitchVal.toFixed(1)}°`
+        : '-- / --';
+
+      const latVal = numOrNull(d.lat);
+      const lngVal = numOrNull(d.lng);
+      if (latVal !== null && lngVal !== null && (Math.abs(latVal) > 0.001 || Math.abs(lngVal) > 0.001)) {
+        trackCoords.push([latVal, lngVal]);
         if (trackCoords.length > 50) trackCoords.shift();
-        marker.setLatLng([nLat, nLng]);
-        polyline.setLatLngs(trackCoords);
-        map.panTo([nLat, nLng]);
-        document.getElementById('val-lat').textContent = nLat.toFixed(5);
-        document.getElementById('val-lng').textContent = nLng.toFixed(5);
+        if (marker) marker.setLatLng([latVal, lngVal]);
+        if (polyline) polyline.setLatLngs(trackCoords);
+        if (map) map.panTo([latVal, lngVal]);
+        document.getElementById('val-lat').textContent = latVal.toFixed(5);
+        document.getElementById('val-lng').textContent = lngVal.toFixed(5);
+      } else {
+        document.getElementById('val-lat').textContent = '--';
+        document.getElementById('val-lng').textContent = '--';
       }
       document.getElementById('poll-status').textContent =
         'Cập nhật lúc ' + new Date().toLocaleTimeString('vi-VN') + ' · Chế độ: ' + modeLabel;
     }
 
-    setInterval(pollTelemetryNow, 4000);
-    pollTelemetryNow();
+    function scheduleConsolePoll() {
+      pollTelemetryNow(true);
+    }
+    scheduleConsolePoll();
   </script>
 </body>
 </html>

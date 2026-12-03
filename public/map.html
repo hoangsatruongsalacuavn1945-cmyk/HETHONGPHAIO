@@ -2,7 +2,7 @@
 <html lang="vi" class="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>USV Aqua-Sentinel // Bản Đồ Vệ Tinh Google Maps HD</title>
   <meta name="description" content="Định vị vệ tinh phao quan trắc USV độ nét cao thời gian thực qua Google Maps Satellite Hybrid, theo dõi lộ trình và chỉ đường thông minh." />
   <meta property="og:title" content="USV Aqua-Sentinel // Bản Đồ Vệ Tinh Google Maps HD" />
@@ -25,10 +25,11 @@
     
   </script>
 
-  <!-- Lucide Icons CDN -->
-  <script src="https://unpkg.com/lucide@latest">
-    
-  </script>
+  <!-- Lucide Icons CDN (pinned) -->
+  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+
+  <!-- Shared Core Module -->
+  <script src="/usv_core.js"></script>
 
   <style>
     body, html {
@@ -84,6 +85,12 @@
     .leaflet-container {
       background: #070b12 !important;
     }
+    .leaflet-top {
+      top: calc(var(--map-hdr-h, 76px) + 12px) !important;
+    }
+    #compassRoseWrap {
+      top: calc(var(--map-hdr-h, 76px) + 12px);
+    }
       /* Live Sync Pulse Effect on Data Update */
     @keyframes liveDataFlash {
       0% { box-shadow: 0 0 0 rgba(6, 182, 212, 0); border-color: rgba(6, 182, 212, 0.28); }
@@ -95,6 +102,7 @@
     }
   </style>
   <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
 </head>
 <body class="relative h-screen w-screen selection:bg-cyan-500 selection:text-slate-950">
 
@@ -102,7 +110,7 @@
   <div id="satelliteMap" class="absolute inset-0 z-0 h-full w-full"></div>
 
   <!-- TOP HEADER HUD (FLOATING) -->
-  <header class="absolute top-3 left-3 right-3 z-30 flex flex-wrap items-center justify-between gap-2.5 pointer-events-none">
+  <header id="mapHeader" class="absolute top-3 left-3 right-3 z-30 flex flex-wrap items-center justify-between gap-2.5 pointer-events-none">
     
     <!-- Brand & Live Status -->
     <div class="glass-hud rounded-xl px-3.5 py-2 pointer-events-auto flex items-center gap-3 shadow-2xl">
@@ -115,17 +123,17 @@
           <h1 class="font-display font-bold text-sm sm:text-base text-white tracking-wide uppercase">
             AQUA-SENTINEL <span class="text-cyan-400">GPS SATELLITE</span>
           </h1>
-          <span id="networkBadge" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-            4G VIETTEL
+          <span id="networkBadge" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+            CHỜ KẾT NỐI
           </span>
         </div>
         <p class="text-[11px] font-mono text-slate-400 flex items-center gap-2">
           <span id="clockDisplay">Đang kết nối...</span>
           <span>•</span>
-          <span id="packetDisplay" class="text-cyan-300 font-bold">Seq: #0</span>
+          <span id="packetDisplay" class="text-cyan-300 font-bold">Seq: #--</span>
           <span>•</span>
-          <span class="text-emerald-400 font-bold flex items-center gap-1">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span> 100% DỮ LIỆU THẬT
+          <span id="dataModeNote" class="text-slate-300 font-bold flex items-center gap-1">
+            <span class="w-2 h-2 rounded-full bg-cyan-400"></span> CHỜ DỮ LIỆU
           </span>
         </p>
       </div>
@@ -173,6 +181,18 @@
         <span class="hidden lg:inline">Vùng an toàn</span>
       </button>
 
+      <!-- Lawnmower Zig-Zag Grid Survey -->
+      <button onclick="openGridSurveyModal()" class="px-2 py-1.5 rounded-lg bg-purple-950/70 hover:bg-purple-900 text-purple-200 border border-purple-400/50 transition flex items-center gap-1 font-semibold" title="Lập Lưới Khảo Sát Zig-Zag (Lawnmower Survey)">
+        <i data-lucide="grid" class="w-4 h-4 text-purple-300"></i>
+        <span class="hidden lg:inline">Lưới Zig-Zag</span>
+      </button>
+
+      <!-- OmniVision AI Multi-Domain Camera -->
+      <button onclick="window.OmniVisionAI && window.OmniVisionAI.openModal()" class="px-2 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 text-rose-200 border border-rose-400/60 transition flex items-center gap-1 font-bold" title="Camera ESP32-CAM & AI 4 Miền / Cứu Hộ / Dưới Nước">
+        <span>📷</span>
+        <span class="hidden md:inline">Cam AI</span>
+      </button>
+
       <!-- Export CSV Track Button -->
       <button onclick="exportTrackCsv()" class="px-2 py-1.5 rounded-lg bg-teal-950/60 hover:bg-teal-900 text-teal-300 border border-teal-600/50 transition flex items-center gap-1" title="Tải xuống File CSV Lộ Trình & Chất Lượng Nước">
         <i data-lucide="download" class="w-4 h-4 text-teal-400"></i>
@@ -193,7 +213,15 @@
         <i data-lucide="box" class="w-4 h-4"></i>
         <span class="hidden md:inline">3D</span>
       </a>
-      <a href="https://docs.google.com/spreadsheets/d/188ibulljtyfxsrM7BwbESRmD0rsrUSVqY60F3cL4FII/edit" target="_blank" class="px-2.5 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-600/50 transition flex items-center gap-1" title="Mở Sổ Nhật Ký Google Sheets">
+      <a href="/console" class="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/50 transition flex items-center gap-1" title="Mở Telemetry Console">
+        <i data-lucide="terminal" class="w-4 h-4"></i>
+        <span class="hidden md:inline">Console</span>
+      </a>
+      <a href="/cloud" class="px-2.5 py-1.5 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 text-teal-300 border border-teal-400/50 transition flex items-center gap-1" title="Mở Cloud Mobile Dashboard">
+        <i data-lucide="cloud" class="w-4 h-4"></i>
+        <span class="hidden md:inline">Cloud</span>
+      </a>
+      <a href="https://docs.google.com/spreadsheets/d/188ibulljtyfxsrM7BwbESRmD0rsrUSVqY60F3cL4FII/edit" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-600/50 transition flex items-center gap-1" title="Mở Sổ Nhật Ký Google Sheets">
         <i data-lucide="table" class="w-4 h-4"></i>
         <span class="hidden xl:inline">Google Sheets</span>
       </a>
@@ -207,17 +235,17 @@
     <div class="glass-hud rounded-xl p-3 pointer-events-auto shadow-2xl space-y-1 font-mono text-xs">
       <div class="flex items-center justify-between text-slate-400 text-[10px] uppercase">
         <span class="flex items-center gap-1"><i data-lucide="map-pin" class="w-3 h-3 text-rose-400"></i> TỌA ĐỘ GNSS</span>
-        <span id="satsPill" class="text-cyan-300 font-bold">14 Sats</span>
+        <span id="satsPill" class="text-cyan-300 font-bold">-- Sats</span>
       </div>
       <div class="text-sm font-bold text-white tracking-tight truncate">
-        <span id="hudLat">21.054820°</span> N
+        <span id="hudLat">--</span>
       </div>
       <div class="text-sm font-bold text-white tracking-tight truncate">
-        <span id="hudLng">105.821450°</span> E
+        <span id="hudLng">--</span>
       </div>
       <div class="text-[10px] text-cyan-300 pt-0.5 border-t border-slate-800 flex justify-between">
         <span>Cách trạm bờ:</span>
-        <strong id="hudDistanceHome" class="text-white">0.0 m</strong>
+        <strong id="hudDistanceHome" class="text-white">-- m</strong>
       </div>
     </div>
 
@@ -225,19 +253,19 @@
     <div class="glass-hud rounded-xl p-3 pointer-events-auto shadow-2xl space-y-1 font-mono text-xs">
       <div class="flex items-center justify-between text-slate-400 text-[10px] uppercase">
         <span class="flex items-center gap-1"><i data-lucide="compass" class="w-3 h-3 text-amber-400"></i> HƯỚNG & VẬN TỐC</span>
-        <span id="tiltBadge" class="text-emerald-400 font-bold">ỔN ĐỊNH</span>
+        <span id="tiltBadge" class="text-slate-400 font-bold">CHỜ DỮ LIỆU</span>
       </div>
       <div class="flex items-baseline justify-between">
-        <span class="text-2xl font-bold text-white"><span id="hudHeading">068</span>°</span>
-        <span class="text-xs text-slate-400 font-semibold" id="hudCompassText">Đông Bắc (NE)</span>
+        <span class="text-2xl font-bold text-white"><span id="hudHeading">--</span>°</span>
+        <span class="text-xs text-slate-400 font-semibold" id="hudCompassText">--</span>
       </div>
       <div class="flex items-center justify-between text-[11px] text-emerald-400 pt-0.5 border-t border-slate-800">
         <span>Vận tốc USV:</span>
-        <strong id="hudSpeed" class="text-white">3.4 km/h</strong>
+        <strong id="hudSpeed" class="text-white">-- km/h</strong>
       </div>
       <div class="flex items-center justify-between text-[10px] text-slate-400">
         <span>Nghiêng Roll/Pitch:</span>
-        <strong id="hudRollPitch" class="text-cyan-300">+2.1° / -1.4°</strong>
+        <strong id="hudRollPitch" class="text-cyan-300">--° / --°</strong>
       </div>
     </div>
 
@@ -245,15 +273,15 @@
     <div class="glass-hud rounded-xl p-3 pointer-events-auto shadow-2xl space-y-1 font-mono text-xs">
       <div class="flex items-center justify-between text-slate-400 text-[10px] uppercase">
         <span class="flex items-center gap-1"><i data-lucide="droplets" class="w-3 h-3 text-cyan-400"></i> CHẤT LƯỢNG NƯỚC</span>
-        <span id="hudWqiGrade" class="px-1.5 py-0.2 rounded text-[9px] bg-cyan-500/20 text-cyan-300 font-bold">HẠNG A1</span>
+        <span id="hudWqiGrade" class="px-1.5 py-0.2 rounded text-[9px] bg-slate-800 text-slate-300 font-bold">CHỜ WQI</span>
       </div>
       <div class="flex items-baseline gap-2">
-        <span id="hudWqiVal" class="text-3xl font-extrabold text-cyan-400">93</span>
+        <span id="hudWqiVal" class="text-3xl font-extrabold text-cyan-400">--</span>
         <span class="text-[10px] text-slate-400 uppercase font-sans">VN-WQI (0-100)</span>
       </div>
       <div class="text-[10px] text-slate-300 pt-0.5 border-t border-slate-800 flex justify-between">
-        <span>Độ đục: <strong id="hudNtu" class="text-white">14.2 NTU</strong></span>
-        <span>Nhiệt: <strong id="hudTemp" class="text-rose-400">27.4°C</strong></span>
+        <span>Độ đục: <strong id="hudNtu" class="text-white">-- NTU</strong></span>
+        <span>Nhiệt: <strong id="hudTemp" class="text-rose-400">--°C</strong></span>
       </div>
     </div>
 
@@ -261,21 +289,21 @@
     <div class="glass-hud rounded-xl p-3 pointer-events-auto shadow-2xl space-y-1 font-mono text-xs">
       <div class="flex items-center justify-between text-slate-400 text-[10px] uppercase">
         <span class="flex items-center gap-1"><i data-lucide="flask-conical" class="w-3 h-3 text-sky-400"></i> pH & OXY (DO)</span>
-        <span id="hudPhBadge" class="text-emerald-400 font-bold">AN TOÀN</span>
+        <span id="hudPhBadge" class="text-slate-400 font-bold">CHỜ</span>
       </div>
       <div class="grid grid-cols-2 gap-1 pt-0.5">
         <div>
           <span class="text-[10px] text-slate-400 block">Độ pH</span>
-          <span id="hudPh" class="text-xl font-bold text-white">7.28</span>
+          <span id="hudPh" class="text-xl font-bold text-white">--</span>
         </div>
         <div>
           <span class="text-[10px] text-slate-400 block">DO (Henry)</span>
-          <span id="hudDo" class="text-xl font-bold text-sky-300">7.65</span>
+          <span id="hudDo" class="text-xl font-bold text-sky-300">--</span>
         </div>
       </div>
       <div class="text-[10px] text-slate-400 pt-0.5 border-t border-slate-800 flex justify-between">
         <span>Khoáng TDS:</span>
-        <strong id="hudTds" class="text-indigo-300">184 ppm</strong>
+        <strong id="hudTds" class="text-indigo-300">-- ppm</strong>
       </div>
     </div>
 
@@ -283,15 +311,15 @@
     <div id="hudWinchCard" class="glass-hud rounded-xl p-3 pointer-events-auto shadow-2xl space-y-1 font-mono text-xs">
       <div class="flex items-center justify-between text-slate-400 text-[10px] uppercase">
         <span class="flex items-center gap-1"><i data-lucide="anchor" class="w-3 h-3 text-teal-400"></i> TỜI CẢM BIẾN</span>
-        <span id="hudCt1Badge" class="px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-400 font-bold">CT1: AN TOÀN</span>
+        <span id="hudCt1Badge" class="px-1.5 py-0.2 rounded text-[9px] bg-slate-800 text-slate-300 font-bold">CT1: CHỜ</span>
       </div>
       <div class="flex items-baseline gap-2">
-        <span id="hudDepth" class="text-3xl font-bold text-white">0.30</span>
+        <span id="hudDepth" class="text-3xl font-bold text-white">--</span>
         <span class="text-xs text-teal-300">mét độ sâu</span>
       </div>
       <div class="text-[10px] text-slate-400 pt-0.5 border-t border-slate-800 flex justify-between">
         <span>Vị trí tời:</span>
-        <strong id="hudWinchState" class="text-cyan-300">TẦNG MẶT (0.3m)</strong>
+        <strong id="hudWinchState" class="text-cyan-300">CHỜ TÍN HIỆU</strong>
       </div>
     </div>
 
@@ -299,15 +327,15 @@
     <div class="glass-hud rounded-xl p-3 pointer-events-auto shadow-2xl space-y-1 font-mono text-xs">
       <div class="flex items-center justify-between text-slate-400 text-[10px] uppercase">
         <span class="flex items-center gap-1"><i data-lucide="battery-charging" class="w-3 h-3 text-emerald-400"></i> PIN 3S & 4G</span>
-        <span id="hudBattPct" class="text-emerald-400 font-bold">86%</span>
+        <span id="hudBattPct" class="text-slate-400 font-bold">--%</span>
       </div>
       <div class="flex items-baseline justify-between">
-        <span class="text-xl font-bold text-white"><span id="hudBattV">12.14</span> V</span>
-        <span class="text-xs text-amber-300 font-semibold" id="hudPowerW">22.5 W</span>
+        <span class="text-xl font-bold text-white"><span id="hudBattV">--</span> V</span>
+        <span class="text-xs text-amber-300 font-semibold" id="hudPowerW">-- W</span>
       </div>
       <div class="text-[10px] text-slate-400 pt-0.5 border-t border-slate-800 flex justify-between">
-        <span>Sóng 4G CSQ:</span>
-        <strong id="hudCsq" class="text-emerald-400">24 / 31 (-65 dBm)</strong>
+        <span>Sóng 4G / LoRa:</span>
+        <strong id="hudCsq" class="text-slate-300">--</strong>
       </div>
     </div>
 
@@ -365,8 +393,8 @@
     </div>
   </div>
 
-  <!-- COMPASS ROSE WIDGET (TOP-RIGHT FLOATING) -->
-  <div class="absolute top-20 right-3 z-30 pointer-events-none hidden md:flex flex-col items-center">
+  <!-- COMPASS ROSE WIDGET (TOP-RIGHT FLOATING BELOW HEADER) -->
+  <div id="compassRoseWrap" class="absolute right-3 z-20 pointer-events-none hidden md:flex flex-col items-center">
     <div class="glass-hud p-2.5 rounded-2xl pointer-events-auto border border-cyan-500/30 shadow-2xl flex flex-col items-center">
       <span class="text-[9px] font-mono uppercase text-slate-400 mb-1">LA BÀN HƯỚNG MŨI</span>
       <div class="relative w-20 h-20 flex items-center justify-center">
@@ -379,7 +407,7 @@
           <text x="12" y="53" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">T</text>
         </svg>
         <!-- Rotating Needle -->
-        <div id="compassNeedle" style="transform: rotate(68deg); transition: transform 0.4s ease;" class="absolute inset-0 flex items-center justify-center">
+        <div id="compassNeedle" style="transform: rotate(0deg); transition: transform 0.4s ease;" class="absolute inset-0 flex items-center justify-center">
           <svg viewBox="0 0 40 40" class="w-12 h-12">
             <polygon points="20,4 24,20 20,17 16,20" fill="#ef4444"/>
             <polygon points="20,36 24,20 20,23 16,20" fill="#94a3b8"/>
@@ -387,21 +415,30 @@
           </svg>
         </div>
       </div>
-      <span id="compassHeadingVal" class="text-xs font-mono font-bold text-cyan-300 mt-1">068° NE</span>
+      <span id="compassHeadingVal" class="text-xs font-mono font-bold text-cyan-300 mt-1">--°</span>
     </div>
   </div>
 
   <!-- JAVASCRIPT: GOOGLE MAPS SATELLITE ENGINE & DUAL DATA SYNC -->
   <script>
-    lucide.createIcons();
+    if (window.lucide && typeof window.lucide.createIcons === 'function') {
+      window.lucide.createIcons();
+    }
+
+    function syncMapHeaderOffset() {
+      const hdr = document.getElementById('mapHeader');
+      if (hdr) document.documentElement.style.setProperty('--map-hdr-h', hdr.offsetHeight + 'px');
+    }
+    window.addEventListener('resize', syncMapHeaderOffset);
 
     // -------------------------------------------------------------------------
     // 1. CONFIGURATION & STATE
     // -------------------------------------------------------------------------
-    const API_ENDPOINT = 'https://script.google.com/macros/s/AKfycbzcdsFjdE1jkOlEQcafJ4BhnYB4wLumgYNlLkmcj7EeUUatMWIqFr6OJZfGpW2uuB1hZg/exec';
+    const API_ENDPOINT = (window.UsvCore && window.UsvCore.GAS_DEFAULT_URL) || 'https://script.google.com/macros/s/AKfycbzcdsFjdE1jkOlEQcafJ4BhnYB4wLumgYNlLkmcj7EeUUatMWIqFr6OJZfGpW2uuB1hZg/exec';
     const GCS_LOCAL_ENDPOINT = '/api/telemetry';
+    const DEFAULT_HOME = (window.UsvCore && window.UsvCore.DEFAULT_HOME) || { lat: 21.054820, lng: 105.821450 };
 
-    let map;
+    let map = null;
     let mapLayers = {};
     let activeLayerKey = 'google_hybrid';
 
@@ -416,50 +453,62 @@
     let autoFollow = true;
     let watchUserLocation = false;
     let userLocation = null;
+    let voiceAlarmEnabled = true;
+    let activePollCtrl = null;
+    let pollTimer = null;
 
     // Home / Shore Base Coordinates
-    let homePos = { lat: 21.054820, lng: 105.821450 };
-    const GEOFENCE_RADIUS = 250; // 250 meters
+    let homePos = { lat: DEFAULT_HOME.lat, lng: DEFAULT_HOME.lng };
+    let geofenceRadius = 250; // 250 meters
+    let lastGeofenceVoiceMs = 0;
 
-    let pathPoints = [
-      [21.054210, 105.820510],
-      [21.054430, 105.820850],
-      [21.054610, 105.821120],
-      [21.054820, 105.821450]
-    ];
+    let pathPoints = [];
+    let trackHistory = [];
+    let lastTrackKey = '';
 
     let telemetry = {
-      seq: 1963,
-      lat: 21.054820,
-      lng: 105.821450,
-      heading: 337,
+      hasData: false,
+      online: false,
+      stale: true,
+      ts: '',
+      seq: 0,
+      lat: DEFAULT_HOME.lat,
+      lng: DEFAULT_HOME.lng,
+      gps_fix: false,
+      heading: 0,
       speed: 0.0,
       sats: 0,
-      hdop: 1.0,
-      roll: -4.3,
-      pitch: 2.4,
-      ph: 5.82,
-      do: 6.67,
-      tds: 0,
-      ec: 0,
-      ntu: 4.0,
-      temp: 30.5,
+      hdop: 0.0,
+      roll: 0.0,
+      pitch: 0.0,
+      ph: null,
+      do: null,
+      tds: null,
+      ec: null,
+      ntu: null,
+      temp: null,
       depth: 0.00,
       ct1: 0,
-      bat: 0.0,
-      bat_pct: 0,
-      amp: 0.0,
-      watt: 0.0,
-      csq: 22,
-      wqi: 89,
-      wqi_grade: 'A2',
-      source: 'GCS_LORA_BRIDGE'
+      bat: null,
+      bat_pct: null,
+      amp: null,
+      watt: null,
+      csq: null,
+      rssi_dbm: null,
+      wqi: null,
+      wqi_grade: '--',
+      source: 'CHỜ KẾT NỐI'
     };
 
     // -------------------------------------------------------------------------
     // 2. INITIALIZE GOOGLE MAPS SATELLITE TILES
     // -------------------------------------------------------------------------
     function initGoogleSatelliteMap() {
+      if (!window.L) {
+        const mEl = document.getElementById('satelliteMap');
+        if (mEl) mEl.innerHTML = '<div style="padding:80px 24px;text-align:center;color:#94a3b8;font-family:monospace;font-size:13px;">Bản đồ Leaflet tạm thời không khả dụng (Offline)</div>';
+        return;
+      }
       map = L.map('satelliteMap', {
         center: [telemetry.lat, telemetry.lng],
         zoom: 17,
@@ -467,29 +516,29 @@
         attributionControl: false
       });
 
-      // Zoom control bottom-right
-      L.control.zoom({ position: 'topright' }).addTo(map);
+      // Zoom control top-left below header (never overlaps header or compass rose)
+      L.control.zoom({ position: 'topleft' }).addTo(map);
 
       // 1. Google Maps Hybrid (Satellite with labels & road names)
-      mapLayers['google_hybrid'] = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+      mapLayers['google_hybrid'] = L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
         maxZoom: 22,
         subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
       });
 
       // 2. Google Maps Satellite Pure (Image only)
-      mapLayers['google_sat'] = L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+      mapLayers['google_sat'] = L.tileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
         maxZoom: 22,
         subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
       });
 
       // 3. Google Maps Standard Roadmap
-      mapLayers['google_streets'] = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', {
+      mapLayers['google_streets'] = L.tileLayer('https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', {
         maxZoom: 22,
         subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
       });
 
       // 4. Google Maps Terrain
-      mapLayers['google_terrain'] = L.tileLayer('https://mt1.google.com/vt/lyrs=p&x={x}&y={y}&z={z}', {
+      mapLayers['google_terrain'] = L.tileLayer('https://{s}.google.com/vt/lyrs=p&x={x}&y={y}&z={z}', {
         maxZoom: 22,
         subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
       });
@@ -512,7 +561,7 @@
 
       // Geofence Circle (250m safe boundary)
       geofenceCircle = L.circle([homePos.lat, homePos.lng], {
-        radius: GEOFENCE_RADIUS,
+        radius: geofenceRadius,
         color: '#06b6d4',
         fillColor: '#06b6d4',
         fillOpacity: 0.08,
@@ -543,7 +592,7 @@
 
       // Live USV Buoy Marker
       buoyMarker = L.marker([telemetry.lat, telemetry.lng], { icon: createBuoyIcon(telemetry.heading) }).addTo(map);
-      updateBuoyPopup();
+      buoyMarker.bindPopup(buildBuoyPopupHtml());
     }
 
     function createBuoyIcon(headingDeg) {
@@ -551,7 +600,7 @@
         className: 'usv-marker-wrap',
         html: `
           <div class="usv-pulse-ring"></div>
-          <div style="transform: rotate(${headingDeg}deg); transition: transform 0.4s ease;" class="relative z-10 w-11 h-11 flex items-center justify-center">
+          <div class="usv-arrow relative z-10 w-11 h-11 flex items-center justify-center" style="transform: rotate(${headingDeg}deg); transition: transform 0.4s ease;">
             <svg viewBox="0 0 44 44" class="w-10 h-10 drop-shadow-[0_0_12px_#22d3ee]">
               <polygon points="22,2 38,40 22,30 6,40" fill="#06b6d4" stroke="#ffffff" stroke-width="2.2"/>
               <circle cx="22" cy="24" r="4.5" fill="#fbbf24" stroke="#ffffff" stroke-width="1.2"/>
@@ -577,22 +626,32 @@
       });
     }
 
-    function updateBuoyPopup() {
-      if (!buoyMarker) return;
-      buoyMarker.bindPopup(`
+    function buildBuoyPopupHtml() {
+      const esc = (s) => window.UsvCore ? window.UsvCore.escapeHtml(s) : String(s == null ? '' : s);
+      const latS = Number(telemetry.lat || 0).toFixed(6);
+      const lngS = Number(telemetry.lng || 0).toFixed(6);
+      const wqiS = telemetry.wqi !== null ? `${telemetry.wqi} (${esc(telemetry.wqi_grade)})` : '--';
+      const phS = telemetry.ph !== null ? telemetry.ph.toFixed(2) : '--';
+      const batS = telemetry.bat !== null ? `${telemetry.bat.toFixed(2)}V (${telemetry.bat_pct ?? 0}%)` : '--';
+      return `
         <div style="font-family:'JetBrains Mono',monospace; font-size:12px; color:#0b0f19; line-height:1.5;">
           <b style="color:#0891b2; font-size:13px;">🛰️ Phao USV-01 Aqua-Sentinel</b><br/>
-          Tọa độ: <b>${telemetry.lat.toFixed(6)}°N, ${telemetry.lng.toFixed(6)}°E</b><br/>
-          Vận tốc: <b>${telemetry.speed} km/h</b> • Mũi: <b>${telemetry.heading}°</b><br/>
-          WQI: <b style="color:#0284c7;">${telemetry.wqi} (${telemetry.wqi_grade})</b> • pH: <b>${telemetry.ph}</b><br/>
-          Độ sâu: <b>${telemetry.depth.toFixed(2)}m</b> • Pin: <b>${telemetry.bat.toFixed(2)}V (${telemetry.bat_pct}%)</b><br/>
-          <div style="margin-top:6px; pt:4px; border-top:1px solid #e2e8f0;">
-            <a href="https://www.google.com/maps/dir/?api=1&destination=${telemetry.lat},${telemetry.lng}" target="_blank" style="display:inline-block; background:#0284c7; color:#ffffff; padding:4px 8px; border-radius:6px; font-weight:bold; text-decoration:none; font-size:11px;">
+          Tọa độ: <b>${esc(latS)}°N, ${esc(lngS)}°E</b><br/>
+          Vận tốc: <b>${esc(telemetry.speed)} km/h</b> • Mũi: <b>${esc(telemetry.heading)}°</b><br/>
+          WQI: <b style="color:#0284c7;">${wqiS}</b> • pH: <b>${esc(phS)}</b><br/>
+          Độ sâu: <b>${esc((telemetry.depth ?? 0).toFixed(2))}m</b> • Pin: <b>${esc(batS)}</b><br/>
+          <div style="margin-top:6px; padding-top:4px; border-top:1px solid #e2e8f0;">
+            <a href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(latS)},${encodeURIComponent(lngS)}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#0284c7; color:#ffffff; padding:4px 8px; border-radius:6px; font-weight:bold; text-decoration:none; font-size:11px;">
               🧭 Dẫn đường Google Maps
             </a>
           </div>
         </div>
-      `);
+      `;
+    }
+
+    function updateBuoyPopup() {
+      if (!buoyMarker) return;
+      buoyMarker.setPopupContent(buildBuoyPopupHtml());
     }
 
     // -------------------------------------------------------------------------
@@ -619,12 +678,16 @@
           btn.className = 'px-2.5 py-1.5 rounded-lg bg-slate-900 text-slate-400 border border-slate-700 font-semibold transition flex items-center gap-1.5';
           btn.innerHTML = '<i data-lucide=\"locate\" class=\"w-4 h-4 text-slate-400\"></i><span class=\"hidden md:inline\">Bám phao: TẮT</span>';
         }
-        lucide.createIcons();
+        if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
       }
     }
 
     // Locate user standing on shore using mobile phone GPS
     function locateUserShore() {
+      if (!map || !window.L) {
+        alert('Bản đồ chưa sẵn sàng!');
+        return;
+      }
       if (!navigator.geolocation) {
         alert('Trình duyệt của bạn không hỗ trợ định vị GPS!');
         return;
@@ -667,14 +730,16 @@
     // Direct Google Maps Navigation
     function openInGoogleMapsApp() {
       const url = `https://www.google.com/maps/dir/?api=1&destination=${telemetry.lat},${telemetry.lng}`;
-      window.open(url, '_blank');
+      window.open(url, '_blank', 'noopener,noreferrer');
     }
 
     function shareBuoyLocation() {
       const gmapsLink = `https://www.google.com/maps?q=${telemetry.lat},${telemetry.lng}`;
-      if (navigator.clipboard) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(gmapsLink).then(() => {
           alert(`Đã sao chép liên kết vị trí phao vào Clipboard!\n${gmapsLink}\n\nBạn có thể dán gửi qua Zalo hoặc tin nhắn.`);
+        }).catch(() => {
+          prompt('Copy liên kết vị trí phao:', gmapsLink);
         });
       } else {
         prompt('Copy liên kết vị trí phao:', gmapsLink);
@@ -682,6 +747,9 @@
     }
 
     function calcDistanceMeters(lat1, lon1, lat2, lon2) {
+      if (window.UsvCore && typeof window.UsvCore.calcDistanceMeters === 'function') {
+        return window.UsvCore.calcDistanceMeters(lat1, lon1, lat2, lon2);
+      }
       const R = 6371000;
       const dLat = (lat2 - lat1) * Math.PI / 180;
       const dLon = (lon2 - lon1) * Math.PI / 180;
@@ -693,53 +761,51 @@
     }
 
     function getCompassText(deg) {
+      if (window.UsvCore && typeof window.UsvCore.getCompassDirection === 'function') {
+        return window.UsvCore.getCompassDirection(deg);
+      }
       const dirs = ['Bắc (N)', 'Đông Bắc (NE)', 'Đông (E)', 'Đông Nam (SE)', 'Nam (S)', 'Tây Nam (SW)', 'Tây (W)', 'Tây Bắc (NW)'];
-      return dirs[Math.round((deg % 360) / 45) % 8];
+      const norm = (((Number(deg) || 0) % 360) + 360) % 360;
+      return dirs[Math.round(norm / 45) % 8];
     }
 
     // -------------------------------------------------------------------------
     // 4. DATA POLLING (LOCAL LORA GCS <-> GOOGLE SHEETS 4G CLOUD)
     // -------------------------------------------------------------------------
     async function syncTelemetry() {
+      if (activePollCtrl) {
+        try { activePollCtrl.abort(); } catch (_) {}
+      }
+      activePollCtrl = new AbortController();
       let fetched = false;
+      const localGcs = window.UsvCore && typeof window.UsvCore.isLocalGcsHost === 'function'
+        ? window.UsvCore.isLocalGcsHost()
+        : !(location.hostname.endsWith('.web.app') || location.hostname.endsWith('.firebaseapp.com'));
 
-      // Try local LoRa GCS first
-      try {
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 1200);
-        const res = await fetch(GCS_LOCAL_ENDPOINT, { signal: ctrl.signal, cache: 'no-store' });
-        clearTimeout(t);
-        if (res.ok) {
-          const d = await res.json();
+      // Try local LoRa GCS first (skip on non-local/Cloud Hosting)
+      if (localGcs) {
+        try {
+          const d = window.UsvCore
+            ? await window.UsvCore.safeFetchJson(GCS_LOCAL_ENDPOINT, { signal: activePollCtrl.signal }, 1200)
+            : await (await fetch(GCS_LOCAL_ENDPOINT, { signal: activePollCtrl.signal, cache: 'no-store' })).json();
           mergeData(d, 'LORA GCS (LOCAL)');
           fetched = true;
-        }
-      } catch (e) {}
+        } catch (e) {}
+      }
 
       // Fallback to Google Sheets 4G Cloud
       if (!fetched) {
         try {
-          const ctrl = new AbortController();
-          const t = setTimeout(() => ctrl.abort(), 7500);
-          const res = await fetch(`${API_ENDPOINT}?mode=status&_t=${Date.now()}`, { signal: ctrl.signal, cache: 'no-store' });
-          clearTimeout(t);
-          if (res.ok) {
-            const data = await res.json();
-            if (data.sheets && data.sheets.Telemetry_Realtime && Array.isArray(data.sheets.Telemetry_Realtime.last)) {
-              const r = data.sheets.Telemetry_Realtime.last;
-              mergeData({
-                seq: r[1],
-                ph: r[2], do: r[3], tds: r[4], ec: r[5], ntu: r[6], temp: r[7], depth: r[8],
-                watt: r[9], amp: r[10], bat: r[11], roll: r[12], pitch: r[13], heading: r[14],
-                lat: r[15], lng: r[16], sats: r[17], speed: r[18], csq: r[23], wqi: r[25]
-              }, '4G VIETTEL CLOUD');
-              fetched = true;
-            }
+          const data = window.UsvCore
+            ? await window.UsvCore.safeFetchJson(`${API_ENDPOINT}?mode=status&_t=${Date.now()}`, { signal: activePollCtrl.signal }, 7500)
+            : await (await fetch(`${API_ENDPOINT}?mode=status&_t=${Date.now()}`, { signal: activePollCtrl.signal, cache: 'no-store' })).json();
+          if (data) {
+            mergeData(data, '4G VIETTEL CLOUD');
+            fetched = true;
           }
         } catch (e) {}
       }
 
-      // Simulation micro-jitter if offline
       if (!fetched && window.isSimulationExplicit) {
         simulateJitter();
       }
@@ -747,34 +813,69 @@
       updateMapAndHUD();
     }
 
-    function mergeData(d, sourceTag) {
-      if (d.seq !== undefined) telemetry.seq = d.seq;
-      if (d.lat && Number(d.lat) !== 0) telemetry.lat = Number(d.lat);
-      if (d.lng && Number(d.lng) !== 0) telemetry.lng = Number(d.lng);
-      if (d.heading !== undefined) telemetry.heading = Math.round(Number(d.heading)) % 360;
-      if (d.speed !== undefined) telemetry.speed = Number(d.speed);
-      if (d.sats !== undefined) telemetry.sats = Number(d.sats);
-      if (d.roll !== undefined) telemetry.roll = Number(d.roll);
-      if (d.pitch !== undefined) telemetry.pitch = Number(d.pitch);
-      if (d.ph !== undefined) telemetry.ph = Number(d.ph);
-      if (d.do !== undefined) telemetry.do = Number(d.do);
-      if (d.tds !== undefined) telemetry.tds = Number(d.tds);
-      if (d.ntu !== undefined) telemetry.ntu = Number(d.ntu);
-      if (d.temp !== undefined) telemetry.temp = Number(d.temp);
-      if (d.depth !== undefined) telemetry.depth = Number(d.depth);
-      if (d.bat !== undefined) {
-        telemetry.bat = Number(d.bat);
-        telemetry.bat_pct = Math.min(100, Math.max(0, Math.round(((telemetry.bat - 9.6) / 3.0) * 100)));
+    function mergeData(raw, sourceTag) {
+      const norm = window.UsvCore ? window.UsvCore.normalizeTelemetry(raw) : raw;
+      if (!norm) return;
+      telemetry.hasData = Boolean((norm.seq !== null && norm.seq > 0) || norm.online || norm.ph !== null || norm.temp !== null);
+      telemetry.online = Boolean(norm.online);
+      telemetry.stale = Boolean(norm.stale);
+      telemetry.ts = norm.ts || '';
+      if (norm.seq !== null) telemetry.seq = norm.seq;
+      if (norm.lat !== null && norm.lng !== null && (Math.abs(norm.lat) > 0.001 || Math.abs(norm.lng) > 0.001)) {
+        telemetry.lat = norm.lat;
+        telemetry.lng = norm.lng;
+        telemetry.gps_fix = true;
       }
-      if (d.watt !== undefined) telemetry.watt = Number(d.watt);
-      if (d.amp !== undefined) telemetry.amp = Number(d.amp);
-      if (d.csq !== undefined) telemetry.csq = Number(d.csq);
-      if (d.wqi !== undefined) telemetry.wqi = Math.round(Number(d.wqi));
-      telemetry.wqi_grade = telemetry.wqi > 90 ? 'A1' : (telemetry.wqi >= 76 ? 'A2' : 'B1');
+      if (norm.hdg !== null) telemetry.heading = norm.hdg;
+      if (norm.spd !== null) telemetry.speed = norm.spd;
+      if (norm.sats !== null) telemetry.sats = norm.sats;
+      if (norm.roll !== null) telemetry.roll = norm.roll;
+      if (norm.pitch !== null) telemetry.pitch = norm.pitch;
+      telemetry.ph = norm.ph;
+      telemetry.do = norm.do;
+      telemetry.tds = norm.tds;
+      telemetry.ntu = norm.ntu;
+      telemetry.temp = norm.temp;
+      if (norm.dep !== null) telemetry.depth = norm.dep;
+      telemetry.ct1 = norm.ct1;
+      telemetry.bat = norm.bat;
+      telemetry.bat_pct = norm.batpct;
+      telemetry.watt = norm.watt;
+      telemetry.amp = norm.amp;
+      telemetry.rssi_dbm = norm.rssi;
+      telemetry.csq = norm.csq;
+      telemetry.wqi = norm.wqi;
+      telemetry.wqi_grade = norm.qcvn || '--';
       telemetry.source = sourceTag;
+
+      const trackKey = `${telemetry.seq}|${telemetry.lat}|${telemetry.lng}`;
+      if (telemetry.gps_fix && trackKey !== lastTrackKey) {
+        lastTrackKey = trackKey;
+        trackHistory.push({
+          ts: new Date().toISOString(),
+          lat: telemetry.lat,
+          lng: telemetry.lng,
+          heading: telemetry.heading,
+          speed: telemetry.speed,
+          ph: telemetry.ph,
+          do: telemetry.do,
+          tds: telemetry.tds,
+          ntu: telemetry.ntu,
+          temp: telemetry.temp,
+          bat: telemetry.bat,
+          wqi: telemetry.wqi
+        });
+        if (trackHistory.length > 500) trackHistory.shift();
+        pathPoints.push([telemetry.lat, telemetry.lng]);
+        if (pathPoints.length > 100) pathPoints.shift();
+        if (trajectoryLine) trajectoryLine.setLatLngs(pathPoints);
+      }
     }
 
     function simulateJitter() {
+      telemetry.hasData = true;
+      telemetry.online = true;
+      telemetry.stale = false;
       telemetry.seq++;
       const rad = (telemetry.heading * Math.PI) / 180;
       telemetry.lat += Math.cos(rad) * 0.000035;
@@ -784,31 +885,57 @@
     }
 
     function updateMapAndHUD() {
-      // 1. Clock & Header
       const now = new Date();
       document.getElementById('clockDisplay').textContent = now.toLocaleTimeString('vi-VN', { hour12: false });
-      document.getElementById('packetDisplay').textContent = `Seq: #${telemetry.seq}`;
-      document.getElementById('networkBadge').textContent = telemetry.source;
+      const activeData = telemetry.hasData && telemetry.seq > 0;
+      document.getElementById('packetDisplay').textContent = activeData ? `Seq: #${telemetry.seq}` : 'Seq: #--';
+      const netBadge = document.getElementById('networkBadge');
+      if (netBadge) {
+        netBadge.textContent = telemetry.source;
+        if (!activeData) {
+          netBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40';
+        } else if (!telemetry.online || telemetry.stale) {
+          netBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40';
+        } else {
+          netBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+        }
+      }
+      const modeNote = document.getElementById('dataModeNote');
+      if (modeNote) {
+        if (!activeData || !telemetry.hasData) {
+          modeNote.className = 'text-slate-300 font-bold flex items-center gap-1';
+          modeNote.innerHTML = '<span class="w-2 h-2 rounded-full bg-slate-400"></span> CHỜ DỮ LIỆU';
+        } else if (!telemetry.online || telemetry.stale) {
+          modeNote.className = 'text-amber-300 font-bold flex items-center gap-1';
+          modeNote.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-400"></span> DỮ LIỆU CŨ / OFFLINE';
+        } else {
+          modeNote.className = 'text-emerald-400 font-bold flex items-center gap-1';
+          modeNote.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> DỮ LIỆU THỰC TẾ';
+        }
+      }
 
-      // 2. HUD Gauges
-      document.getElementById('hudLat').textContent = `${telemetry.lat.toFixed(6)}°`;
-      document.getElementById('hudLng').textContent = `${telemetry.lng.toFixed(6)}°`;
-      document.getElementById('satsPill').textContent = `${telemetry.sats} Sats`;
+      document.getElementById('hudLat').textContent = telemetry.gps_fix ? `${telemetry.lat.toFixed(6)}° N` : '--';
+      document.getElementById('hudLng').textContent = telemetry.gps_fix ? `${telemetry.lng.toFixed(6)}° E` : '--';
+      document.getElementById('satsPill').textContent = activeData ? `${telemetry.sats} Sats` : '-- Sats';
 
       const distHome = calcDistanceMeters(homePos.lat, homePos.lng, telemetry.lat, telemetry.lng);
-      document.getElementById('hudDistanceHome').textContent = `${distHome} m`;
+      document.getElementById('hudDistanceHome').textContent = telemetry.gps_fix ? `${distHome} m` : '-- m';
 
-      document.getElementById('hudHeading').textContent = String(telemetry.heading).padStart(3, '0');
-      document.getElementById('hudCompassText').textContent = getCompassText(telemetry.heading);
+      const hdgNorm = (((Math.round(telemetry.heading || 0)) % 360) + 360) % 360;
+      document.getElementById('hudHeading').textContent = activeData ? String(hdgNorm).padStart(3, '0') : '--';
+      document.getElementById('hudCompassText').textContent = activeData ? getCompassText(hdgNorm) : '--';
       const compassNeedleEl = document.getElementById('compassNeedle');
-      if (compassNeedleEl) compassNeedleEl.style.transform = `rotate(${telemetry.heading}deg)`;
+      if (compassNeedleEl) compassNeedleEl.style.transform = `rotate(${hdgNorm}deg)`;
       const compassHeadingValEl = document.getElementById('compassHeadingVal');
-      if (compassHeadingValEl) compassHeadingValEl.textContent = `${telemetry.heading}° ${getCompassText(telemetry.heading)}`;
-      document.getElementById('hudSpeed').textContent = `${telemetry.speed.toFixed(1)} km/h`;
-      document.getElementById('hudRollPitch').textContent = `${telemetry.roll > 0 ? '+' : ''}${telemetry.roll.toFixed(1)}° / ${telemetry.pitch > 0 ? '+' : ''}${telemetry.pitch.toFixed(1)}°`;
+      if (compassHeadingValEl) compassHeadingValEl.textContent = activeData ? `${hdgNorm}° ${getCompassText(hdgNorm)}` : '--°';
+      document.getElementById('hudSpeed').textContent = activeData ? `${(telemetry.speed ?? 0).toFixed(1)} km/h` : '-- km/h';
+      document.getElementById('hudRollPitch').textContent = activeData ? `${telemetry.roll > 0 ? '+' : ''}${telemetry.roll.toFixed(1)}° / ${telemetry.pitch > 0 ? '+' : ''}${telemetry.pitch.toFixed(1)}°` : '--° / --°';
 
       const tiltBadge = document.getElementById('tiltBadge');
-      if (Math.abs(telemetry.roll) > 15 || Math.abs(telemetry.pitch) > 15) {
+      if (!activeData) {
+        tiltBadge.textContent = 'CHỜ DỮ LIỆU';
+        tiltBadge.className = 'text-slate-400 font-bold';
+      } else if (Math.abs(telemetry.roll) > 15 || Math.abs(telemetry.pitch) > 15) {
         tiltBadge.textContent = 'NGHIÊNG NGUY CƠ';
         tiltBadge.className = 'text-red-400 font-bold animate-pulse';
       } else {
@@ -816,43 +943,77 @@
         tiltBadge.className = 'text-emerald-400 font-bold';
       }
 
-      document.getElementById('hudWqiVal').textContent = telemetry.wqi;
-      document.getElementById('hudWqiGrade').textContent = `HẠNG ${telemetry.wqi_grade}`;
-      document.getElementById('hudNtu').textContent = `${telemetry.ntu.toFixed(1)} NTU`;
-      document.getElementById('hudTemp').textContent = `${telemetry.temp.toFixed(1)}°C`;
+      document.getElementById('hudWqiVal').textContent = telemetry.wqi !== null ? telemetry.wqi : '--';
+      document.getElementById('hudWqiGrade').textContent = telemetry.wqi !== null ? `MỨC ${telemetry.wqi_grade}` : 'CHỜ WQI';
+      document.getElementById('hudNtu').textContent = telemetry.ntu !== null ? `${telemetry.ntu.toFixed(1)} NTU` : '-- NTU';
+      document.getElementById('hudTemp').textContent = telemetry.temp !== null ? `${telemetry.temp.toFixed(1)}°C` : '--°C';
 
-      document.getElementById('hudPh').textContent = telemetry.ph.toFixed(2);
-      document.getElementById('hudDo').textContent = telemetry.do.toFixed(2);
-      document.getElementById('hudTds').textContent = `${telemetry.tds} ppm`;
+      document.getElementById('hudPh').textContent = telemetry.ph !== null ? telemetry.ph.toFixed(2) : '--';
+      document.getElementById('hudDo').textContent = telemetry.do !== null ? telemetry.do.toFixed(2) : '--';
+      document.getElementById('hudTds').textContent = telemetry.tds !== null ? `${telemetry.tds} ppm` : '-- ppm';
+      const hudPhBadge = document.getElementById('hudPhBadge');
+      if (hudPhBadge) {
+        if (telemetry.ph !== null && telemetry.ph > 0.1 && (telemetry.ph < 6.5 || telemetry.ph > 8.5)) {
+          hudPhBadge.textContent = telemetry.ph < 6.5 ? 'AXIT!' : 'KIỀM!';
+          hudPhBadge.className = 'text-red-400 font-bold animate-pulse';
+        } else if (telemetry.ph !== null && telemetry.ph <= 0.1) {
+          hudPhBadge.textContent = 'CHƯA CẮM';
+          hudPhBadge.className = 'text-amber-400 font-bold';
+        } else {
+          hudPhBadge.textContent = telemetry.ph !== null ? 'AN TOÀN' : 'CHỜ';
+          hudPhBadge.className = telemetry.ph !== null ? 'text-emerald-400 font-bold' : 'text-slate-400 font-bold';
+        }
+      }
 
-      document.getElementById('hudDepth').textContent = telemetry.depth.toFixed(2);
+      document.getElementById('hudDepth').textContent = activeData ? (telemetry.depth ?? 0).toFixed(2) : '--';
       const ct1Badge = document.getElementById('hudCt1Badge');
       const winchCard = document.getElementById('hudWinchCard');
+      const hudWinchState = document.getElementById('hudWinchState');
       if (telemetry.ct1 === 1) {
         ct1Badge.textContent = 'CHẠM BÙN (1)';
         ct1Badge.className = 'px-1.5 py-0.2 rounded text-[9px] bg-red-500/30 text-red-300 border border-red-500 font-bold animate-pulse';
         winchCard.classList.add('glass-hud-danger');
+        if (hudWinchState) hudWinchState.textContent = 'CHẠM BÙN ĐÁY!';
       } else {
-        ct1Badge.textContent = 'CT1: AN TOÀN';
-        ct1Badge.className = 'px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-400 font-bold';
+        ct1Badge.textContent = activeData ? 'CT1: AN TOÀN' : 'CT1: CHỜ';
+        ct1Badge.className = activeData
+          ? 'px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-400 font-bold'
+          : 'px-1.5 py-0.2 rounded text-[9px] bg-slate-800 text-slate-300 font-bold';
         winchCard.classList.remove('glass-hud-danger');
+        if (hudWinchState) {
+          if (!activeData) hudWinchState.textContent = 'CHỜ TÍN HIỆU';
+          else if (telemetry.depth <= 0.45) hudWinchState.textContent = `TẦNG MẶT (${telemetry.depth.toFixed(2)}m)`;
+          else if (telemetry.depth <= 1.35) hudWinchState.textContent = `TẦNG GIỮA (${telemetry.depth.toFixed(2)}m)`;
+          else hudWinchState.textContent = `TẦNG ĐÁY (${telemetry.depth.toFixed(2)}m)`;
+        }
       }
 
-      document.getElementById('hudBattV').textContent = telemetry.bat.toFixed(2);
-      document.getElementById('hudBattPct').textContent = `${telemetry.bat_pct}%`;
-      document.getElementById('hudPowerW').textContent = `${telemetry.watt.toFixed(1)} W`;
-      document.getElementById('hudCsq').textContent = `${telemetry.csq} / 31 (-${113 - telemetry.csq * 2} dBm)`;
+      document.getElementById('hudBattV').textContent = telemetry.bat !== null ? telemetry.bat.toFixed(2) : '--';
+      document.getElementById('hudBattPct').textContent = telemetry.bat_pct !== null ? `${telemetry.bat_pct}%` : '--%';
+      document.getElementById('hudPowerW').textContent = telemetry.watt !== null ? `${telemetry.watt.toFixed(1)} W` : '-- W';
+      const csqEl = document.getElementById('hudCsq');
+      if (csqEl) {
+        if (telemetry.csq !== null && telemetry.csq > 0) {
+          csqEl.textContent = `${telemetry.csq} / 31 (${telemetry.rssi_dbm} dBm)`;
+        } else if (telemetry.rssi_dbm !== null) {
+          csqEl.textContent = `${telemetry.rssi_dbm} dBm (LoRa)`;
+        } else {
+          csqEl.textContent = '--';
+        }
+      }
 
-      // 3. Map Marker & Trajectory Update
+      // 3. Map Marker & Trajectory Update (Rotate arrow CSS instead of replacing icon)
       if (buoyMarker) {
         buoyMarker.setLatLng([telemetry.lat, telemetry.lng]);
-        buoyMarker.setIcon(createBuoyIcon(telemetry.heading));
+        const mEl = buoyMarker.getElement();
+        const arrowEl = mEl ? mEl.querySelector('.usv-arrow') : null;
+        if (arrowEl) {
+          arrowEl.style.transform = `rotate(${hdgNorm}deg)`;
+        } else {
+          buoyMarker.setIcon(createBuoyIcon(hdgNorm));
+        }
         updateBuoyPopup();
       }
-
-      pathPoints.push([telemetry.lat, telemetry.lng]);
-      if (pathPoints.length > 100) pathPoints.shift();
-      if (trajectoryLine) trajectoryLine.setLatLngs(pathPoints);
 
       if (homeDistanceLine) {
         homeDistanceLine.setLatLngs([[homePos.lat, homePos.lng], [telemetry.lat, telemetry.lng]]);
@@ -864,15 +1025,23 @@
 
       // Check Geofence breach
       if (geofenceCircle) {
-        if (distHome > GEOFENCE_RADIUS) {
+        if (distHome > geofenceRadius) {
           geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444', fillOpacity: 0.18 });
+          const nowMs = Date.now();
+          if (voiceAlarmEnabled && 'speechSynthesis' in window && nowMs - lastGeofenceVoiceMs > 20000) {
+            lastGeofenceVoiceMs = nowMs;
+            window.speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance(`Cảnh báo! Phao vượt vùng an toàn ${distHome} mét`);
+            u.lang = 'vi-VN';
+            window.speechSynthesis.speak(u);
+          }
         } else {
           geofenceCircle.setStyle({ color: '#06b6d4', fillColor: '#06b6d4', fillOpacity: 0.08 });
         }
       }
 
       // Smooth pan map if auto-follow is active
-      if (autoFollow && map) {
+      if (autoFollow && map && telemetry.gps_fix) {
         map.panTo([telemetry.lat, telemetry.lng], { animate: true, duration: 0.5 });
       }
     }
@@ -880,27 +1049,39 @@
     // -------------------------------------------------------------------------
     // 5. STARTUP
     // -------------------------------------------------------------------------
+    function scheduleSyncLoop() {
+      if (pollTimer) clearTimeout(pollTimer);
+      syncTelemetry().finally(() => {
+        pollTimer = setTimeout(scheduleSyncLoop, 3500);
+      });
+    }
+
     window.addEventListener('DOMContentLoaded', () => {
+      syncMapHeaderOffset();
+      if (typeof ResizeObserver !== 'undefined') {
+        const hdr = document.getElementById('mapHeader');
+        if (hdr) new ResizeObserver(syncMapHeaderOffset).observe(hdr);
+      }
       initGoogleSatelliteMap();
-      syncTelemetry();
-      setInterval(syncTelemetry, 3500);
+      updateMapAndHUD();
+      scheduleSyncLoop();
     });
-  
+
     // -------------------------------------------------------------------------
     // TOOLBAR & GEOFENCE MODAL EVENT HANDLERS
     // -------------------------------------------------------------------------
-    let voiceAlarmEnabled = true;
     function toggleVoiceAlarm() {
       voiceAlarmEnabled = !voiceAlarmEnabled;
       const icon = document.getElementById('voiceIcon');
       const btn = document.getElementById('btnVoiceAlarm');
       if (icon) {
-        icon.className = voiceAlarmEnabled ? 'w-4 h-4 text-emerald-400' : 'w-4 h-4 text-slate-500';
+        icon.setAttribute('class', voiceAlarmEnabled ? 'w-4 h-4 text-emerald-400' : 'w-4 h-4 text-slate-500');
       }
       if (btn) {
         btn.title = voiceAlarmEnabled ? 'Cảnh báo giọng nói: ĐANG BẬT' : 'Cảnh báo giọng nói: ĐÃ TẮT';
       }
       if (voiceAlarmEnabled && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance('Hệ thống cảnh báo bằng giọng nói đã bật');
         u.lang = 'vi-VN';
         window.speechSynthesis.speak(u);
@@ -917,7 +1098,6 @@
       if (m) m.classList.add('hidden');
     }
 
-    let geofenceRadius = 250;
     function updateGeofenceRadius(val) {
       geofenceRadius = parseInt(val, 10) || 250;
       const disp = document.getElementById('geofenceRadiusDisplay');
@@ -925,40 +1105,144 @@
       if (geofenceCircle) {
         geofenceCircle.setRadius(geofenceRadius);
       }
+      updateMapAndHUD();
     }
 
     function setHomeToCurrentBuoy() {
       homePos = { lat: telemetry.lat, lng: telemetry.lng };
       if (homeMarker) homeMarker.setLatLng([homePos.lat, homePos.lng]);
       if (geofenceCircle) geofenceCircle.setLatLng([homePos.lat, homePos.lng]);
+      const posEl = document.getElementById('currentHomePos');
+      if (posEl) posEl.textContent = `${homePos.lat.toFixed(6)}°N, ${homePos.lng.toFixed(6)}°E`;
+      updateMapAndHUD();
       closeGeofenceModal();
     }
 
     function setHomeToUserShore() {
-      if (typeof userPos !== 'undefined' && userPos && userPos.lat) {
-        homePos = { lat: userPos.lat, lng: userPos.lng };
+      if (typeof userLocation !== 'undefined' && userLocation && userLocation.lat) {
+        homePos = { lat: userLocation.lat, lng: userLocation.lng };
         if (homeMarker) homeMarker.setLatLng([homePos.lat, homePos.lng]);
         if (geofenceCircle) geofenceCircle.setLatLng([homePos.lat, homePos.lng]);
+        const posEl = document.getElementById('currentHomePos');
+        if (posEl) posEl.textContent = `${homePos.lat.toFixed(6)}°N, ${homePos.lng.toFixed(6)}°E`;
+        updateMapAndHUD();
+      } else {
+        alert('Chưa có vị trí GPS trên bờ! Hãy nhấn nút định vị bạn trước.');
       }
       closeGeofenceModal();
     }
 
     function exportTrackCsv() {
       let csv = 'Time,Lat,Lng,Heading,Speed_kmh,pH,DO_mgL,TDS_ppm,NTU,Temp_C,Pin_V,WQI\n';
-      if (typeof pathPoints !== 'undefined' && pathPoints && pathPoints.length > 0) {
-        pathPoints.forEach((pt) => {
-          csv += `${new Date().toISOString()},${pt[0]},${pt[1]},${telemetry.heading},${telemetry.speed},${telemetry.ph},${telemetry.do},${telemetry.tds},${telemetry.ntu},${telemetry.temp},${telemetry.bat},${telemetry.wqi}\n`;
+      if (trackHistory.length > 0) {
+        trackHistory.forEach((pt) => {
+          csv += `${pt.ts},${pt.lat},${pt.lng},${pt.heading ?? ''},${pt.speed ?? ''},${pt.ph ?? ''},${pt.do ?? ''},${pt.tds ?? ''},${pt.ntu ?? ''},${pt.temp ?? ''},${pt.bat ?? ''},${pt.wqi ?? ''}\n`;
         });
       } else {
-        csv += `${new Date().toISOString()},${telemetry.lat},${telemetry.lng},${telemetry.heading},${telemetry.speed},${telemetry.ph},${telemetry.do},${telemetry.tds},${telemetry.ntu},${telemetry.temp},${telemetry.bat},${telemetry.wqi}\n`;
+        csv += `${new Date().toISOString()},${telemetry.lat},${telemetry.lng},${telemetry.heading},${telemetry.speed},${telemetry.ph ?? ''},${telemetry.do ?? ''},${telemetry.tds ?? ''},${telemetry.ntu ?? ''},${telemetry.temp ?? ''},${telemetry.bat ?? ''},${telemetry.wqi ?? ''}\n`;
       }
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+      const objUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
+      link.href = objUrl;
       link.download = `USV_Satellite_Track_${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
       link.click();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
     }
-    
+
+    let gridLayer = null;
+    function openGridSurveyModal() {
+      const m = document.getElementById('gridSurveyModal');
+      if (m) m.classList.remove('hidden');
+      const btnSend = document.getElementById('btnSendGridMap');
+      if (btnSend) {
+        const localOk = window.UsvCore && typeof window.UsvCore.isLocalGcsHost === 'function'
+          ? window.UsvCore.isLocalGcsHost()
+          : false;
+        btnSend.disabled = !localOk;
+        btnSend.className = localOk
+          ? 'flex-1 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold'
+          : 'flex-1 py-2 rounded-lg bg-slate-800 text-slate-500 border border-slate-700 font-bold opacity-60 cursor-not-allowed';
+        btnSend.title = localOk ? 'Gửi lưới Zig-Zag xuống phao USV' : 'Chỉ gửi lệnh khi kết nối trực tiếp Trạm Bờ GCS';
+      }
+      previewGridOnMap();
+    }
+    function closeGridSurveyModal() {
+      const m = document.getElementById('gridSurveyModal');
+      if (m) m.classList.add('hidden');
+    }
+    function previewGridOnMap() {
+      if (!window.OmniVisionAI || !map) return null;
+      const w = Number(document.getElementById('gridWInp')?.value || 40);
+      const h = Number(document.getElementById('gridHInp')?.value || 40);
+      const sp = Number(document.getElementById('gridSpInp')?.value || 10);
+      const cLat = telemetry.lat || 21.05482;
+      const cLng = telemetry.lng || 105.82145;
+      const wps = window.OmniVisionAI.generateLawnmowerGrid(cLat, cLng, w, h, sp);
+      if (gridLayer) map.removeLayer(gridLayer);
+      gridLayer = L.polyline(wps.map(p => [p.lat, p.lng]), { color: '#c084fc', weight: 3, dashArray: '6,5' }).addTo(map);
+      map.fitBounds(gridLayer.getBounds(), { padding: [36, 36] });
+      const lbl = document.getElementById('gridCountLbl');
+      if (lbl) lbl.textContent = `${wps.length} điểm Zig-Zag`;
+      return wps;
+    }
+    async function sendGridSurveyFromMap() {
+      const wps = previewGridOnMap();
+      if (wps && window.OmniVisionAI) {
+        await window.OmniVisionAI.sendGridWaypointsToBuoy(wps);
+        closeGridSurveyModal();
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      if (window.OmniVisionAI) {
+        window.OmniVisionAI.configure({
+          getTelemetry: () => telemetry,
+          onToast: (msg, type) => {
+            const note = document.getElementById('dataModeNote');
+            if (note) note.textContent = msg;
+            if (type === 'error' || type === 'warn' || type === 'warning') {
+              console.warn('[OmniVisionAI]', msg);
+            }
+          },
+          onVisionUpdate: (res) => {
+            const vic = res && (res.victim || (res.best_victim && res.best_victim.proj));
+            const conf = (res && ((res.victim && res.victim.conf) || (res.best_victim && res.best_victim.conf))) || 0;
+            if (res && res.water_people_count > 0 && vic && map && window.L) {
+              if (!window.sarVictimMarker) {
+                window.sarVictimMarker = L.circleMarker([vic.lat, vic.lng], {
+                  radius: 11, color: '#ef4444', fillColor: '#dc2626', fillOpacity: 0.8, weight: 3
+                }).addTo(map);
+              } else {
+                window.sarVictimMarker.setLatLng([vic.lat, vic.lng]);
+              }
+              window.sarVictimMarker.bindPopup(`🚨 NẠN NHÂN SAR (${Math.round(conf)}% · ~${Math.round(vic.distM || 0)}m)`).openPopup();
+            }
+          }
+        });
+      }
+    });
   </script>
+
+  <!-- LAWNMOWER GRID SURVEY MODAL -->
+  <div id="gridSurveyModal" class="fixed inset-0 z-50 hidden bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 font-mono text-xs">
+    <div class="glass-hud max-w-md w-full p-5 rounded-2xl border border-purple-400/50 space-y-3 shadow-2xl">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-2">
+        <span class="text-sm font-bold text-purple-300">🗺️ LẬP LƯỚI KHẢO SÁT ZIG-ZAG (LAWNMOWER)</span>
+        <button onclick="closeGridSurveyModal()" class="text-slate-400 hover:text-white font-bold">✕</button>
+      </div>
+      <div class="grid grid-cols-3 gap-2">
+        <div><label class="text-[10px] text-slate-400">Rộng (m)</label><input id="gridWInp" type="number" value="40" min="10" max="300" onchange="previewGridOnMap()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"></div>
+        <div><label class="text-[10px] text-slate-400">Dài (m)</label><input id="gridHInp" type="number" value="40" min="10" max="300" onchange="previewGridOnMap()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"></div>
+        <div><label class="text-[10px] text-slate-400">Bước (m)</label><input id="gridSpInp" type="number" value="10" min="4" max="80" onchange="previewGridOnMap()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"></div>
+      </div>
+      <div class="text-[11px] text-cyan-300">Tạo quanh phao: <strong id="gridCountLbl">--</strong></div>
+      <div class="flex gap-2 pt-2">
+        <button onclick="previewGridOnMap()" class="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-bold">Xem Trước</button>
+        <button id="btnSendGridMap" onclick="sendGridSurveyFromMap()" class="flex-1 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold">🚀 Gửi &amp; Chạy</button>
+      </div>
+    </div>
+  </div>
+  <script src="/omni_vision_ai.js"></script>
 </body>
 </html>

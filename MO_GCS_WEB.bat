@@ -1,12 +1,16 @@
 @echo off
 chcp 65001 >nul
-title CHEMSTATION AI — GCS WEB DASHBOARD & BAN DO 3D
+cd /d "%~dp0"
+title CHEMSTATION AI v5.0 - GCS WEB DASHBOARD & BAN DO 3D
 echo ====================================================================
 echo   KHOI DONG TRAM DIEU KHIEN GCS WEB DASHBOARD & BAN DO 3D
 echo ====================================================================
 echo.
 echo [*] Dang khoi dong Web Server cuc bo tai http://localhost:8080 ...
-echo [*] Tu dong ket noi cong USB COM12 doc du lieu LoRa thoi gian thuc...
+echo [*] Tu dong do tim cong USB Serial cua Tram Bo GCS...
 echo.
 python gcs_web_server.py
+if %errorlevel% neq 0 (
+    echo [LOI] gcs_web_server.py thoat voi ma loi %errorlevel%.
+)
 pause

@@ -1,0 +1,26 @@
+#pragma once
+uint8_t sx1278ReadReg(uint8_t addr);
+void sx1278WriteReg(uint8_t addr, uint8_t val);
+bool isLoraChannelBusy();
+bool initLoRaRadio(bool isRecovery);
+bool isLoraTxBusy();
+void pollLoRaTxDone();
+bool sendLoRaPacketSafe(const char* payload);
+void printLoraDiagnostics();
+bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* srcTag);
+void sendLoRaTelemetry();
+void checkAndRecoverLoRa();
+void updateSim4GDualLink();
+void printStatusReport();
+void factoryResetNvs();
+void enterUsvOtaSafeMode();
+void exitUsvOtaSafeMode(bool errorFlash);
+bool isUsvOtaAuthenticated();
+int scanUsvWifiSafe(bool &outPausedSta);
+void finishUsvWifiScan(bool pausedSta);
+void setupUsvWebRoutes();
+void startUsvWifiOta();
+void stopUsvWifiOta();
+void printUsvWifiOtaInfo();
+void printUsvWifiScan();
+extern WebServer usvWebServer;

@@ -4,52 +4,128 @@
 #include <string.h>
 #include "mbedtls/md.h"
 
+#if __has_include("usv_secrets.h")
+  #include "usv_secrets.h"
+#endif
+
 // =========================================================================
 // CHEMSTATION AI v4.2-REAL — HỆ THỐNG PHAO QUAN TRẮC NƯỚC TỰ HÀNH (KHKT)
 // Đo Pin Chính Xác + L298N Joystick Vô Cấp + Chẩn Đoán Linh Kiện Thực 100% (Không Báo Ảo)
 // =========================================================================
-#define FW_VERSION                "4.3-AUDIT-PRO"
-#define PROTOCOL_VERSION          2
+#define FW_VERSION                "5.0-SOLAR-SONAR-PRO"
+#define PROTOCOL_VERSION          3
 
-// Số trường telemetry LoRa (USV:...) — dùng chung cho Phao, Trạm bờ và Python bridge
-#define TELEMETRY_FIELD_COUNT     30
+// Số trường telemetry LoRa (USV:...) — dùng chung cho Phao, Trạm bờ và Python bridge (38 cơ bản + 7 chẩn đoán bo mạch = 45)
+#define TELEMETRY_FIELD_COUNT     45
 #define LORA_PACKET_MAX_LEN       250  // S-01: < 255 byte FIFO phần cứng SX1278 (chống tràn bộ đệm & lỗi CRC)
 #define LORA_CMD_MAX_LEN          64
-#define LORA_DEFAULT_TX_INTERVAL_MS 1000UL // S-06: Chu kỳ phát mặc định 1000ms (Duty-cycle an toàn SRD 433MHz)
+#define LORA_DEFAULT_TX_INTERVAL_MS 160UL // Chu kỳ phát Turbo SF7/BW500 (~6 Hz live telemetry & điều khiển tức thì)
 #define NVS_NAMESPACE_BUOY        "chemstation"
 #define NVS_NAMESPACE_GCS         "chem_gcs"
 
-// Ngưỡng bảo vệ pin đa tầng theo từng cell (tự nhận diện 1S/2S/3S) — chống chai/cháy nổ/sập nguồn LiPo
+// Ngưỡng bảo vệ pin đa tầng theo từng cell (tự nhận diện 1S/2S/3S/4S) — chống chai/cháy nổ/sập nguồn LiPo
 #define BAT_CELL_LOW_V            3.35f
 #define BAT_CELL_TIER1_WARN_V     3.40f   // Tier 1: Cảnh báo & giới hạn công suất động cơ (3S ~ 10.20V)
 #define BAT_CELL_TIER2_RTH_V      3.26f   // Tier 2: Tự hành quay về Home GPS trước khi cạn pin (3S ~ 9.78V)
 #define BAT_CELL_TIER3_CUTOFF_V   3.15f   // Tier 3: Cắt khẩn cấp động cơ & tời, giữ nguồn 3.3V cho LoRa/GPS (3S ~ 9.45V)
 #define BAT_CELL_CRITICAL_V       3.10f   // Tier 4: Ngưỡng Deep Sleep tự ngắt toàn bộ mạch (3S ~ 9.30V)
+#define BAT_CELL_SOLAR_WAKE_V     3.35f   // Ngưỡng cell tối thiểu mới cho phép thức dậy sau Deep Sleep khi sạc Solar
 #define BAT_TIER2_RTH_HOLD_MS     4000UL  // Duy trì điện áp thấp 4s mới kích hoạt RTH (tránh sụt áp tức thời do đề pa)
 #define BAT_TIER3_CUTOFF_HOLD_MS  2000UL  // Duy trì 2s để cắt toàn bộ tải động lực
+#define BAT_TIER3_RECOVER_HOLD_MS 6000UL  // Chờ ổn định 6s mới mở lại động cơ (Solar Hysteresis chống sập nguồn lặp)
 #define BAT_DEEP_SLEEP_HOLD_MS    20000UL
 #define BAT_DEEP_SLEEP_SEC        60ULL
+#define BAT_DEEP_SLEEP_SOLAR_SEC  300ULL  // Ngủ sâu 5 phút nếu pin vẫn chưa được Solar sạc hồi
 
-// ---- Cấu hình Sóng LoRa Ra-02 (SX1278 433MHz) ----
+// Phân tầng tiết kiệm điện thông minh theo SOC % (Coulomb + Áp Cell)
+#define BAT_SOC_CAM_CUTOFF_PCT    30     // Dưới 30%: Ngắt nguồn ESP32-CAM, giới hạn ga 60% PWM, giãn chu kỳ 4G
+#define BAT_SOC_FORCE_RTH_PCT     20     // Dưới 20%: Tự động thu tời lên đỉnh & kích hoạt Return-to-Home (RTH)
+#define BAT_NOMINAL_CAPACITY_MAH  5200.0f // Dung lượng chuẩn pack pin 3S 2P 18650 (mAh)
+
+// ---- Cấu hình Cảm biến khoảng cách & Tránh vật cản ----
+#define OBSTACLE_WARN_CM          150.0f  // Cảnh báo & giảm tốc khi gặp vật cản <= 1.5m
+#define OBSTACLE_STOP_CM          60.0f   // Phanh/Né vật cản tự động khi <= 0.6m
+
+// ---- Cấu hình Sóng LoRa Ra-02 (SX1278 433MHz Tốc Độ Siêu Cao + Tầm Xa 5 Cấp) ----
 #define LORA_FREQ_HZ              433E6
-#define LORA_SYNC_WORD            0x12  // Chuẩn Semtech Private LoRa (tránh mất đồng bộ giải điều chế của SX1278)
-#define LORA_TX_POWER_DBM         17    // 17 dBm (50mW) - Tránh bão hòa LNA cự ly gần & tiết kiệm pin
-#define LORA_SF                   7
-#define LORA_BW_HZ                125E3
+#define LORA_SYNC_WORD            0x12    // Chuẩn Semtech Private LoRa (tránh mất đồng bộ giải điều chế của SX1278)
+#define LORA_TX_POWER_DBM         20      // 20 dBm (+100mW PA_BOOST + PA_DAC 0x87 + OCP 160mA) tối đa công suất phát
+#define LORA_SF                   7       // SF7 Turbo mặc định (~44ms Time-on-Air @ BW500kHz, phản hồi ~6Hz!)
+#define LORA_CR                   5       // Coding Rate 4/5 tốc độ cao nhất
+#define LORA_PREAMBLE_LEN         6       // Preamble 6 ký tự (giảm overhead khóa khung nhanh tối đa)
+#define LORA_BW_HZ                500E3   // BW 500kHz (~21.9 kbps): tốc độ tối đa SX1278 + bù Errata 2.1 (reg 0x36/0x3A)
+#define LORA_LBT_TIMEOUT_MS       180UL   // Chờ Listen-Before-Talk tối đa 180ms cho luồng Turbo
+#define LORA_TX_DONE_TIMEOUT_MS   1850UL  // Timeout TX_DONE 1850ms an toàn ngay cả khi chuyển sang SF9/SF10
+#define LORA_SPI_FREQ_USV_HZ      4000000UL // 4MHz SPI ESP32-S3 -> nạp/đọc FIFO SX1278 nhanh gấp 4 lần
+#define LORA_SPI_FREQ_GCS_HZ      4000000UL // 4MHz VSPI Trạm bờ dùng chung bus ổn định với TFT ST7789/ILI9342
+#define LORA_DEFAULT_PROFILE      0       // 0 = TURBO MAX (SF7 / 500kHz / 160ms)
+
+struct LoraProfileDef {
+  uint8_t  sf;
+  uint8_t  cr;
+  uint8_t  preamble;
+  uint32_t bwHz;
+  uint16_t txIntervalMs;
+  uint16_t txDoneTimeoutMs;
+};
+
+inline LoraProfileDef getLoraProfileDef(uint8_t profileIdx) {
+  switch (profileIdx) {
+    case 1:  return {7,  5, 8,  250000UL, 320,  950};  // FAST 250k (~10.9 kbps, ToA ~88ms, ~3 Hz)
+    case 2:  return {8,  5, 10, 125000UL, 1100, 1400}; // BALANCED 125k (tầm xa cân bằng)
+    case 3:  return {9,  6, 12, 125000UL, 1800, 2200}; // LONG RANGE (-129 dBm)
+    case 4:  return {10, 6, 12, 125000UL, 4500, 3800}; // EXTREME (-132 dBm + LowDataRateOptimize)
+    case 0:
+    default: return {LORA_SF, LORA_CR, LORA_PREAMBLE_LEN, (uint32_t)LORA_BW_HZ, (uint16_t)LORA_DEFAULT_TX_INTERVAL_MS, 800}; // TURBO MAX SF7/BW500
+  }
+}
 
 // ---- Thời gian Fail-safe & Chuyển mạch 4G (Dual-Link Fallback) ----
-#define FAILSAFE_TIMEOUT_MS              2200UL  // Quá 2.2s mất lệnh điều khiển -> Phao tự dừng động cơ tránh va chạm
-#define FAILSAFE_RADIO_BLACKOUT_RTH_MS   25000UL // Quá 25s mất sóng LoRa kéo dài -> Tự động Return-To-Home GPS
+#define FAILSAFE_TIMEOUT_MS              2800UL  // Quá 2.8s mất lệnh điều khiển -> Phao tự dừng động cơ tránh va chạm
+#define FAILSAFE_RADIO_BLACKOUT_RTH_MS   30000UL // Quá 30s mất sóng LoRa kéo dài -> Thu tời & tự động Return-To-Home GPS
 #define LORA_FALLBACK_4G_MS              5000UL  // Quá 5.0s mất sóng LoRa -> Tự động bật 4G Fallback
 
-// ---- Cấu hình mặc định Google Sheets Web App & Wi-Fi ----
-#define DEFAULT_GOOGLE_SCRIPT_URL "https://script.google.com/macros/s/AKfycbzcdsFjdE1jkOlEQcafJ4BhnYB4wLumgYNlLkmcj7EeUUatMWIqFr6OJZfGpW2uuB1hZg/exec"
+// ---- Cấu hình Tri-Link Auto-Handover (Wi-Fi 20Hz <-> LoRa ADR <-> SIM 4G LTE Turbo) ----
+#define TRI_LINK_UDP_PORT                4210
+#define TRI_LINK_WIFI_TIMEOUT_MS         1500UL  // Qua 1.5s mat UDP Wi-Fi -> chuyen ngay sang LoRa RF
+#define TRI_LINK_WIFI_RSSI_DROP          (-84)   // Nguong ha cap Wi-Fi -> LoRa (tre 1.5s chong nhap nhom)
+#define TRI_LINK_WIFI_RSSI_JOIN          (-76)   // Nguong hoi phuc Wi-Fi Direct 20Hz (hysteresis 8dB)
+#define TRI_LINK_LORA_STANDBY_MS         2500UL  // Chu ky giu nhip am ap LoRa khi dang chay Wi-Fi 20Hz
+#define TRI_LINK_SIM4G_TURBO_MS          2500UL  // Chu ky day song song SIM 4G LTE Turbo
+#define GCS_AP_DEFAULT_SSID              "ChemStation-AI-GCS"
+#define GCS_AP_GATEWAY_IP_STR            "192.168.4.1"
+
+// ---- Cấu hình mặc định Google Sheets Web App & Wi-Fi (nạp từ usv_secrets.h nếu có) ----
+#ifdef SECRET_GOOGLE_SCRIPT_URL
+  #define DEFAULT_GOOGLE_SCRIPT_URL SECRET_GOOGLE_SCRIPT_URL
+#else
+  #define DEFAULT_GOOGLE_SCRIPT_URL ""
+#endif
 // B-03: Không lưu cứng Discord Webhook token thật trong mã nguồn (nạp qua NVS hoặc biến môi trường)
 #define DEFAULT_DISCORD_WEBHOOK_URL ""
-#define DEFAULT_STA_WIFI_SSID     "Mang bao tri"
-#define DEFAULT_STA_WIFI_PASS     "mangnhabiloi"
-#define DEFAULT_AP_WIFI_PASS      "ChemStation2026"
-#define DEFAULT_GCS_ADMIN_TOKEN   "chemstation2026"
+#ifdef SECRET_STA_WIFI_SSID
+  #define DEFAULT_STA_WIFI_SSID     SECRET_STA_WIFI_SSID
+#else
+  #define DEFAULT_STA_WIFI_SSID     ""
+#endif
+#ifdef SECRET_STA_WIFI_PASS
+  #define DEFAULT_STA_WIFI_PASS     SECRET_STA_WIFI_PASS
+#else
+  #define DEFAULT_STA_WIFI_PASS     ""
+#endif
+#ifdef SECRET_AP_WIFI_PASS
+  #define DEFAULT_AP_WIFI_PASS      SECRET_AP_WIFI_PASS
+#else
+  #define DEFAULT_AP_WIFI_PASS      "ChemStation2026"
+#endif
+#ifdef SECRET_GCS_ADMIN_TOKEN
+  #define DEFAULT_GCS_ADMIN_TOKEN   SECRET_GCS_ADMIN_TOKEN
+#else
+  #define DEFAULT_GCS_ADMIN_TOKEN   ""
+#endif
+#define USV_OTA_WIFI_SSID         "ChemStation-USV-OTA"
+#define USV_OTA_MDNS_HOST         "usv-buoy"
+#define OTA_ARDUINO_PORT          3232
 #define GSHEETS_PUSH_INTERVAL_MS  5000UL  // Chu kỳ tự động đẩy dữ liệu liên tục lên Cloud/Web (5 giây)
 #define SIM_APN                   "v-internet"
 
@@ -67,6 +143,7 @@ enum WinchCmdCode : int {
   WINCH_CMD_HEADING_HOLD_ON  = 4, // Bật Autopilot PID khóa hướng la bàn hiện tại
   WINCH_CMD_HEADING_HOLD_OFF = 5, // Tắt Autopilot PID giữ hướng
   WINCH_CMD_SET_HOME_GPS     = 6, // Lưu vị trí Neo gốc (Home Point GPS)
+  WINCH_CMD_WINCH_STOP_MANUAL= 7, // Dừng tời thủ công (hủy giữ thu tời về Home mà không dừng động cơ đẩy)
   WINCH_CMD_EMERGENCY_STOP   = 8, // Phanh điện từ L298N khẩn cấp & thu lồng về Home
   WINCH_CMD_TARE_IMU         = 9, // Cân bằng góc nghiêng 0.0° (Tare MPU6050) từ xa
   WINCH_CMD_GOTO_HOME        = 10, // Tự hành quay về điểm Neo Home GPS (Autopilot + GPS)
@@ -81,7 +158,64 @@ enum WinchCmdCode : int {
   WINCH_CMD_CLEAN_SENSOR     = 19, // P3-3.3: Sục rửa đầu dò tự động 30s không chặn (Non-blocking FSM)
   WINCH_CMD_CALIB_PH_2PT     = 20, // H-09: Hiệu chuẩn pH 2 điểm chuẩn 4.01 & 6.86/7.00
   WINCH_CMD_SET_DP_RADIUS    = 21, // S-07: Đặt bán kính Neo Ảo DP (trường M = bán kính * 10, vd 20 -> 2.0m)
-  WINCH_CMD_SET_TX_INTERVAL  = 22  // S-06: Đặt chu kỳ phát LoRa Telemetry (trường M = ms, 500..5000ms)
+  WINCH_CMD_SET_TX_INTERVAL  = 22, // S-06: Đặt chu kỳ phát LoRa Telemetry (trường M = ms, 500..5000ms)
+  WINCH_CMD_OBSTACLE_AVOID_ON  = 23, // Bật né vật cản tự động bằng cảm biến khoảng cách
+  WINCH_CMD_OBSTACLE_AVOID_OFF = 24, // Tắt né vật cản tự động
+  WINCH_CMD_SIREN_OFF          = 25, // Tắt còi hú khẩn cấp từ xa
+  WINCH_CMD_LORA_PING          = 26, // Gửi xung Ping đo độ trễ RTT LoRa 2 chiều
+  WINCH_CMD_SET_BAT_CELLS      = 27, // Khóa số cell pin (M = 0: Tự động, 1..4: 1S..4S)
+  WINCH_CMD_SET_SOLAR_ECO      = 28, // Bật/Tắt chế độ tiết kiệm năng lượng Solar Eco (M = 1: Bật, 0: Tắt)
+  WINCH_CMD_WIFI_OTA_ON        = 29, // Bật Wi-Fi OTA trên Phao USV từ xa qua LoRa
+  WINCH_CMD_WIFI_OTA_OFF       = 30, // Tắt Wi-Fi OTA trên Phao USV để tiết kiệm pin
+  WINCH_CMD_SET_MAG_MOUNT      = 31, // Kiểu lắp La bàn GY-271 (M=0..4, M=10: Đảo chiều xoay Dọc/Pins Up-Down)
+  WINCH_CMD_MAG_ALIGN_NORTH    = 32, // Chuẩn 0° Bắc thật theo hướng Mũi Phao hiện tại (khớp góc lắp dọc/xoay)
+  WINCH_CMD_CAL_MAG_SPIN       = 33, // Tự quét 360° 12s: nhận diện trục dọc + chiều xoay qua Gyro + Hard/Soft-Iron NVS
+  WINCH_CMD_SIREN_PATTERN      = 34, // Phát kiểu còi (m=0..11, 98:Im lặng Stealth, 99:Bật âm tự động)
+  WINCH_CMD_LORA_TX_PWR        = 35, // Điều chỉnh công suất phát LoRa PA_BOOST từ xa (m = 10..20 dBm)
+  WINCH_CMD_WP_ABORT           = 36, // Hủy nhiệm vụ khảo sát lưới Lawnmower Waypoint hiện tại
+  WINCH_CMD_LORA_PROFILE       = 37, // Đổi cấu hình sóng LoRa (m=0:SF7/500kHz Turbo, 1:SF7/250kHz, 2:SF8/125kHz, 3:SF9, 4:SF10)
+  WINCH_CMD_SIM4G_TURBO        = 38, // Bật/Tắt tăng tốc song song SIM 4G LTE Turbo (m=1: Bật, 0: Tắt)
+  WINCH_CMD_WIFI_LINK_MODE     = 39  // Chế độ Tri-Link (m=0: Auto Wi-Fi/LoRa/4G, 1: Ưu tiên Wi-Fi, 2: Chỉ LoRa/4G)
+};
+
+enum ActiveLinkTier : uint8_t {
+  LINK_NONE        = 0,
+  LINK_WIFI_DIRECT = 1,
+  LINK_LORA_RF     = 2,
+  LINK_SIM4G_LTE   = 3,
+  LINK_HYBRID_4G   = 4
+};
+
+enum TriLinkMode : uint8_t {
+  TRILINK_AUTO      = 0,
+  TRILINK_WIFI_PREF = 1,
+  TRILINK_LORA_ONLY = 2
+};
+
+inline const char* getActiveLinkTierName(uint8_t tier) {
+  switch (tier) {
+    case LINK_WIFI_DIRECT: return "WIFI_20HZ";
+    case LINK_LORA_RF:     return "LORA_RF";
+    case LINK_SIM4G_LTE:   return "SIM4G_LTE";
+    case LINK_HYBRID_4G:   return "HYBRID_4G";
+    default:               return "NONE";
+  }
+}
+
+// Kịch bản Còi Buzzer / Loa Phóng Thanh Non-blocking
+enum SirenPattern : uint8_t {
+  SIREN_PAT_OFF          = 0,
+  SIREN_PAT_FIND_BUOY    = 1, // 3 bíp ngắn + chớp LED Trắng định vị ban đêm/sương mù (lặp mỗi 3s)
+  SIREN_PAT_SOS          = 2, // Tín hiệu Morse chuẩn ... --- ... + chớp LED cứu nạn
+  SIREN_PAT_OBSTACLE     = 3, // 2 bíp cảnh báo vật cản gần (<= 60 cm)
+  SIREN_PAT_LOW_BAT      = 4, // 1 bíp chậm cảnh báo pin yếu (< 30%)
+  SIREN_PAT_ANCHOR_DRIFT = 5, // 4 bíp gấp cảnh báo trôi Neo Ảo
+  SIREN_PAT_ACK          = 6, // 2 bíp xác nhận lưu Home / Chạm đáy / Thu tời / Hiệu chuẩn
+  SIREN_PAT_CONTINUOUS   = 7, // Hú liên tục tối đa 60s
+  SIREN_PAT_LEAK_ALARM   = 8, // Báo động rò rỉ nước vào khoang IP67 khẩn cấp
+  SIREN_PAT_MISSION_DONE = 9, // Nhạc 3 nốt báo hoàn thành Auto 3 tầng / Lưới Grid / Về Home
+  SIREN_PAT_WATER_ALARM  = 10,// 3 bíp cao báo ô nhiễm nước QCVN Mức D / Bất thường RTCA
+  SIREN_PAT_LOST_LINK    = 11 // 2 bíp dài định kỳ báo mất sóng LoRa khi đang tự quay về bờ
 };
 
 // Cấp tốc độ điều khiển Joystick (Speed Gear Mode) cho mạch động cơ L298N
@@ -132,28 +266,61 @@ enum SystemFlags2 : uint16_t {
   FLAG2_HEADING_HOLD  = 0x0200, // Đang kích hoạt Autopilot PID khóa hướng la bàn
   FLAG2_DEPTH_REAL_MS5837 = 0x0400, // Độ sâu đo bằng cảm biến thủy tĩnh MS5837 thật (I2C 0x76)
   FLAG2_DEPTH_REAL_ENCODER= 0x0800, // Độ sâu đo bằng encoder từ tính AS5600 đếm vòng thật (I2C 0x36)
-  FLAG2_DEPTH_ESTIMATED   = 0x1000  // Độ sâu ước tính qua thời gian chạy tời & CT1/CT2
+  FLAG2_DEPTH_ESTIMATED   = 0x1000, // Độ sâu ước tính qua thời gian chạy tời & CT1/CT2
+  FLAG2_OBSTACLE_ALERT    = 0x2000, // Phát hiện vật cản phía trước qua cảm biến khoảng cách
+  FLAG2_SOLAR_CHARGING    = 0x4000, // Mạch pin mặt trời đang nạp năng lượng vào hệ thống
+  FLAG2_BOOST_OK          = 0x8000  // Mạch tăng áp (Boost Converter) hoạt động ổn định
 };
 
 #define MS5837_I2C_ADDR       0x76 // Cảm biến áp suất nước MS5837
 #define AS5600_I2C_ADDR       0x36 // Encoder góc từ tính AS5600
+#define VL53L0X_I2C_ADDR      0x29 // Cảm biến khoảng cách Laser ToF VL53L0X
+#define INA219_SOLAR_I2C_ADDR 0x40 // Cảm biến áp/dòng/công suất Pin Mặt Trời INA219
+#define INA219_BOOST_I2C_ADDR 0x41 // Cảm biến áp/dòng đầu ra Mạch Tăng Áp INA219
+#define ADS1115_I2C_ADDR      0x48 // Bộ chuyển đổi ADC 16-bit I2C ADS1115 (chống phi tuyến & cách ly vòng đất)
 
 
-// Bitmask 11 linh kiện phần cứng độc lập trên Phao ESP32-S3 (Tuyệt đối không gộp ảo!)
+// Bitmask 14 linh kiện phần cứng độc lập trên Phao ESP32-S3 (Tuyệt đối không gộp ảo!)
 enum HardwareHealthBits : uint16_t {
-  HW_OK_DS18B20 = (1U << 0),  // 0x001: Cảm biến nhiệt độ nước DS18B20 (GPIO 6)
-  HW_OK_PH      = (1U << 1),  // 0x002: Cảm biến độ pH (GPIO 7)
-  HW_OK_TDS     = (1U << 2),  // 0x004: Cảm biến tổng khoáng TDS (GPIO 4)
-  HW_OK_NTU     = (1U << 3),  // 0x008: Cảm biến độ đục NTU (GPIO 5)
-  HW_OK_ACS712  = (1U << 4),  // 0x010: Cảm biến dòng điện ACS712 20A (GPIO 8)
-  HW_OK_BAT3S   = (1U << 5),  // 0x020: Mạch đo áp Pin 3S (GPIO 3)
-  HW_OK_MPU6050 = (1U << 6),  // 0x040: Cảm biến góc nghiêng 6 trục MPU6050 (I2C 0x68)
-  HW_OK_GY271   = (1U << 7),  // 0x080: La bàn số GY-271 / QMC5883L (I2C 0x0D)
-  HW_OK_LORA    = (1U << 8),  // 0x100: Module thu phát LoRa Ra-02 433MHz (SPI NSS=15)
-  HW_OK_SIM4G   = (1U << 9),  // 0x200: Module 4G LTE SIM A7680C (UART2 GPIO 41/42)
-  HW_OK_GPS     = (1U << 10)  // 0x400: Module định vị vệ tinh GPS NEO-6M (UART1 GPIO 17/18)
+  HW_OK_DS18B20 = (1U << 0),  // 0x0001: Cảm biến nhiệt độ nước DS18B20 (GPIO 6)
+  HW_OK_PH      = (1U << 1),  // 0x0002: Cảm biến độ pH (GPIO 7)
+  HW_OK_TDS     = (1U << 2),  // 0x0004: Cảm biến tổng khoáng TDS (GPIO 4)
+  HW_OK_NTU     = (1U << 3),  // 0x0008: Cảm biến độ đục NTU (GPIO 5)
+  HW_OK_ACS712  = (1U << 4),  // 0x0010: Cảm biến dòng điện ACS712 20A (GPIO 8)
+  HW_OK_BAT3S   = (1U << 5),  // 0x0020: Mạch đo áp Pin 3S (GPIO 3)
+  HW_OK_MPU6050 = (1U << 6),  // 0x0040: Cảm biến góc nghiêng 6 trục MPU6050 (I2C 0x68)
+  HW_OK_GY271   = (1U << 7),  // 0x0080: La bàn số GY-271 / QMC5883L (I2C 0x0D)
+  HW_OK_LORA    = (1U << 8),  // 0x0100: Module thu phát LoRa Ra-02 433MHz (SPI NSS=15)
+  HW_OK_SIM4G   = (1U << 9),  // 0x0200: Module 4G LTE SIM A7680C (UART2 GPIO 41/42)
+  HW_OK_GPS     = (1U << 10), // 0x0400: Module định vị vệ tinh GPS NEO-6M (UART1 GPIO 17/18)
+  HW_OK_DIST    = (1U << 11), // 0x0800: Cảm biến khoảng cách (3x HC-SR04 TRIG=35 ECHO=36/37/47 hoặc VL53L0X I2C 0x29)
+  HW_OK_SOLAR   = (1U << 12), // 0x1000: Mạch chuyển đổi Pin Mặt Trời (INA219 0x40 / Dòng nạp)
+  HW_OK_BOOST   = (1U << 13)  // 0x2000: Mạch Tăng Áp DC-DC (INA219 0x41 / ADC)
 };
-#define HW_TOTAL_COMPONENTS 11
+#define HW_TOTAL_COMPONENTS 14
+
+// Cờ chẩn đoán trạng thái bo mạch ESP32-S3 truyền trong trường #45
+enum UsvBoardDiagFlags : uint8_t {
+  USV_BFLAG_WIFI_OTA_ON      = 0x01,
+  USV_BFLAG_OBS_AVOID        = 0x02,
+  USV_BFLAG_SOLAR_ECO        = 0x04,
+  USV_BFLAG_LEAK_ALERT       = 0x08, // Rò nước vào khoang điện tử IP67
+  USV_BFLAG_CAM_CUTOFF       = 0x10, // Đã ngắt nguồn ESP32-CAM tiết kiệm điện (<30% SOC / Rò nước)
+  USV_BFLAG_GRID_ACTIVE      = 0x20, // Đang tự hành khảo sát lưới Lawnmower Grid
+  USV_BFLAG_BLACKBOX_PENDING = 0x40, // Có dữ liệu hộp đen LittleFS chờ đồng bộ bù
+  USV_BFLAG_ADS1115_ACTIVE   = 0x80  // Đang đọc cảm biến nước qua ADC 16-bit ADS1115 (I2C 0x48)
+};
+
+enum PowerSystemState : uint8_t {
+  PWR_NORMAL         = 0,
+  PWR_SOLAR_CHARGING = 1,
+  PWR_SOLAR_FLOAT    = 2,
+  PWR_BOOST_ACTIVE   = 3,
+  PWR_SOLAR_ECO      = 4,
+  PWR_TIER2_RTH      = 5,
+  PWR_TIER3_CUTOFF   = 6,
+  PWR_OBSTACLE_AVOID = 7
+};
 
 // Cấu trúc lưu mẫu đo từng tầng nước (Mặt 0.3m - Giữa 1.0m - Đáy 1.8m)
 struct WaterLayerSample {
@@ -219,14 +386,28 @@ inline float mapJoystickAxisExpo(float currentMv, float centerMv, float minMv, f
   return (1.0f - expoFactor) * norm + expoFactor * (norm * norm * norm);
 }
 
+inline float wrapAngle180(float deg) {
+  if (!isfinite(deg)) return 0.0f;
+  float a = fmodf(deg, 360.0f);
+  if (a > 180.0f)  a -= 360.0f;
+  if (a < -180.0f) a += 360.0f;
+  return a;
+}
+
+inline float wrapAngle360(float deg) {
+  if (!isfinite(deg)) return 0.0f;
+  float a = fmodf(deg, 360.0f);
+  if (a < 0.0f) a += 360.0f;
+  return a;
+}
+
 inline float calcHeadingShortestError(float targetDeg, float currentDeg) {
-  float err = targetDeg - currentDeg;
-  while (err > 180.0f)  err -= 360.0f;
-  while (err < -180.0f) err += 360.0f;
-  return err;
+  if (!isfinite(targetDeg) || !isfinite(currentDeg)) return 0.0f;
+  return wrapAngle180(targetDeg - currentDeg);
 }
 
 inline float calcGpsDistanceMeters(double lat1, double lon1, double lat2, double lon2) {
+  if (!isfinite(lat1) || !isfinite(lon1) || !isfinite(lat2) || !isfinite(lon2)) return 0.0f;
   if ((lat1 == 0.0 && lon1 == 0.0) || (lat2 == 0.0 && lon2 == 0.0)) return 0.0f;
   const double R = 6371000.0;
   double dLat = (lat2 - lat1) * 0.017453292519943295;
@@ -234,20 +415,21 @@ inline float calcGpsDistanceMeters(double lat1, double lon1, double lat2, double
   double a = sin(dLat * 0.5) * sin(dLat * 0.5) +
              cos(lat1 * 0.017453292519943295) * cos(lat2 * 0.017453292519943295) *
              sin(dLon * 0.5) * sin(dLon * 0.5);
+  a = constrain(a, 0.0, 1.0);
   double c = 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
-  return (float)(R * c);
+  return isfinite(c) ? (float)(R * c) : 0.0f;
 }
 
 // Góc phương vị (0..360°) từ điểm 1 -> điểm 2, dùng cho Autopilot quay về Home GPS
 inline float calcGpsBearingDegrees(double lat1, double lon1, double lat2, double lon2) {
+  if (!isfinite(lat1) || !isfinite(lon1) || !isfinite(lat2) || !isfinite(lon2)) return 0.0f;
   if ((lat1 == 0.0 && lon1 == 0.0) || (lat2 == 0.0 && lon2 == 0.0)) return 0.0f;
   double dLon = (lon2 - lon1) * 0.017453292519943295;
   double y = sin(dLon) * cos(lat2 * 0.017453292519943295);
   double x = cos(lat1 * 0.017453292519943295) * sin(lat2 * 0.017453292519943295) -
              sin(lat1 * 0.017453292519943295) * cos(lat2 * 0.017453292519943295) * cos(dLon);
   float bearing = (float)(atan2(y, x) * 57.29577951308232);
-  if (bearing < 0.0f) bearing += 360.0f;
-  return bearing;
+  return wrapAngle360(bearing);
 }
 
 // Sao chép chuỗi an toàn, luôn đảm bảo kết thúc bằng '\0'
@@ -270,6 +452,41 @@ inline bool isValidGoogleScriptUrl(const char* url) {
 // =========================================================================
 // 4. BẢO MẬT GÓI TIN: KEYED CRC-8 (*XX) & HMAC-SHA256
 // =========================================================================
+inline void chemJsonEscapeInto(char* out, size_t outLen, const char* in) {
+  if (!out || outLen == 0) return;
+  size_t o = 0;
+  for (size_t i = 0; in && in[i] != '\0' && (o + 3) < outLen; i++) {
+    unsigned char c = (unsigned char)in[i];
+    if (c == '"' || c == '\\') {
+      out[o++] = '\\';
+      out[o++] = (char)c;
+    } else if (c == '\n') {
+      out[o++] = '\\'; out[o++] = 'n';
+    } else if (c == '\r') {
+      out[o++] = '\\'; out[o++] = 'r';
+    } else if (c == '\t') {
+      out[o++] = '\\'; out[o++] = 't';
+    } else if (c >= 0x20) {
+      out[o++] = (char)c;
+    }
+  }
+  out[o] = '\0';
+}
+
+inline bool chemConstTimeEq(const char* a, const char* b) {
+  if (!a || !b) return false;
+  size_t la = strlen(a);
+  size_t lb = strlen(b);
+  size_t maxLen = (la > lb) ? la : lb;
+  uint8_t diff = (uint8_t)(la ^ lb);
+  for (size_t i = 0; i < maxLen; i++) {
+    uint8_t ca = (i < la) ? (uint8_t)a[i] : 0;
+    uint8_t cb = (i < lb) ? (uint8_t)b[i] : 0;
+    diff |= (uint8_t)(ca ^ cb);
+  }
+  return diff == 0;
+}
+
 inline uint8_t calcKeyedCRC8(const char* data, size_t len) {
   uint8_t crc = LORA_SECRET_CRC_SALT;
   for (size_t i = 0; i < len; i++) {
@@ -282,53 +499,134 @@ inline uint8_t calcKeyedCRC8(const char* data, size_t len) {
   return crc;
 }
 
-static const uint8_t CHEM_HMAC_KEY[16] = {
-  'C','h','e','m','S','t','a','t','i','o','n','-','2','0','2','6'
-};
+#ifdef SECRET_CHEM_HMAC_KEY
+  static const char* const CHEM_HMAC_KEY_STR = SECRET_CHEM_HMAC_KEY;
+#else
+  #ifdef CHEM_RELEASE_BUILD
+    #error "CHEM_RELEASE_BUILD requires SECRET_CHEM_HMAC_KEY in usv_secrets.h!"
+  #endif
+  static const char* const CHEM_HMAC_KEY_STR = "ChemStation-2026";
+#endif
 
 inline uint32_t chemHmac32(const char* data, size_t len) {
   uint8_t out[32];
   const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  mbedtls_md_hmac(info, CHEM_HMAC_KEY, sizeof(CHEM_HMAC_KEY),
+  mbedtls_md_hmac(info, (const unsigned char*)CHEM_HMAC_KEY_STR, strlen(CHEM_HMAC_KEY_STR),
                   (const unsigned char*)data, len, out);
   return ((uint32_t)out[0] << 24) | ((uint32_t)out[1] << 16) |
          ((uint32_t)out[2] << 8)  |  (uint32_t)out[3];
 }
 
+// Ký gói RF/4G: <payload> -> <payload>~<seq>:<8hex>*<CRC8>
+inline bool chemSignRfPacket(char* pkt, size_t cap, uint32_t seq) {
+  if (!pkt || cap < 24) return false;
+  size_t baseLen = strlen(pkt);
+  if (baseLen == 0) return false;
+  int n1 = snprintf(pkt + baseLen, cap - baseLen, "~%lu", (unsigned long)seq);
+  if (n1 <= 0 || baseLen + (size_t)n1 >= cap) return false;
+  size_t msgLen = baseLen + (size_t)n1;
+  uint32_t mac = chemHmac32(pkt, msgLen);
+  int n2 = snprintf(pkt + msgLen, cap - msgLen, ":%08lX", (unsigned long)mac);
+  if (n2 <= 0 || msgLen + (size_t)n2 >= cap) return false;
+  size_t signedLen = msgLen + (size_t)n2;
+  uint8_t crc = calcKeyedCRC8(pkt, signedLen);
+  int n3 = snprintf(pkt + signedLen, cap - signedLen, "*%02X", crc);
+  if (n3 <= 0 || signedLen + (size_t)n3 >= cap) return false;
+  return true;
+}
+
+// Xác thực *CRC8, HMAC-32 và chống phát lại (anti-replay) theo thứ tự ~<seq>:<8hex>*<CRC8>, sau đó cắt hậu tố
+inline bool chemVerifyAndStripRfPacket(char* pkt, uint32_t* lastValidSeq, bool allowIdleBootReset = false) {
+  if (!pkt || pkt[0] == '\0') return false;
+  char* starPtr = strrchr(pkt, '*');
+  if (!starPtr || !isxdigit((unsigned char)starPtr[1]) || !isxdigit((unsigned char)starPtr[2]) || starPtr[3] != '\0') {
+    return false;
+  }
+  size_t crcPayloadLen = (size_t)(starPtr - pkt);
+  uint8_t expectedCrc = calcKeyedCRC8(pkt, crcPayloadLen);
+  uint8_t rxCrc = (uint8_t)strtoul(starPtr + 1, nullptr, 16);
+  if (expectedCrc != rxCrc) return false;
+  *starPtr = '\0';
+
+  char* tildePtr = strrchr(pkt, '~');
+  if (!tildePtr || tildePtr == pkt) return false;
+  char* colonPtr = strchr(tildePtr + 1, ':');
+  if (!colonPtr || colonPtr == tildePtr + 1) return false;
+
+  // Kiểm tra seq chỉ gồm chữ số thập phân
+  for (const char* p = tildePtr + 1; p < colonPtr; p++) {
+    if (!isdigit((unsigned char)*p)) return false;
+  }
+  // Kiểm tra đúng 8 ký tự hex HMAC
+  if (strlen(colonPtr + 1) != 8) return false;
+  for (int i = 1; i <= 8; i++) {
+    if (!isxdigit((unsigned char)colonPtr[i])) return false;
+  }
+
+  uint32_t rxSeq = (uint32_t)strtoul(tildePtr + 1, nullptr, 10);
+  if (rxSeq == 0) return false;
+
+  uint32_t expectedMac = chemHmac32(pkt, (size_t)(colonPtr - pkt));
+  char expectedHex[9], rxHex[9];
+  snprintf(expectedHex, sizeof(expectedHex), "%08lX", (unsigned long)expectedMac);
+  for (int i = 0; i < 8; i++) rxHex[i] = (char)toupper((unsigned char)colonPtr[1 + i]);
+  rxHex[8] = '\0';
+  if (!chemConstTimeEq(expectedHex, rxHex)) return false;
+
+  if (lastValidSeq != nullptr) {
+    bool bootResetOk = allowIdleBootReset && (rxSeq <= 3) && (*lastValidSeq > 0UL);
+    if (rxSeq <= *lastValidSeq && !bootResetOk) return false;
+    *lastValidSeq = rxSeq;
+  }
+
+  *tildePtr = '\0'; // Strip ~seq:hmac leaving clean payload
+  return true;
+}
+
 // =========================================================================
 // 5. ĐO PIN CHÍNH XÁC (1S / 2S / 3S AUTO-CELL) & TÍNH CHỈ SỐ NƯỚC THỰC TẾ
 // =========================================================================
-// Tự động nhận diện số cell (1S: 2.8..4.35V | 2S: 5.8..8.7V | 3S: >= 8.8V)
-inline int calcBatteryCellCount(float volt) {
-  if (volt <= 0.0f)       return 0;
-  if (volt <= 4.45f)      return 1;
-  if (volt <= 8.75f)      return 2;
-  return 3;
+// Tự động nhận diện số cell (1S: <=4.55V | 2S: <=8.65V | 3S: <=12.95V | 4S: >12.95V)
+// Hỗ trợ ngưỡng sạc Solar Float và ép số cell thủ công (forcedCells = 1..4)
+inline int calcBatteryCellCount(float volt, uint8_t forcedCells = 0) {
+  if (!isfinite(volt) || volt <= 0.0f) return 0;
+  if (forcedCells >= 1 && forcedCells <= 4) return (int)forcedCells;
+  if (volt <= 4.55f)  return 1;
+  if (volt <= 8.65f)  return 2;
+  if (volt <= 12.95f) return 3;
+  return 4;
 }
 
-inline float calcBatteryCellVolt(float volt) {
-  int cells = calcBatteryCellCount(volt);
+inline float calcBatteryCellVolt(float volt, uint8_t forcedCells = 0) {
+  int cells = calcBatteryCellCount(volt, forcedCells);
   return (cells > 0) ? (volt / (float)cells) : 0.0f;
 }
 
 // Pin yếu thực sự (đã cắm pin và điện áp mỗi cell dưới ngưỡng)
-inline bool isBatteryLow(float volt) {
+inline bool isBatteryLow(float volt, uint8_t forcedCells = 0) {
   if (volt < 1.0f) return false;
-  return calcBatteryCellVolt(volt) < BAT_CELL_LOW_V;
+  return calcBatteryCellVolt(volt, forcedCells) < BAT_CELL_LOW_V;
 }
 
 // Pin kiệt nguy cấp -> chỉ khi đó mới cho phép Deep Sleep
-inline bool isBatteryCritical(float volt) {
+inline bool isBatteryCritical(float volt, uint8_t forcedCells = 0) {
   if (volt < 1.0f) return false;
-  return calcBatteryCellVolt(volt) < BAT_CELL_CRITICAL_V;
+  return calcBatteryCellVolt(volt, forcedCells) < BAT_CELL_CRITICAL_V;
 }
 
-// Tính % Pin Li-ion chuẩn xác theo đường cong điện hóa thực tế (Hỗ trợ tự nhận diện 1S, 2S, 3S)
+// Kiểm tra điện áp đầu ra Mạch Tăng Áp Boost Converter có khỏe mạnh không
+inline bool isBoostVoltageHealthy(float boostV, float batV) {
+  if (boostV < 4.5f || boostV > 28.0f) return false;
+  if (batV >= 1.0f && boostV < batV * 0.90f) return false;
+  return true;
+}
+
+// Tính % Pin Li-ion chuẩn xác theo đường cong điện hóa thực tế (Hỗ trợ 1S, 2S, 3S, 4S)
 // Nếu chưa cắm Pin (volt < 1.0V) -> Trả về 0% (Tuyệt đối không báo ảo!)
-inline int calcBattery3SPercent(float volt) {
+inline int calcBattery3SPercent(float volt, uint8_t forcedCells = 0) {
   if (volt < 1.0f) return 0;
 
-  int cells = calcBatteryCellCount(volt);
+  int cells = calcBatteryCellCount(volt, forcedCells);
   if (cells <= 0) return 0;
 
   float v = volt / (float)cells;
@@ -461,12 +759,183 @@ inline const char* getWqiRankText(int wqi) {
   return "O NHIEM NANG!";
 }
 
-// Phân loại chất lượng nước theo Quy chuẩn Kỹ thuật Quốc gia QCVN 08:2023/BTNMT
-inline const char* getQcvn08Classification(int wqi, float ph, float tds, float ntu) {
-  if (ph <= 0.1f && tds <= 0.1f && ntu <= 0.1f) return "CHUA CAM CAM BIEN";
-  if (wqi >= 91) return "MUC A: CAP NUOC SINH HOAT";
-  if (wqi >= 76) return "MUC B: THUY SAN & NONG NGHIEP";
-  if (wqi >= 51) return "MUC C: GIAO THONG THUY";
-  if (wqi >= 26) return "MUC D: O NHIEM (CAN XL)";
-  return "MUC NGUY HAI (CAM DUNG)";
+// Mức phân hạng chất lượng nước theo QCVN 08:2023/BTNMT
+enum Qcvn08Grade : uint8_t {
+  QCVN_UNRANKED = 0,
+  QCVN_GRADE_A  = 1, // Nước chất lượng tốt — Mục đích sinh hoạt
+  QCVN_GRADE_B  = 2, // Nước chất lượng trung bình — Thủy sản & nông nghiệp
+  QCVN_GRADE_C  = 3, // Nước chất lượng xấu — Giao thông thủy & tưới tiêu hạn chế
+  QCVN_GRADE_D  = 4  // Nước ô nhiễm nặng — Cần xử lý khẩn
+};
+
+// Tính mức phân hạng tệ nhất (Worst-Parameter) chuẩn QCVN 08:2023/BTNMT
+// pH Mức A: 6.5-8.5; B-C: 6.0-8.5; D: <6.0 hoặc >8.5
+// DO Mức A: >=6.0; B: >=5.0; C: >=4.0; D: <4.0 (hoặc >=2.0/D) mg/L
+inline uint8_t calcQcvn08Grade(float ph, float doMgL, float ntu, float tds) {
+  if (ph <= 0.1f && tds <= 0.1f && ntu <= 0.1f && doMgL <= 0.1f) return QCVN_UNRANKED;
+  uint8_t worst = QCVN_GRADE_A;
+  if (ph > 0.1f) {
+    if (ph < 6.0f || ph > 8.5f)        worst = max<uint8_t>(worst, QCVN_GRADE_D);
+    else if (ph < 6.5f)                worst = max<uint8_t>(worst, QCVN_GRADE_B);
+  }
+  if (doMgL > 0.1f) {
+    if (doMgL < 4.0f)                  worst = max<uint8_t>(worst, QCVN_GRADE_D);
+    else if (doMgL < 5.0f)             worst = max<uint8_t>(worst, QCVN_GRADE_C);
+    else if (doMgL < 6.0f)             worst = max<uint8_t>(worst, QCVN_GRADE_B);
+  }
+  if (ntu > 0.1f) {
+    if (ntu > 100.0f)                  worst = max<uint8_t>(worst, QCVN_GRADE_D);
+    else if (ntu > 50.0f)              worst = max<uint8_t>(worst, QCVN_GRADE_C);
+    else if (ntu > 20.0f)              worst = max<uint8_t>(worst, QCVN_GRADE_B);
+  }
+  if (tds > 0.1f) {
+    if (tds > 1200.0f)                 worst = max<uint8_t>(worst, QCVN_GRADE_D);
+    else if (tds > 750.0f)             worst = max<uint8_t>(worst, QCVN_GRADE_C);
+    else if (tds > 450.0f)             worst = max<uint8_t>(worst, QCVN_GRADE_B);
+  }
+  return worst;
 }
+
+inline const char* getQcvn08RankCode(uint8_t grade) {
+  switch (grade) {
+    case QCVN_GRADE_A: return "A";
+    case QCVN_GRADE_B: return "B";
+    case QCVN_GRADE_C: return "C";
+    case QCVN_GRADE_D: return "D";
+    default:           return "--";
+  }
+}
+
+// Phân loại chất lượng nước theo Quy chuẩn Kỹ thuật Quốc gia QCVN 08:2023/BTNMT
+inline const char* getQcvn08Classification(int wqi, float ph, float tds, float ntu, float doMgL = -1.0f) {
+  float effDo = (doMgL > 0.0f) ? doMgL : ((ph > 0.1f || tds > 0.1f || ntu > 0.1f) ? estimateVirtualDO(28.0f, tds, ph, ntu) : -1.0f);
+  uint8_t grade = calcQcvn08Grade(ph, effDo, ntu, tds);
+  if (grade == QCVN_UNRANKED) return "CHUA CAM CAM BIEN";
+  if (grade == QCVN_GRADE_D || wqi < 51) return "MUC D: O NHIEM NANG (CAN XL)";
+  if (grade == QCVN_GRADE_C || wqi < 76) return "MUC C: GIAO THONG THUY";
+  if (grade == QCVN_GRADE_B || wqi < 91) return "MUC B: THUY SAN & NONG NGHIEP";
+  return "MUC A: CAP NUOC SINH HOAT";
+}
+
+// =========================================================================
+// 4. BỘ PHÁT HIỆN BẤT THƯỜNG NGƯỠNG KÉP RTCA CHỐNG BỌT KHÍ (DUAL-THRESHOLD)
+// =========================================================================
+struct RtcaSensorGuard {
+  float   ring[5]      = {0};
+  uint8_t count        = 0;
+  uint8_t writeIdx     = 0;
+  float   baselineEma  = 0.0f;
+  bool    baseInit     = false;
+  float   cumScore     = 0.0f;
+  uint8_t streak       = 0;
+  bool    confirmed    = false;
+
+  float pushAndEvaluate(float rawVal, float instDeltaThresh, float cumThresh, uint8_t minStreak = 3) {
+    if (isnan(rawVal) || isinf(rawVal)) return baselineEma;
+    ring[writeIdx] = rawVal;
+    writeIdx = (uint8_t)((writeIdx + 1) % 5);
+    if (count < 5) count++;
+
+    // Lọc trung vị (Median-5) triệt tiêu xung bọt khí tức thời trên đầu dò pH/NTU/Sonar
+    float sorted[5];
+    for (uint8_t i = 0; i < count; i++) sorted[i] = ring[i];
+    for (uint8_t i = 1; i < count; i++) {
+      float k = sorted[i];
+      int j = (int)i - 1;
+      while (j >= 0 && sorted[j] > k) {
+        sorted[j + 1] = sorted[j];
+        j--;
+      }
+      sorted[j + 1] = k;
+    }
+    float median = sorted[count / 2];
+
+    if (!baseInit) {
+      baselineEma = median;
+      baseInit = true;
+      cumScore = 0.0f;
+      streak = 0;
+      confirmed = false;
+      return median;
+    }
+
+    float diff = fabsf(median - baselineEma);
+    if (diff >= instDeltaThresh) {
+      streak = (uint8_t)min<int>(255, (int)streak + 1);
+      cumScore += diff;
+      if (streak >= minStreak && cumScore >= cumThresh) {
+        confirmed = true;
+      }
+    } else {
+      baselineEma = baselineEma * 0.90f + median * 0.10f;
+      cumScore = max(0.0f, cumScore * 0.45f - 0.1f);
+      if (streak > 0) streak--;
+      if (streak == 0 && cumScore < (cumThresh * 0.3f)) {
+        confirmed = false;
+      }
+    }
+    return median;
+  }
+
+  void reset() {
+    count = 0;
+    writeIdx = 0;
+    baseInit = false;
+    cumScore = 0.0f;
+    streak = 0;
+    confirmed = false;
+  }
+};
+
+// =========================================================================
+// 5. ĐẾM COULOMB ƯỚC LƯỢNG DUNG LƯỢNG PIN & THỜI GIAN HOẠT ĐỘNG CÒN LẠI
+// =========================================================================
+struct CoulombCounter {
+  float capacityMah  = BAT_NOMINAL_CAPACITY_MAH;
+  float remainingMah = BAT_NOMINAL_CAPACITY_MAH;
+  float consumedMah  = 0.0f;
+  float chargedMah   = 0.0f;
+  float consumedWh   = 0.0f;
+  float avgLoadAmp   = 0.85f;
+  int   socPct       = 100;
+  int   estRemainMin = 240;
+  bool  initialized  = false;
+
+  void initFromVoltage(float batVolt, uint8_t forcedCells = 0) {
+    int pct = (batVolt > 2.5f) ? calcBattery3SPercent(batVolt, forcedCells) : 100;
+    remainingMah = capacityMah * ((float)pct / 100.0f);
+    socPct = pct;
+    initialized = true;
+  }
+
+  void updateSample(float batVolt, float loadAmp, float solarChargeAmp, unsigned long dtMs, uint8_t forcedCells = 0) {
+    if (!initialized && batVolt > 2.5f) {
+      initFromVoltage(batVolt, forcedCells);
+    }
+    if (dtMs == 0 || dtMs > 10000UL || batVolt < 2.5f) return;
+
+    float dtHours = (float)dtMs / 3600000.0f;
+    float dLoadMah = max(0.0f, loadAmp) * 1000.0f * dtHours;
+    float dSolMah  = max(0.0f, solarChargeAmp) * 1000.0f * dtHours;
+    consumedMah += dLoadMah;
+    chargedMah  += dSolMah;
+    consumedWh  += max(0.0f, batVolt * max(0.0f, loadAmp)) * dtHours;
+
+    remainingMah = constrain(remainingMah - dLoadMah + dSolMah, 0.0f, capacityMah);
+
+    // Đồng bộ nhẹ theo đường cong OCV khi tải rất nhỏ (< 0.35A) để triệt sai số trôi
+    int ocvPct = calcBattery3SPercent(batVolt, forcedCells);
+    if (loadAmp < 0.35f) {
+      float ocvMah = capacityMah * ((float)ocvPct / 100.0f);
+      remainingMah = remainingMah * 0.96f + ocvMah * 0.04f;
+    }
+
+    int cPct = constrain((int)((remainingMah / capacityMah) * 100.0f + 0.5f), 0, 100);
+    // Dùng min giữa Coulomb và OCV nếu sụt áp nặng giúp bảo vệ an toàn cao nhất
+    socPct = (ocvPct < 25) ? min(cPct, ocvPct) : cPct;
+
+    float effLoadA = max(0.18f, loadAmp - solarChargeAmp * 0.85f);
+    avgLoadAmp = avgLoadAmp * 0.92f + effLoadA * 0.08f;
+    estRemainMin = constrain((int)(((remainingMah / 1000.0f) / max(0.15f, avgLoadAmp)) * 60.0f + 0.5f), 0, 1440);
+  }
+};

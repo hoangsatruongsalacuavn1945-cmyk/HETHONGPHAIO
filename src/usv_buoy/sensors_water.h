@@ -1,0 +1,35 @@
+#pragma once
+void autoDetectDepthSensors();
+void updateMS5837();
+void updateAS5600();
+void updateWinchDepthEstimate();
+unsigned long getVoltageCompensatedDuration(unsigned long nominalMs);
+void initSonarEchoInterrupts();
+void IRAM_ATTR isrDistEchoFront();
+void IRAM_ATTR isrDistEchoLeft();
+void IRAM_ATTR isrDistEchoRight();
+void autoDetectVL53L0X();
+void updateDistanceSensor();
+void recoverI2CBus9Clocks(int sda, int scl);
+float readMilliVoltsFiltered(int pin, int samples = 9);
+bool readAdcWithFloatingCheck(int pin, float &outMv, AdcDiag *dg = nullptr);
+bool updateAdcPresence(AdcDiag &d, bool sampleOk);
+const char* adcStateText(const AdcDiag &d);
+void saveWaterLayerSample(WaterLayerSample &slot, const char* nvsKeyPrefix = nullptr);
+bool loadWaterLayerSample(WaterLayerSample &slot, const char* nvsKeyPrefix);
+void saveWaterProfileBlobToNvs();
+void loadWaterProfileBlobFromNvs();
+bool wakeMPU6050At(uint8_t addr, uint8_t* outWhoAmI = nullptr);
+void autoDetectAndInitCompass();
+void scanAndRecoverI2C(bool fullBootScan = false);
+void updateHardwareSelfDiagnosis();
+void updateAllSensors();
+
+void autoDetectADS1115();
+bool readAds1115MilliVolts(uint8_t channel, float &outMv);
+void initBlackboxStore();
+void recordBlackboxIfOffline(bool forceNow = false);
+bool hasBlackboxRecords();
+size_t getBlackboxCount();
+bool peekNextBlackboxPayload(char* outBuf, size_t maxLen, size_t* outNextOffset);
+void commitBlackboxPop(size_t nextOffset);
