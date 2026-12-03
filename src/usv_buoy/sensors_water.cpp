@@ -893,7 +893,130 @@ void scanAndRecoverI2C(bool fullBootScan) {
 
   if (fullBootScan) {
     autoDetectAndInitCompass();
+    autoDetectThermalCamera();
   }
+}
+
+static uint8_t amg8833Addr = 0;
+
+static bool initAmg8833At(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  if (Wire.endTransmission(true) != 0) return false;
+
+  // Power control: Normal mode (0x00 = 0x00) & Frame rate: 10 FPS (0x02 = 0x00)
+  Wire.beginTransmission(addr);
+  Wire.write(0x00);
+  Wire.write(0x00);
+  if (Wire.endTransmission(true) != 0) return false;
+
+  Wire.beginTransmission(addr);
+  Wire.write(0x02);
+  Wire.write(0x00);
+  if (Wire.endTransmission(true) != 0) return false;
+
+  delay(2);
+  // Read thermistor register (0x0E..0x0F) to verify real AMG8833 response
+  Wire.beginTransmission(addr);
+  Wire.write(0x0E);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(addr, (size_t)2, true) != 2) return false;
+  uint8_t lo = Wire.read();
+  uint8_t hi = Wire.read();
+  if (lo == 0xFF && hi == 0xFF) return false;
+  return true;
+}
+
+void autoDetectThermalCamera() {
+  hasThermalCam     = false;
+  thermalSensorKind = 0;
+  amg8833Addr       = 0;
+
+  if (!(hasMPU6050 && mpuAddr == AMG8833_I2C_ADDR)) {
+    if (initAmg8833At(AMG8833_I2C_ADDR)) {
+      amg8833Addr       = AMG8833_I2C_ADDR;
+      hasThermalCam     = true;
+      thermalSensorKind = 1;
+      Serial.printf("[USV-THERMAL] Phat hien Camera nhiet AMG8833 8x8 tai 0x%02X (10FPS)!\n", amg8833Addr);
+      return;
+    }
+  }
+  if (!hasMPU6050) {
+    if (initAmg8833At(AMG8833_ALT_I2C_ADDR)) {
+      amg8833Addr       = AMG8833_ALT_I2C_ADDR;
+      hasThermalCam     = true;
+      thermalSensorKind = 1;
+      Serial.printf("[USV-THERMAL] Phat hien Camera nhiet AMG8833 8x8 tai 0x%02X (10FPS)!\n", amg8833Addr);
+      return;
+    }
+  }
+  Wire.beginTransmission(MLX90640_I2C_ADDR);
+  if (Wire.endTransmission(true) == 0) {
+    hasThermalCam     = true;
+    thermalSensorKind = 2;
+    Serial.println(F("[USV-THERMAL] Phat hien Camera nhiet MLX90640 tai 0x33!"));
+  }
+}
+
+void updateThermalCamera() {
+  static unsigned long lastThermalReadMs = 0;
+  static uint8_t thermalErrCnt = 0;
+  unsigned long now = millis();
+  if (now - lastThermalReadMs < 250UL) return;
+  lastThermalReadMs = now;
+
+  if (!hasThermalCam || thermalSensorKind != 1 || amg8833Addr == 0) return;
+
+  float grid[64];
+  float tMin = 999.0f;
+  float tMax = -999.0f;
+  float tSum = 0.0f;
+  uint8_t hotCnt = 0;
+
+  for (uint8_t chunk = 0; chunk < 4; chunk++) {
+    uint8_t reg = (uint8_t)(0x80 + chunk * 32);
+    Wire.beginTransmission(amg8833Addr);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(amg8833Addr, (size_t)32, true) != 32) {
+      if (++thermalErrCnt >= 5) {
+        thermalErrCnt = 0;
+        hasThermalCam     = false;
+        thermalSensorKind = 0;
+        amg8833Addr       = 0;
+        portENTER_CRITICAL(&dataMux);
+        thermalMinC = 0.0f;
+        thermalMaxC = 0.0f;
+        thermalAvgC = 0.0f;
+        thermalHotspotPct = 0;
+        memset(thermalGrid8x8, 0, sizeof(thermalGrid8x8));
+        portEXIT_CRITICAL(&dataMux);
+      }
+      return;
+    }
+    for (uint8_t p = 0; p < 16; p++) {
+      uint8_t lo = Wire.read();
+      uint8_t hi = Wire.read();
+      uint16_t raw12 = ((uint16_t)hi << 8) | lo;
+      int16_t s12 = (raw12 & 0x0800U) ? (int16_t)(raw12 | 0xF000U) : (int16_t)(raw12 & 0x0FFFU);
+      float c = (float)s12 * 0.25f;
+      uint8_t idx = (uint8_t)(chunk * 16 + p);
+      grid[idx] = c;
+      if (c < tMin) tMin = c;
+      if (c > tMax) tMax = c;
+      tSum += c;
+      if (c >= 31.5f && c <= 42.5f) hotCnt++;
+    }
+  }
+
+  thermalErrCnt = 0;
+  float tAvg = tSum / 64.0f;
+  uint8_t hpPct = (uint8_t)((hotCnt * 100U) / 64U);
+  portENTER_CRITICAL(&dataMux);
+  thermalMinC       = tMin;
+  thermalMaxC       = tMax;
+  thermalAvgC       = tAvg;
+  thermalHotspotPct = hpPct;
+  memcpy(thermalGrid8x8, grid, sizeof(grid));
+  portEXIT_CRITICAL(&dataMux);
 }
 
 // Chẩn đoán từng linh kiện phần cứng thực tế 100% (11 bit độc lập - Tuyệt đối không gộp ảo!)
@@ -1085,10 +1208,29 @@ void updateAllSensors() {
       float alkSlope    = (phSlopeAlk > 0.05f && phSlopeAlk < 0.40f) ? phSlopeAlk : acidSlope;
       float refNeutral  = (phRefNeutralVal >= 6.50f && phRefNeutralVal <= 7.20f) ? phRefNeutralVal : 6.86f;
       float activeSlope = (vPH >= phRefVolt7) ? acidSlope : alkSlope;
-      float rawPH       = constrain(refNeutral + ((phRefVolt7 - vPH) / activeSlope) + phCalibOffset, 0.0f, 14.0f);
+      float rawPH       = 0.0f;
+      bool use3PtPh     = ph3PtCalReady && (phCalMv401 > 100.0f) && (phCalMv686 > 100.0f) && (phCalMv918 > 100.0f);
+      if (use3PtPh) {
+        float refTemp   = ds18b20Valid ? valTemp : 25.0f;
+        rawPH           = constrain(evalPh3PointQuadraticNernst(mvPH, phCalMv401, phCalMv686, phCalMv918, refTemp, phCalTempC) + phCalibOffset, 0.0f, 14.0f);
+        PhElectrodeHealth phH = diagnosePhElectrode(phCalMv401, phCalMv686, phCalMv918, refTemp);
+        phElectrodeSlopePct = phH.slopePct;
+        phZeroOffsetMv      = phH.zeroOffsetMv;
+        if (phH.agingWarn) {
+          phDriftWarning = true;
+          static unsigned long lastPhHealthLogMs = 0;
+          if (lastPhHealthLogMs == 0 || (now - lastPhHealthLogMs >= 10000UL)) {
+            lastPhHealthLogMs = now;
+            Serial.printf("[USV-PH-HEALTH] Dien cuc pH lao hoa! Slope=%.1f%%, ZeroOffset=%.1fmV\n",
+                          phElectrodeSlopePct, phZeroOffsetMv);
+          }
+        }
+      } else {
+        rawPH = constrain(refNeutral + ((phRefVolt7 - vPH) / activeSlope) + phCalibOffset, 0.0f, 14.0f);
+      }
       lastRawPhVal      = rawPH;
       filtPH            = kalmanPH.update(rawPH);
-      filtPH            = rtcaPH.pushAndEvaluate(filtPH, rtcaPhInst, rtcaPhCum, rtcaPhStreak);
+      filtPH            = rtcaPH.pushAndEvaluateAdaptive(filtPH, rtcaPhInst, rtcaPhCum, gpsSpeedKmph, abs(curMotor), rtcaPhStreak);
       holdMvPH          = mvPH;
     } else {
       kalmanPH.init = false;
@@ -1124,7 +1266,7 @@ void updateAllSensors() {
         rawTDS       *= constrain(tdsCalibFactor, 0.50f, 2.00f);
         lastRawTdsVal = rawTDS;
         filtTDS       = kalmanTDS.update(rawTDS);
-        filtTDS       = rtcaTDS.pushAndEvaluate(filtTDS, rtcaTdsInst, rtcaTdsCum, 3);
+        filtTDS       = rtcaTDS.pushAndEvaluateAdaptive(filtTDS, rtcaTdsInst, rtcaTdsCum, gpsSpeedKmph, abs(curMotor), 3);
       } else {
         lastRawTdsVal = 0.0f;
         filtTDS       = kalmanTDS.update(0.0f);
@@ -1167,7 +1309,7 @@ void updateAllSensors() {
     rawNTU        = max(0.0f, rawNTU);
     lastRawNtuVal = rawNTU;
     filtNTU       = kalmanNTU.update(rawNTU);
-    filtNTU       = rtcaNTU.pushAndEvaluate(filtNTU, rtcaNtuInst, rtcaNtuCum, 3);
+    filtNTU       = rtcaNTU.pushAndEvaluateAdaptive(filtNTU, rtcaNtuInst, rtcaNtuCum, gpsSpeedKmph, abs(curMotor), 3);
   } else {
     kalmanNTU.init = false;
     rtcaNTU.reset();
@@ -1642,9 +1784,10 @@ void updateAllSensors() {
     valS3ChipTemp = (valS3ChipTemp > 1.0f) ? (valS3ChipTemp * 0.90f + curS3T * 0.10f) : curS3T;
   }
 
-  // 11b. Cập nhật Cảm biến Khoảng Cách (JSN-SR04T ISR / VL53L0X) & Nguồn Solar / Tăng Áp (INA219)
+  // 11b. Cập nhật Cảm biến Khoảng Cách (JSN-SR04T ISR / VL53L0X), Nguồn Solar / Tăng Áp (INA219) & Camera nhiệt AMG8833
   updateDistanceSensor();
   updateSolarAndBoostPower();
+  updateThermalCamera();
 
   // 11. Tự chẩn đoán phần cứng 14 linh kiện thực tế
   updateHardwareSelfDiagnosis();

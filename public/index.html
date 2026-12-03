@@ -373,6 +373,31 @@
           <button data-hw-cmd="1" onclick="sendGcsQuickCmd('wp_abort=1')" class="px-2 py-1 rounded bg-red-600/30 hover:bg-red-600/50 border border-red-400/40 text-red-200">Hủy Lưới</button>
         </div>
       </div>
+
+      <!-- PRO HMAC-32 COMMAND CENTER + HARDWARE CONTROLS + EXPORTS -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[10px] text-cyan-300 font-bold mr-1">🔐 HMAC-32 &amp; PHẦN CỨNG:</span>
+          <select id="tacModeSelect" class="bg-slate-950 border border-cyan-500/40 rounded-lg px-2 py-1 text-[11px] text-cyan-200">
+            <option value="manual">Manual (Thủ công)</option>
+            <option value="dp">Virtual Anchor DP (Neo ảo)</option>
+            <option value="lawnmower">Lawnmower Grid (Quét lưới)</option>
+            <option value="rth">RTH (Quay về Home)</option>
+          </select>
+          <button data-hw-cmd="1" onclick="applySelectedUsvMode()" class="px-2 py-1 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-400/50 text-cyan-200 font-bold">Áp Dụng Mode</button>
+          <button data-hw-cmd="1" onclick="sendGcsQuickCmd('winch_down=1', 'CMD:0,90,1')" class="px-2 py-1 rounded-lg bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/40 text-sky-200 font-bold" title="Xả tời xuống ngay lập tức">⚓ Xả tời tức thì</button>
+          <button data-hw-cmd="1" onclick="sendGcsQuickCmd('debris=1', 'CMD:0,90,40')" class="px-2 py-1 rounded-lg bg-amber-600/30 hover:bg-amber-600/50 border border-amber-400/50 text-amber-200 font-bold" title="Đảo chiều chân vịt gỡ rác/rong rêu (CMD 40)">🪵 Đảo chiều gỡ rác (CMD 40)</button>
+          <button data-hw-cmd="1" id="btnIndexBin80" onclick="toggleIndexBinaryMode(this)" class="px-2 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-400/50 text-indigo-200 font-bold" title="Chuyển chế độ LoRa nhị phân 86B (CMD 41)">📦 Binary 80B LoRa (CMD 41)</button>
+          <button data-hw-cmd="1" onclick="sendGcsQuickCmd('emerg=1', 'CMD:0,90,8')" class="px-2 py-1 rounded-lg bg-rose-600/40 hover:bg-rose-600/65 border border-rose-400/70 text-rose-100 font-extrabold">🛑 E-STOP</button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span id="tacGamepadPill" class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 text-[10px] font-bold">🎮 Gamepad: Chờ</span>
+          <span id="tacHmacPreview" class="px-2 py-1 rounded-lg bg-slate-950 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono" title="Khung lệnh ký số HMAC-SHA256-32 + CRC8">HMAC-32: --</span>
+          <button onclick="exportReportBriefPdf()" class="px-2.5 py-1 rounded-lg bg-sky-600/25 hover:bg-sky-600/45 border border-sky-400/50 text-sky-200 font-bold" title="Mở Báo cáo nhanh (PDF Brief) từ /api/export/report_brief">📄 Xuất Báo Cáo Nhanh (PDF Brief)</button>
+          <button onclick="exportStratifiedCsvReport()" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/45 border border-emerald-400/50 text-emerald-200 font-bold" title="Tải CSV phân tầng 3 độ sâu từ /api/export/stratified_csv">📊 Xuất CSV Phân Tầng</button>
+        </div>
+      </div>
     </section>
 
     <!-- ===================================================================== -->
@@ -977,6 +1002,27 @@
             <button onclick="toggleMapFullscreen()" id="btnFullscreenMap" class="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 transition" title="Phóng to toàn màn hình">
               <i data-lucide="maximize-2" class="w-4 h-4"></i>
             </button>
+          </div>
+        </div>
+
+        <!-- Interactive Mission Map Toolbar (Polygon Survey, Wind/Flow Angle Lawnmower, Geofence, 3-Depth Markers) -->
+        <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 bg-slate-900/75 border border-slate-800 rounded-xl px-3 py-2 font-mono text-[11px]">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btnDrawPolygon" onclick="togglePolygonDrawMode()" class="px-2.5 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/50 text-purple-200 font-bold transition" title="Nhấp trên bản đồ để vẽ đa giác vùng khảo sát">📐 Vẽ vùng quét</button>
+            <button id="btnClearPolygon" onclick="clearDrawnPolygon()" class="hidden px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 transition">✕ Xóa vùng</button>
+            <label class="flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-300" title="Góc quét Lawnmower theo hướng gió/dòng chảy (0..359°)">
+              <span>🌬️ Góc quét °</span>
+              <input id="inpSweepAngle" type="number" min="0" max="359" value="35" class="w-12 bg-transparent text-cyan-300 font-bold text-right focus:outline-none" />
+            </label>
+            <label class="flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-300" title="Khoảng cách làn quét (mét)">
+              <span>Bước (m)</span>
+              <input id="inpSweepSpacing" type="number" min="4" max="50" value="10" class="w-10 bg-transparent text-cyan-300 font-bold text-right focus:outline-none" />
+            </label>
+            <button onclick="generateRotatedPolygonGrid()" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-200 font-bold transition">⚡ Tạo &amp; Nạp Lưới</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btnToggleGeofence" onclick="toggleMapGeofence()" class="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 font-bold transition">🛡️ Hàng rào ảo: BẬT</button>
+            <button id="btnToggleStratified" onclick="toggleStratifiedMarkers()" class="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 font-bold transition">📍 Điểm đo 3 tầng: BẬT</button>
           </div>
         </div>
 
@@ -2027,6 +2073,9 @@
         telemetry.tier2_wqi = tiers.t2.wqi;
         telemetry.tier3_wqi = tiers.t3.wqi;
         telemetry.hasRealProfile = true;
+        if (typeof recordStratifiedMapPoint === 'function') {
+          recordStratifiedMapPoint(telemetry.lat, telemetry.lng, tiers.t1, tiers.t2, tiers.t3, false);
+        }
       } else {
         telemetry.hasRealProfile = false;
       }
@@ -2829,9 +2878,35 @@
           }
         });
       }
+
+      initMissionMapAndProControls();
     });
 
-    async function sendGcsQuickCmd(qs) {
+    function updateHmacPreviewBadge(rawCmdStr) {
+      const el = document.getElementById('tacHmacPreview');
+      if (!el || !window.UsvCore || typeof window.UsvCore.signCommandHmac32 !== 'function') return;
+      const cmd = String(rawCmdStr || 'CMD:0,90,13').trim();
+      const signed = window.UsvCore.signCommandHmac32(cmd);
+      el.textContent = `HMAC-32: ${signed}`;
+    }
+
+    function queryToRawCmd(qs, explicitRawCmd) {
+      if (explicitRawCmd) return explicitRawCmd;
+      const usp = new URLSearchParams(String(qs || ''));
+      if (usp.has('debris')) return 'CMD:0,90,40';
+      if (usp.has('bin_mode')) return `CMD:${usp.get('bin_mode')},90,41`;
+      if (usp.has('emerg')) return 'CMD:0,90,8';
+      if (usp.has('anchor_on')) return 'CMD:0,90,16';
+      if (usp.has('anchor_off')) return 'CMD:0,90,17';
+      if (usp.has('goto')) return 'CMD:0,90,10';
+      if (usp.has('stopall')) return 'CMD:0,90,11';
+      if (usp.has('winch_down')) return 'CMD:0,90,1';
+      if (usp.has('auto')) return 'CMD:0,90,3';
+      return `CMD:${String(qs || '').replace(/=/g, ':')}`;
+    }
+
+    async function sendGcsQuickCmd(qs, explicitRawCmd) {
+      updateHmacPreviewBadge(queryToRawCmd(qs, explicitRawCmd));
       const st = document.getElementById('tacCmdStatus');
       if (st) st.textContent = `⏳ Đang gửi lệnh (${qs})...`;
       const res = window.UsvCore
@@ -2840,16 +2915,355 @@
       if (st) st.textContent = res.ok ? `✅ Đã gửi lệnh: ${qs}` : `⚠️ ${res.message || 'Chỉ khả dụng khi kết nối Trạm Bờ GCS (/api/cmd)'}`;
     }
 
-    let gridPreviewPoly = null;
-    function triggerQuickLawnmowerGrid() {
-      if (!window.OmniVisionAI) return;
-      const wps = window.OmniVisionAI.generateLawnmowerGrid(telemetry.lat, telemetry.lng, 40, 40, 10);
-      if (map) {
-        if (gridPreviewPoly) map.removeLayer(gridPreviewPoly);
-        gridPreviewPoly = L.polyline(wps.map(p => [p.lat, p.lng]), { color: '#c084fc', weight: 3, dashArray: '6,5' }).addTo(map);
-        map.fitBounds(gridPreviewPoly.getBounds(), { padding: [30, 30] });
+    function applySelectedUsvMode() {
+      const sel = document.getElementById('tacModeSelect');
+      const mode = sel ? sel.value : 'manual';
+      if (mode === 'dp') sendGcsQuickCmd('anchor_on=1', 'CMD:0,90,16');
+      else if (mode === 'rth') sendGcsQuickCmd('goto=1', 'CMD:0,90,10');
+      else if (mode === 'lawnmower') generateRotatedPolygonGrid();
+      else sendGcsQuickCmd('anchor_off=1', 'CMD:0,90,17');
+    }
+
+    let indexBinModeOn = false;
+    function toggleIndexBinaryMode(btn) {
+      indexBinModeOn = !indexBinModeOn;
+      const lvl = indexBinModeOn ? 2 : 0;
+      if (btn) {
+        btn.classList.toggle('bg-emerald-600/40', indexBinModeOn);
+        btn.classList.toggle('border-emerald-400', indexBinModeOn);
+        btn.textContent = indexBinModeOn ? '📦 Binary 80B: BẬT' : '📦 Binary 80B LoRa (CMD 41)';
       }
-      window.OmniVisionAI.sendGridWaypointsToBuoy(wps);
+      sendGcsQuickCmd(`bin_mode=${lvl}`, `CMD:${lvl},90,41`);
+    }
+
+    let gridPreviewPoly = null;
+    let gridPreviewMarkers = [];
+    let polygonDrawActive = false;
+    let drawnPolygonCoords = [];
+    let drawnPolygonLayer = null;
+    let drawnVertexMarkers = [];
+    let geofenceVisible = true;
+    let stratifiedVisible = true;
+    const stratifiedStations = [];
+    const stratifiedLayerGroup = (window.L && typeof window.L.layerGroup === 'function') ? L.layerGroup() : null;
+
+    function togglePolygonDrawMode() {
+      polygonDrawActive = !polygonDrawActive;
+      const btn = document.getElementById('btnDrawPolygon');
+      const clr = document.getElementById('btnClearPolygon');
+      if (btn) {
+        btn.classList.toggle('bg-purple-600/60', polygonDrawActive);
+        btn.textContent = polygonDrawActive ? '✅ Nhấp bản đồ (Xong)' : '📐 Vẽ vùng quét';
+      }
+      if (clr) clr.classList.toggle('hidden', drawnPolygonCoords.length === 0 && !polygonDrawActive);
+      const st = document.getElementById('tacCmdStatus');
+      if (st) {
+        st.textContent = polygonDrawActive
+          ? '📐 Nhấp các đỉnh đa giác trên bản đồ để khoanh vùng khảo sát, rồi bấm "⚡ Tạo & Nạp Lưới".'
+          : '📐 Đã khóa vùng đa giác khảo sát.';
+      }
+    }
+
+    function clearDrawnPolygon() {
+      drawnPolygonCoords = [];
+      polygonDrawActive = false;
+      if (drawnPolygonLayer && map) { map.removeLayer(drawnPolygonLayer); drawnPolygonLayer = null; }
+      drawnVertexMarkers.forEach((m) => { if (map) map.removeLayer(m); });
+      drawnVertexMarkers = [];
+      if (gridPreviewPoly && map) { map.removeLayer(gridPreviewPoly); gridPreviewPoly = null; }
+      gridPreviewMarkers.forEach((m) => { if (map) map.removeLayer(m); });
+      gridPreviewMarkers = [];
+      const btn = document.getElementById('btnDrawPolygon');
+      const clr = document.getElementById('btnClearPolygon');
+      if (btn) { btn.classList.remove('bg-purple-600/60'); btn.textContent = '📐 Vẽ vùng quét'; }
+      if (clr) clr.classList.add('hidden');
+    }
+
+    function renderGridPreviewOnMap(wps) {
+      if (!map || !window.L || !Array.isArray(wps) || wps.length === 0) return;
+      if (gridPreviewPoly) map.removeLayer(gridPreviewPoly);
+      gridPreviewMarkers.forEach((m) => map.removeLayer(m));
+      gridPreviewMarkers = [];
+      gridPreviewPoly = L.polyline(wps.map((p) => [p.lat, p.lng]), { color: '#c084fc', weight: 3, dashArray: '6,5' }).addTo(map);
+      wps.forEach((p, idx) => {
+        const mk = L.circleMarker([p.lat, p.lng], {
+          radius: idx === 0 ? 6 : 4,
+          color: idx === 0 ? '#10b981' : '#e879f9',
+          fillColor: idx === 0 ? '#10b981' : '#a855f7',
+          fillOpacity: 0.9,
+          weight: 1.5
+        }).bindTooltip(`WP${idx + 1}`).addTo(map);
+        gridPreviewMarkers.push(mk);
+      });
+      map.fitBounds(gridPreviewPoly.getBounds(), { padding: [30, 30] });
+    }
+
+    function generateRotatedPolygonGrid() {
+      const angleDeg = Number((document.getElementById('inpSweepAngle') || {}).value) || 0;
+      const spacingM = Number((document.getElementById('inpSweepSpacing') || {}).value) || 10;
+      let poly = drawnPolygonCoords;
+      if (poly.length < 3) {
+        const cLat = telemetry.lat || 21.05482;
+        const cLng = telemetry.lng || 105.82145;
+        const dLat = 20 / 111320;
+        const dLng = 20 / (111320 * Math.max(0.2, Math.cos((cLat * Math.PI) / 180)));
+        poly = [
+          [cLat - dLat, cLng - dLng],
+          [cLat - dLat, cLng + dLng],
+          [cLat + dLat, cLng + dLng],
+          [cLat + dLat, cLng - dLng]
+        ];
+      }
+      polygonDrawActive = false;
+      const btn = document.getElementById('btnDrawPolygon');
+      if (btn) { btn.classList.remove('bg-purple-600/60'); btn.textContent = '📐 Vẽ vùng quét'; }
+
+      const wps = (window.UsvCore && typeof window.UsvCore.generatePolygonLawnmower === 'function')
+        ? window.UsvCore.generatePolygonLawnmower(poly, spacingM, angleDeg)
+        : (window.OmniVisionAI ? window.OmniVisionAI.generateLawnmowerGrid(telemetry.lat, telemetry.lng, 40, 40, spacingM) : []);
+      if (wps.length > 0) {
+        renderGridPreviewOnMap(wps);
+        updateHmacPreviewBadge(`WP_GRID:${wps.length}@${angleDeg}DEG`);
+        if (window.OmniVisionAI) window.OmniVisionAI.sendGridWaypointsToBuoy(wps);
+      }
+    }
+
+    function triggerQuickLawnmowerGrid() {
+      generateRotatedPolygonGrid();
+    }
+
+    function toggleMapGeofence() {
+      geofenceVisible = !geofenceVisible;
+      const btn = document.getElementById('btnToggleGeofence');
+      if (btn) {
+        btn.textContent = geofenceVisible ? '🛡️ Hàng rào ảo: BẬT' : '🛡️ Hàng rào ảo: TẮT';
+        btn.classList.toggle('bg-emerald-500/20', geofenceVisible);
+        btn.classList.toggle('bg-slate-800', !geofenceVisible);
+      }
+      if (map && geofenceCircle) {
+        if (geofenceVisible) geofenceCircle.addTo(map);
+        else map.removeLayer(geofenceCircle);
+      }
+    }
+
+    function qcvnGradeColor(grade) {
+      const g = String(grade || '').toUpperCase();
+      if (g.startsWith('A')) return '#10b981';
+      if (g.startsWith('B')) return '#38bdf8';
+      if (g.startsWith('C')) return '#f59e0b';
+      return '#ef4444';
+    }
+
+    function buildStratifiedPopupHtml(st) {
+      const esc = (s) => window.UsvCore ? window.UsvCore.escapeHtml(s) : String(s == null ? '' : s);
+      const layers = [
+        { name: '0.3m (Mặt)', data: st.t1 || {} },
+        { name: '1.0m (Giữa)', data: st.t2 || {} },
+        { name: '1.8m (Đáy)', data: st.t3 || {} }
+      ];
+      const maxWqi = 100;
+      const barsSvg = layers.map((l, idx) => {
+        const w = Math.max(0, Math.min(100, Number(l.data.wqi) || 0));
+        const col = qcvnGradeColor(window.UsvCore ? window.UsvCore.calcQcvn08Grade(l.data.ph ?? 7, l.data.do ?? 6, l.data.ntu ?? 15, l.data.tds ?? 200) : 'B');
+        const y = 8 + idx * 24;
+        const bw = Math.round((w / maxWqi) * 125);
+        return `<text x="0" y="${y + 11}" fill="#94a3b8" font-size="9" font-family="monospace">${l.name}</text>` +
+          `<rect x="76" y="${y}" width="125" height="14" rx="3" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>` +
+          `<rect x="76" y="${y}" width="${bw}" height="14" rx="3" fill="${col}"/>` +
+          `<text x="206" y="${y + 11}" fill="#e2e8f0" font-size="9" font-family="monospace" font-weight="bold">${w || '--'}</text>`;
+      }).join('');
+      const rowsHtml = layers.map((l) => `
+        <tr style="border-top:1px solid #1e293b">
+          <td style="padding:3px 4px;color:#cbd5e1">${l.name}</td>
+          <td style="padding:3px 4px;color:#38bdf8">${l.data.ph != null ? Number(l.data.ph).toFixed(2) : '--'}</td>
+          <td style="padding:3px 4px;color:#34d399">${l.data.do != null ? Number(l.data.do).toFixed(1) : '--'}</td>
+          <td style="padding:3px 4px;color:#fbbf24">${l.data.tds != null ? Math.round(l.data.tds) : '--'}</td>
+          <td style="padding:3px 4px;color:#f472b6">${l.data.ntu != null ? Math.round(l.data.ntu) : '--'}</td>
+        </tr>`).join('');
+      return `
+        <div style="min-width:255px;background:#0b1222;color:#e2e8f0;padding:8px;border-radius:8px;font-family:monospace;font-size:10px">
+          <div style="font-weight:bold;color:#38bdf8;margin-bottom:4px">📍 ${esc(st.label)} · QCVN ${esc(st.grade)} ${st.isDemo ? '(Mô phỏng)' : '(Thực tế)'}</div>
+          <svg width="235" height="78" style="display:block;margin-bottom:6px">${barsSvg}</svg>
+          <table style="width:100%;border-collapse:collapse;text-align:left;font-size:10px">
+            <thead><tr style="color:#64748b"><th>Tầng</th><th>pH</th><th>DO</th><th>TDS</th><th>NTU</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>`;
+    }
+
+    function renderStratifiedMarkers() {
+      if (!map || !window.L || !stratifiedLayerGroup) return;
+      stratifiedLayerGroup.clearLayers();
+      if (!stratifiedVisible) {
+        if (map.hasLayer(stratifiedLayerGroup)) map.removeLayer(stratifiedLayerGroup);
+        return;
+      }
+      if (!map.hasLayer(stratifiedLayerGroup)) stratifiedLayerGroup.addTo(map);
+      const list = stratifiedStations.length > 0
+        ? stratifiedStations
+        : (APP_CONFIG.mode === 'sim' ? [{
+            lat: telemetry.lat || 21.05482,
+            lng: telemetry.lng || 105.82145,
+            label: 'Trạm Mẫu 3 Tầng #1',
+            grade: telemetry.wqi_grade || 'B',
+            isDemo: true,
+            ts: new Date().toLocaleTimeString('vi-VN'),
+            t1: { ph: 7.25, do: 7.4, tds: 190, ntu: 14, temp: 27.6, wqi: 86 },
+            t2: { ph: 7.05, do: 6.2, tds: 245, ntu: 28, temp: 27.0, wqi: 74 },
+            t3: { ph: 6.72, do: 4.5, tds: 340, ntu: 76, temp: 26.2, wqi: 54 }
+          }] : []);
+      list.forEach((st) => {
+        const col = qcvnGradeColor(st.grade);
+        const mk = L.circleMarker([st.lat, st.lng], {
+          radius: 8,
+          color: '#ffffff',
+          fillColor: col,
+          fillOpacity: 0.9,
+          weight: 2
+        }).bindPopup(buildStratifiedPopupHtml(st), { maxWidth: 290 });
+        stratifiedLayerGroup.addLayer(mk);
+      });
+    }
+
+    function recordStratifiedMapPoint(lat, lng, t1, t2, t3, isDemo = false) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001)) return;
+      const last = stratifiedStations[stratifiedStations.length - 1];
+      if (last && calcDistanceMeters(last.lat, last.lng, lat, lng) < 3) {
+        last.t1 = t1; last.t2 = t2; last.t3 = t3;
+      } else {
+        const avgWqi = Math.round(((t1.wqi || 0) + (t2.wqi || 0) + (t3.wqi || 0)) / 3) || telemetry.wqi || 0;
+        const grade = window.UsvCore
+          ? window.UsvCore.calcQcvn08Grade(t1.ph ?? 7, t1.do ?? 6, t1.ntu ?? 15, t1.tds ?? 200)
+          : (avgWqi >= 80 ? 'A' : (avgWqi >= 60 ? 'B' : (avgWqi >= 40 ? 'C' : 'D')));
+        stratifiedStations.push({
+          lat, lng,
+          label: `Điểm đo #${stratifiedStations.length + 1}`,
+          grade,
+          isDemo,
+          ts: new Date().toISOString(),
+          t1, t2, t3
+        });
+        if (stratifiedStations.length > 40) stratifiedStations.shift();
+      }
+      renderStratifiedMarkers();
+    }
+
+    function toggleStratifiedMarkers() {
+      stratifiedVisible = !stratifiedVisible;
+      const btn = document.getElementById('btnToggleStratified');
+      if (btn) {
+        btn.textContent = stratifiedVisible ? '📍 Điểm đo 3 tầng: BẬT' : '📍 Điểm đo 3 tầng: TẮT';
+        btn.classList.toggle('bg-amber-500/20', stratifiedVisible);
+        btn.classList.toggle('bg-slate-800', !stratifiedVisible);
+      }
+      renderStratifiedMarkers();
+    }
+
+    function exportReportBriefPdf() {
+      if (!window.UsvCore || typeof window.UsvCore.openPdfReportBrief !== 'function') return;
+      window.UsvCore.openPdfReportBrief({
+        station: 'USV-01 Aqua-Sentinel',
+        wqi: telemetry.wqi,
+        grade: telemetry.wqi_grade,
+        ph: telemetry.ph,
+        temp: telemetry.water_temp,
+        do_mgl: telemetry.do_mgl,
+        tds: telemetry.tds,
+        ntu: telemetry.ntu,
+        lat: telemetry.lat,
+        lng: telemetry.lng,
+        depth: telemetry.winch_depth
+      });
+    }
+
+    function exportStratifiedCsvReport() {
+      if (!window.UsvCore || typeof window.UsvCore.downloadStratifiedCsv !== 'function') return;
+      const rows = [];
+      const srcList = stratifiedStations.length > 0 ? stratifiedStations : [{
+        ts: new Date().toISOString(),
+        lat: telemetry.lat,
+        lng: telemetry.lng,
+        grade: telemetry.wqi_grade || '--',
+        t1: tiers.t1, t2: tiers.t2, t3: tiers.t3
+      }];
+      srcList.forEach((st) => {
+        [['0.3m_Mat', 0.3, st.t1], ['1.0m_Giua', 1.0, st.t2], ['1.8m_Day', 1.8, st.t3]].forEach(([lname, dep, td]) => {
+          if (!td) return;
+          rows.push({
+            ts: st.ts || '',
+            lat: st.lat,
+            lng: st.lng,
+            layer: lname,
+            depth: dep,
+            ph: td.ph,
+            do: td.do,
+            tds: td.tds,
+            ntu: td.ntu,
+            temp: td.temp,
+            wqi: td.wqi,
+            grade: st.grade
+          });
+        });
+      });
+      window.UsvCore.downloadStratifiedCsv(rows);
+    }
+
+    function initMissionMapAndProControls() {
+      updateHmacPreviewBadge('CMD:0,90,13');
+      if (map && window.L) {
+        map.on('click', (e) => {
+          if (!polygonDrawActive || !e || !e.latlng) return;
+          drawnPolygonCoords.push([e.latlng.lat, e.latlng.lng]);
+          const clr = document.getElementById('btnClearPolygon');
+          if (clr) clr.classList.remove('hidden');
+          const vm = L.circleMarker([e.latlng.lat, e.latlng.lng], {
+            radius: 5, color: '#c084fc', fillColor: '#a855f7', fillOpacity: 1, weight: 2
+          }).addTo(map);
+          drawnVertexMarkers.push(vm);
+          if (drawnPolygonLayer) map.removeLayer(drawnPolygonLayer);
+          if (drawnPolygonCoords.length >= 2) {
+            drawnPolygonLayer = drawnPolygonCoords.length >= 3
+              ? L.polygon(drawnPolygonCoords, { color: '#a855f7', fillColor: '#a855f7', fillOpacity: 0.14, weight: 2 }).addTo(map)
+              : L.polyline(drawnPolygonCoords, { color: '#a855f7', weight: 2, dashArray: '4,4' }).addTo(map);
+          }
+        });
+        renderStratifiedMarkers();
+      }
+      if (window.UsvCore && typeof window.UsvCore.startGamepadPolling === 'function') {
+        let lastGpSentMs = 0;
+        window.UsvCore.startGamepadPolling(
+          (gp) => {
+            const pill = document.getElementById('tacGamepadPill');
+            if (!pill) return;
+            if (gp.connected) {
+              pill.textContent = `🎮 Gamepad: T:${Math.round(gp.throttle * 100)}% S:${Math.round(gp.steering * 100)}%`;
+              pill.className = 'px-2 py-1 rounded-lg bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 text-[10px] font-bold';
+              const now = Date.now();
+              if ((gp.throttle !== 0 || gp.steering !== 0) && (now - lastGpSentMs) >= 120 && window.UsvCore.isLocalGcsHost()) {
+                lastGpSentMs = now;
+                const tok = window.UsvCore.getGcsToken();
+                const hdrs = { 'Content-Type': 'application/json' };
+                if (tok) hdrs['X-GCS-Token'] = tok;
+                fetch('/api/joy', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: hdrs,
+                  body: JSON.stringify({ thr: Math.round(gp.throttle * 75), str: Math.round(gp.steering * 65) })
+                }).catch(() => {});
+              }
+            } else {
+              pill.textContent = '🎮 Gamepad: Chờ';
+              pill.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 text-[10px] font-bold';
+            }
+          },
+          (btnInfo) => {
+            if (btnInfo.action === 'DP_ANCHOR') sendGcsQuickCmd('anchor_on=1', 'CMD:0,90,16');
+            else if (btnInfo.action === 'RTH') sendGcsQuickCmd('goto=1', 'CMD:0,90,10');
+            else if (btnInfo.action === 'DEBRIS_CLEAR') sendGcsQuickCmd('debris=1', 'CMD:0,90,40');
+            else if (btnInfo.action === 'E_STOP') sendGcsQuickCmd('emerg=1', 'CMD:0,90,8');
+          }
+        );
+      }
     }
   </script>
   <script src="/omni_vision_ai.js"></script>

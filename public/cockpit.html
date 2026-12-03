@@ -464,6 +464,10 @@
               <button class="ctl-btn active" onclick="sendWinchCmd('sim4g_turbo=1')">⚡ 4G Turbo Bật</button>
               <button class="ctl-btn" onclick="sendWinchCmd('sim4g_turbo=0')">⚡ 4G Turbo Tắt</button>
             </div>
+            <div class="winch-row" style="margin-top:2px;">
+              <button class="ctl-btn amber" onclick="sendWinchCmd('debris=1')" title="Đảo chiều chân vịt 2 lần gỡ rác/rong rêu (CMD 40)">🪵 Đảo Chiều Gỡ Rác</button>
+              <button class="ctl-btn" id="btnBinMode" onclick="toggleBinaryMode(this)" title="Chuyển đổi gói LoRa Binary 86B siêu gọn (CMD 41)">📦 Binary 80B: TẮT</button>
+            </div>
 
             <div class="kbd-hint mono">
               Phím nhanh: <b>W/S</b> Tiến-Lùi • <b>A/D</b> Xoay vi sai • <b>Space</b> Dừng khẩn • Hỗ trợ tay cầm USB/Xbox Gamepad tự động.
@@ -885,23 +889,63 @@
       });
     }
 
+    let binaryModeLevel = 0;
+    function toggleBinaryMode(btn) {
+      binaryModeLevel = binaryModeLevel === 2 ? 0 : 2;
+      if (btn) {
+        btn.classList.toggle('active', binaryModeLevel === 2);
+        btn.textContent = binaryModeLevel === 2 ? '📦 Binary 80B: BẬT' : '📦 Binary 80B: TẮT';
+      }
+      sendWinchCmd(`bin_mode=${binaryModeLevel}`);
+    }
+
     function pollGamepad() {
-      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const gp = Array.from(pads || []).find(Boolean);
-      const pill = document.getElementById('pillGamepad');
-      if (gp) {
-        pill.classList.add('live');
-        document.getElementById('txtGamepad').textContent = 'GAMEPAD: ĐÃ KẾT NỐI';
-        if (!dragActive && !kbdState.w && !kbdState.s && !kbdState.a && !kbdState.d) {
-          const axX = Math.abs(gp.axes[0] || 0) > 0.12 ? gp.axes[0] : 0;
-          const axY = Math.abs(gp.axes[1] || 0) > 0.12 ? -(gp.axes[1]) : 0;
-          if (axX !== 0 || axY !== 0) {
-            setJoyUi(axX, axY);
-            dispatchJoy(false);
+      if (window.UsvCore && typeof window.UsvCore.startGamepadPolling === 'function') {
+        return window.UsvCore.startGamepadPolling(
+          (gp) => {
+            const pill = document.getElementById('pillGamepad');
+            const txt = document.getElementById('txtGamepad');
+            if (gp.connected) {
+              if (pill) pill.classList.add('live');
+              if (txt) txt.textContent = 'GAMEPAD: ĐÃ KẾT NỐI';
+              if (!dragActive && !kbdState.w && !kbdState.s && !kbdState.a && !kbdState.d) {
+                setJoyUi(gp.steering, gp.throttle);
+                if (gp.steering !== 0 || gp.throttle !== 0) dispatchJoy(false);
+              }
+            } else {
+              if (pill) pill.classList.remove('live');
+              if (txt) txt.textContent = 'GAMEPAD: CHỜ';
+            }
+          },
+          (btnInfo) => {
+            if (btnInfo.action === 'DP_ANCHOR') sendWinchCmd('anchor=1');
+            else if (btnInfo.action === 'RTH') sendWinchCmd('goto=1');
+            else if (btnInfo.action === 'DEBRIS_CLEAR') sendWinchCmd('debris=1');
+            else if (btnInfo.action === 'E_STOP') triggerEstop();
+            addLog(`Gamepad [${btnInfo.button}]: ${btnInfo.label}`);
+          }
+        );
+      }
+      const step = () => {
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        const gp = Array.from(pads || []).find(Boolean);
+        const pill = document.getElementById('pillGamepad');
+        if (gp) {
+          pill.classList.add('live');
+          document.getElementById('txtGamepad').textContent = 'GAMEPAD: ĐÃ KẾT NỐI';
+          if (!dragActive && !kbdState.w && !kbdState.s && !kbdState.a && !kbdState.d) {
+            const axX = Math.abs(gp.axes[2] ?? gp.axes[0] ?? 0) > 0.12 ? (gp.axes[2] ?? gp.axes[0] ?? 0) : 0;
+            const axY = Math.abs(gp.axes[1] || 0) > 0.12 ? -(gp.axes[1]) : 0;
+            if (axX !== 0 || axY !== 0) {
+              setJoyUi(axX, axY);
+              dispatchJoy(false);
+            }
           }
         }
-      }
-      requestAnimationFrame(pollGamepad);
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+      return () => {};
     }
 
     function startSseStream() {
@@ -926,7 +970,7 @@
 
     (async () => {
       initJoystick();
-      requestAnimationFrame(pollGamepad);
+      pollGamepad();
       setInterval(() => {
         document.getElementById('txtRate').textContent = `${rxCount} Hz`;
         rxCount = 0;

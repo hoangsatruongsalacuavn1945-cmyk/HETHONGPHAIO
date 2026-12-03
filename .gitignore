@@ -24,6 +24,7 @@ component_images/
 Chon
 hardware_3d.html.url
 SYSTEM_AUDIT_REPORT.md
+notebooklm_sources/
 
 # Sensitive keys & unrelated host scripts in local workspace (not part of USV ChemStation)
 hisense_keys/

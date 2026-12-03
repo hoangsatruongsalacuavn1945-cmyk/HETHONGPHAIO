@@ -684,6 +684,7 @@
     let liveData = {
       seq: 0, ph: 0.0, tds: 0, ec: 0, ntu: 0, temp: 0.0, do: 0.0, wqi: null,
       bat: 0.0, batpct: 0, amp: 0.0, depth: 0.0, roll: 0.0, pitch: 0.0, hdg: 0,
+      mot_l: 0, mot_r: 0, rudder: 90, spd: 0.0, tgthdg: 0.0,
       lat: 0.0, lng: 0.0, rssi: null, snr: null, hwm: 0, adf: 0, ct1: 0, ct2: 0,
       port: 'AUTO', posX: 0.0, posZ: 0.0, gpsFix: false, online: false, stale: true, ts: ''
     };
@@ -1244,15 +1245,27 @@
     }
     buildWaterColumnsMesh();
 
-    // E. Mô hình Phao USV (Catamaran + Tấm pin mặt trời + Lồng tời thả dây + Chùm Sonar 3D)
+    // E. Mô hình Phao USV Trimaran 3D (Thân chính + 2 phao phụ + Tời 0..2.4m + Chân vịt kép PWM + Bánh lái)
     let buoyMesh = null;
+    const buoyAnim = {
+      depth: 0.0,
+      roll: 0.0,
+      pitch: 0.0,
+      rudderDeg: 0.0,
+      propAngleL: 0.0,
+      propAngleR: 0.0,
+      winchDrumAngle: 0.0,
+      lastTimeMs: 0
+    };
+
     function buildBuoyMesh(depth) {
       let buoyVertices = [], buoyNormals = [], buoyColors = [], buoyIndices = [];
 
       const bx = liveData.posX || 0.0;
       const bz = liveData.posZ || 0.0;
-      const rollRad  = (liveData.roll  || 0.0) * Math.PI / 180.0;
-      const pitchRad = (liveData.pitch || 0.0) * Math.PI / 180.0;
+      const clampedDepth = Math.max(0.0, Math.min(2.4, Number(depth) || 0.0));
+      const rollRad  = (buoyAnim.roll  || 0.0) * Math.PI / 180.0;
+      const pitchRad = (buoyAnim.pitch || 0.0) * Math.PI / 180.0;
       const yawRad   = ((liveData.hdg  || 0.0) - 90.0) * Math.PI / 180.0;
 
       const cR = Math.cos(rollRad),  sR = Math.sin(rollRad);
@@ -1272,10 +1285,10 @@
         return [x3 + bx, y3, z3 + bz];
       };
 
-      const addBox = (cx, cy, cz, w, h, l, r, g, b, isBody = true) => {
-        let x1 = cx - w/2, x2 = cx + w/2;
-        let y1 = cy - h/2, y2 = cy + h/2;
-        let z1 = cz - l/2, z2 = cz + l/2;
+      const addBox = (cx, cy, cz, w, h, l, r, g, b, isBody = true, rotFn = null) => {
+        let x1 = -w/2, x2 = w/2;
+        let y1 = -h/2, y2 = h/2;
+        let z1 = -l/2, z2 = l/2;
         let rawVerts = [
           x1,y1,z1,  x2,y1,z1,  x2,y2,z1,  x1,y2,z1,
           x1,y1,z2,  x2,y1,z2,  x2,y2,z2,  x1,y2,z2
@@ -1284,6 +1297,11 @@
 
         for (let k = 0; k < 8; k++) {
           let rx = rawVerts[k*3], ry = rawVerts[k*3+1], rz = rawVerts[k*3+2];
+          if (rotFn) {
+            const p = rotFn(rx, ry, rz);
+            rx = p[0]; ry = p[1]; rz = p[2];
+          }
+          rx += cx; ry += cy; rz += cz;
           if (isBody) {
             let tv = transformBody(rx, ry, rz);
             buoyVertices.push(tv[0], tv[1], tv[2]);
@@ -1304,28 +1322,56 @@
         );
       };
 
-      // 1. Hai thân phao Catamaran khí động học (Đỏ cam nổi bật)
-      addBox(-0.75, 0.08, 0.0, 0.38, 0.28, 2.4, 0.96, 0.28, 0.18, true);
-      addBox( 0.75, 0.08, 0.0, 0.38, 0.28, 2.4, 0.96, 0.28, 0.18, true);
-      // Mũi nhọn vát nước hai thân (Vàng phản quang)
-      addBox(-0.75, 0.12, 1.25, 0.30, 0.22, 0.45, 1.0, 0.85, 0.05, true);
-      addBox( 0.75, 0.12, 1.25, 0.30, 0.22, 0.45, 1.0, 0.85, 0.05, true);
-      // Sàn trung tâm gắn thiết bị
-      addBox(0.0, 0.18, 0.0, 1.35, 0.10, 1.6, 0.22, 0.28, 0.36, true);
-      // Tấm pin Năng lượng Mặt trời PV Mono
-      addBox(0.0, 0.28, 0.0, 1.15, 0.05, 1.25, 0.08, 0.32, 0.68, true);
-      // Cột ăng-ten LoRa 433MHz + Đèn hiệu đỉnh
-      addBox(0.45, 0.75, -0.45, 0.05, 1.0, 0.05, 0.90, 0.92, 0.95, true);
-      addBox(0.45, 1.28, -0.45, 0.12, 0.12, 0.12, 0.0, 1.0, 0.65, true);
+      // 1. Thân chính Trimaran (Center Hull) + Mũi vát
+      addBox(0.0, 0.06, 0.05, 0.56, 0.30, 2.55, 0.14, 0.56, 0.84, true);
+      addBox(0.0, 0.10, 1.40, 0.34, 0.22, 0.45, 0.22, 0.82, 0.96, true);
+      // Hai thân phụ Trimaran (Outrigger Pontoons) + thanh nối ngang
+      addBox(-0.92, 0.05, -0.05, 0.26, 0.22, 2.05, 0.96, 0.32, 0.16, true);
+      addBox( 0.92, 0.05, -0.05, 0.26, 0.22, 2.05, 0.96, 0.32, 0.16, true);
+      addBox(-0.92, 0.08, 1.05, 0.18, 0.16, 0.32, 1.0, 0.85, 0.08, true);
+      addBox( 0.92, 0.08, 1.05, 0.18, 0.16, 0.32, 1.0, 0.85, 0.08, true);
+      addBox(0.0, 0.20,  0.42, 1.88, 0.07, 0.14, 0.32, 0.38, 0.48, true);
+      addBox(0.0, 0.20, -0.52, 1.88, 0.07, 0.14, 0.32, 0.38, 0.48, true);
 
-      // 2. Cáp tời thẳng đứng theo phương trọng lực
-      let spoolWorld = transformBody(0.0, 0.15, 0.0);
-      let probeDepthZ = -Math.max(0.35, depth);
-      addBox(spoolWorld[0], probeDepthZ / 2, spoolWorld[2], 0.04, Math.abs(probeDepthZ), 0.04, 1.0, 0.92, 0.2, false);
+      // Sàn trung tâm + Tấm pin PV Mono + Trục cuộn tời
+      addBox(0.0, 0.24, 0.0, 0.88, 0.08, 1.45, 0.18, 0.24, 0.34, true);
+      addBox(0.0, 0.31, -0.10, 0.78, 0.04, 1.15, 0.08, 0.32, 0.70, true);
+      // Tang tời xoay theo độ sâu
+      const drumC = Math.cos(buoyAnim.winchDrumAngle), drumS = Math.sin(buoyAnim.winchDrumAngle);
+      addBox(0.0, 0.30, 0.56, 0.26, 0.14, 0.14, 0.95, 0.76, 0.18, true, (rx, ry, rz) => [
+        rx, ry * drumC - rz * drumS, ry * drumS + rz * drumC
+      ]);
+      // Cột ăng-ten LoRa 433MHz + Đèn hiệu đỉnh
+      addBox(0.28, 0.78, -0.52, 0.05, 0.96, 0.05, 0.90, 0.92, 0.95, true);
+      addBox(0.28, 1.30, -0.52, 0.12, 0.12, 0.12, 0.0, 1.0, 0.65, true);
+
+      // Chân vịt kép (Twin Propellers tại đuôi 2 outrigger, quay theo PWM động cơ)
+      const drawProp = (px, angleRad) => {
+        const cA = Math.cos(angleRad), sA = Math.sin(angleRad);
+        const rotZ = (rx, ry, rz) => [rx * cA - ry * sA, rx * sA + ry * cA, rz];
+        addBox(px, -0.12, -1.10, 0.09, 0.09, 0.16, 0.65, 0.72, 0.80, true);
+        addBox(px, -0.12, -1.20, 0.32, 0.05, 0.04, 0.15, 0.95, 0.78, true, rotZ);
+        addBox(px, -0.12, -1.20, 0.05, 0.32, 0.04, 0.15, 0.95, 0.78, true, rotZ);
+      };
+      drawProp(-0.92, buoyAnim.propAngleL);
+      drawProp( 0.92, buoyAnim.propAngleR);
+
+      // Bánh lái trung tâm (Rudder Blade nghiêng theo góc lái)
+      const rudRad = (buoyAnim.rudderDeg || 0.0) * Math.PI / 180.0;
+      const cRd = Math.cos(rudRad), sRd = Math.sin(rudRad);
+      addBox(0.0, -0.16, -1.32, 0.04, 0.28, 0.28, 0.98, 0.52, 0.12, true, (rx, ry, rz) => [
+        rx * cRd + rz * sRd, ry, -rx * sRd + rz * cRd
+      ]);
+
+      // 2. Cáp tời thẳng đứng theo phương trọng lực (0.0m..2.4m)
+      let spoolWorld = transformBody(0.0, 0.22, 0.56);
+      let probeDepthZ = -Math.max(0.18, clampedDepth);
+      addBox(spoolWorld[0], probeDepthZ / 2, spoolWorld[2], 0.035, Math.abs(probeDepthZ), 0.035, 1.0, 0.92, 0.2, false);
 
       // 3. Lồng cảm biến đa tầng (Sensor Cage phát sáng theo chất lượng nước)
       let cageCol = getColorForValue(currentParam, liveData[currentParam] || 86);
-      addBox(spoolWorld[0], probeDepthZ - 0.18, spoolWorld[2], 0.44, 0.34, 0.44, cageCol[0], cageCol[1], cageCol[2], false);
+      addBox(spoolWorld[0], probeDepthZ - 0.16, spoolWorld[2], 0.42, 0.32, 0.42, cageCol[0], cageCol[1], cageCol[2], false);
+      addBox(spoolWorld[0], probeDepthZ - 0.16, spoolWorld[2], 0.50, 0.05, 0.50, 0.92, 0.96, 1.0, false);
 
       // 4. Chùm sóng siêu âm Sonar 3D Acoustic Cone
       const coneR = 0.85;
@@ -1440,8 +1486,40 @@
 
     function renderFrame(nowMs) {
       if (!webglReady || !gl || gl.isContextLost()) return;
+      const dtSec = buoyAnim.lastTimeMs > 0 ? Math.min(0.1, Math.max(0.001, (nowMs - buoyAnim.lastTimeMs) * 0.001)) : 0.016;
+      buoyAnim.lastTimeMs = nowMs;
       lastRenderMs = nowMs;
       let timeSec = (nowMs - startTime) * 0.001;
+
+      // Smooth Roll/Pitch/Depth + Twin Propeller PWM + Rudder Deflection
+      const targetDepth = Math.max(0.0, Math.min(2.4, numOr(liveData.depth, 0.0)));
+      const depthDelta = targetDepth - buoyAnim.depth;
+      buoyAnim.depth += depthDelta * Math.min(1, dtSec * 5.0);
+      buoyAnim.winchDrumAngle += depthDelta * 6.0;
+      const targetRoll = numOr(liveData.roll, isLiveMode ? 0.0 : Math.sin(timeSec * 1.4) * 3.5);
+      const targetPitch = numOr(liveData.pitch, isLiveMode ? 0.0 : Math.cos(timeSec * 1.1) * 2.2);
+      buoyAnim.roll += (targetRoll - buoyAnim.roll) * Math.min(1, dtSec * 6.0);
+      buoyAnim.pitch += (targetPitch - buoyAnim.pitch) * Math.min(1, dtSec * 6.0);
+
+      const motL = Number.isFinite(Number(liveData.mot_l)) && Number(liveData.mot_l) !== 0
+        ? Number(liveData.mot_l)
+        : (isLiveMode ? Math.min(100, (numOr(liveData.spd, 0) / 8.0) * 100) : 55);
+      const motR = Number.isFinite(Number(liveData.mot_r)) && Number(liveData.mot_r) !== 0
+        ? Number(liveData.mot_r)
+        : (isLiveMode ? Math.min(100, (numOr(liveData.spd, 0) / 8.0) * 100) : 55);
+      buoyAnim.propAngleL += (motL / 100) * 18.0 * dtSec;
+      buoyAnim.propAngleR += (motR / 100) * 18.0 * dtSec;
+
+      let targetRudder = 0.0;
+      if (Number.isFinite(Number(liveData.rudder)) && Number(liveData.rudder) !== 90) {
+        targetRudder = Math.max(-35, Math.min(35, Number(liveData.rudder) - 90));
+      } else if (motL !== motR) {
+        targetRudder = Math.max(-35, Math.min(35, (motL - motR) * 0.35));
+      } else if (!isLiveMode) {
+        targetRudder = Math.sin(timeSec * 0.7) * 22;
+      }
+      buoyAnim.rudderDeg += (targetRudder - buoyAnim.rudderDeg) * Math.min(1, dtSec * 7.0);
+      buildBuoyMesh(buoyAnim.depth);
 
       if (autoRotate) {
         camera.theta += 0.004;
@@ -1898,6 +1976,9 @@
           liveData.roll  = numOr(d.roll,  liveData.roll);
           liveData.pitch = numOr(d.pitch, liveData.pitch);
           liveData.hdg   = numOr(d.hdg,   liveData.hdg);
+          liveData.mot_l = numOr(d.mot_l, liveData.mot_l);
+          liveData.mot_r = numOr(d.mot_r, liveData.mot_r);
+          liveData.rudder= numOr(d.rudder,liveData.rudder);
           liveData.port  = d.port || liveData.port || 'AUTO';
           liveData.hwm   = numOr(d.hwm,   0);
           liveData.adf   = numOr(d.adf,   0);

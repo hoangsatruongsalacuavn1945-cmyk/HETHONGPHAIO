@@ -46,7 +46,7 @@
 #define BTN3_AUTO_GEAR       21  // GPIO 21: Nhấn = Bật/Tắt Auto 3 Tầng (3/2) | Giữ 1s = Đổi cấp tốc độ + Push Cloud + Ping LoRa
 #define BTN4_SONAR_ECO_TARE  22  // GPIO 22: Nhấn = Bật/Tắt Né Vật Cản Sonar (23/24) | Giữ 1s = Tare IMU + Solar Eco + Tắt Còi
 #define TOTAL_TFT_PAGES      7
-#define GCS_MENU_COUNT       18
+#define GCS_MENU_COUNT       20
 
 // Cổng UART2 cho SIM 4G lắp trực tiếp trên Trạm Bờ (= 0 để giải phóng GPIO 21 & 22 cho BTN3/BTN4)
 #define USE_GCS_LOCAL_SIM4G  0
@@ -363,6 +363,13 @@ extern ActiveLinkTier gcsActiveLinkTier;
 extern TriLinkMode gcsTriLinkMode;
 extern bool gcsSim4gTurboRequested;
 extern char gcsLastHandoverReason[32];
+extern uint8_t uCtBits;
+extern uint8_t uPhSlopePct;
+extern float uThermalMaxC;
+extern char gcsSysLog[4][42];
+extern uint8_t gcsBinTeleModeReq;
+extern uint32_t gcsBinRxCount;
+extern bool gcsLoraReady;
 void executeGcsMenuItem(int idx);
 bool isValidDiscordWebhookUrl(const char* url);
 bool hasInvalidRfFieldChars(const char* s);

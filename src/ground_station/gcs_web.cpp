@@ -1408,6 +1408,9 @@ input{background:#06101b;font-weight:400}.btnm{background:var(--mint);color:#031
     <button onclick="qCmd('cal_ph=686')">🧪 pH 6.86</button>
     <button onclick="qCmd('cal_ph=918')">🧪 pH 9.18</button>
     <button class="btna" onclick="qCmd('page=6')">📺 Mo Trang Menu</button>
+    <button class="btnm" onclick="qCmd('debris=1')">🌀 Go Rac Chan Vit</button>
+    <button class="btnm" onclick="qCmd('bin_mode=2')">📦 LoRa Binary 86B</button>
+    <button class="btnm" onclick="qCmd('bin_mode=0')">📄 LoRa CSV Mode</button>
     <button class="btnc" onclick="qCmd('estop=1')">🛑 E-STOP KHAN</button>
   </div>
   <div id="msg"></div>
@@ -1550,6 +1553,7 @@ bool isWebAuthenticated() {
 
   if (hasCred) {
     loginFailCnt++;
+    gcsPushLog("WEB AUTH FAIL (%u)", (unsigned)loginFailCnt);
     if (loginFailCnt >= 5) {
       loginFailCnt = 0;
       unsigned long lockUntil = nowMs + 3000UL;
@@ -1713,13 +1717,14 @@ void setupWebServer() {
     char bIp[24];
     snprintf(bIp, sizeof(bIp), "%u.%u.%u.%u", buoyWifiIp[0], buoyWifiIp[1], buoyWifiIp[2], buoyWifiIp[3]);
     unsigned long wifiAge = (lastWifiRxFromBuoyMs > 0) ? (nowMs - lastWifiRxFromBuoyMs) : 0UL;
-    char json[1400];
+    char json[1600];
     snprintf(
       json, sizeof(json),
       "{\"ok\":true,\"link_tier\":\"%s\",\"trilink\":%u,\"ho_cnt\":%lu,\"ho_rsn\":\"%s\","
       "\"wifi_rx\":%lu,\"wifi_tx\":%lu,\"buoy_ip\":\"%s\",\"wifi_age_ms\":%lu,\"sim4g_trb\":%s,"
       "\"lora_prof\":%u,\"adr\":%s,\"rtt_ms\":%lu,\"rssi\":%d,\"snr\":%.1f,"
       "\"crc_err\":%lu,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu,"
+      "\"lora_ready\":%s,\"bin_rx\":%lu,\"ph_slope_pct\":%u,\"thermal_max_c\":%.1f,\"dr_active\":%s,"
       "\"gcs_heap\":%u,\"gcs_min_heap\":%u,\"gcs_temp\":%.1f,\"cpu_mhz\":%lu,\"uptime\":%lu,"
       "\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"boot_strap\":%u,"
       "\"s3_heap_kb\":%u,\"s3_temp\":%.1f,\"s3_bflags\":%u,\"hw_mask\":%u,\"adc_fault\":%u,"
@@ -1732,6 +1737,8 @@ void setupWebServer() {
       (unsigned long)uLoraRttMs, uRSSI, safeJsonF(uSNR),
       (unsigned long)(crcErrorCnt + loraHwCrcErrCnt), (unsigned long)gcsPktDropCount,
       (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt,
+      gcsLoraReady ? "true" : "false", (unsigned long)gcsBinRxCount,
+      (unsigned int)uPhSlopePct, safeJsonF(uThermalMaxC), (uCtBits & 0x04) ? "true" : "false",
       (unsigned int)ESP.getFreeHeap(), (unsigned int)esp_get_minimum_free_heap_size(),
       safeJsonF(uGcsChipTemp), (unsigned long)gcsCpuMhz, (unsigned long)(nowMs / 1000UL),
       (unsigned long)gcsTftDrawLastMs, (unsigned long)gcsTftDrawMaxMs,
@@ -2146,12 +2153,35 @@ void setupWebServer() {
     if (webServer.hasArg("anchor_on")){ queueSpecialCmd("CMD:0,90,16"); webServer.send(200, "text/plain", "OK"); return; }
     if (webServer.hasArg("anchor_off")){ queueSpecialCmd("CMD:0,90,17"); webServer.send(200, "text/plain", "OK"); return; }
     if (webServer.hasArg("report"))  { queueSpecialCmd("CMD:0,90,13"); webServer.send(200, "text/plain", "OK"); return; }
-    if (webServer.hasArg("emerg"))   {
+    if (webServer.hasArg("emerg") || webServer.hasArg("estop")) {
       autoModeRequested = false;
       webMotorOverride  = 0;
       webRudderOverride = 90;
       queueSpecialCmd("CMD:0,90,8");
       showGcsToast("PHANH KHAN CAP!", C_RED);
+      gcsPushLog("WEB E-STOP KHAN CAP!");
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("debris")) {
+      if (webServer.arg("debris").toInt() != 0) {
+        char c[28];
+        snprintf(c, sizeof(c), "CMD:0,90,%d", (int)WINCH_CMD_REVERSE_DEBRIS);
+        queueSpecialCmd(c);
+        showGcsToast("WEB: GO RAC CHAN VIT!", C_AMBER);
+        gcsPushLog("WEB: Go rac chan vit (CMD40)");
+      }
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("bin_mode")) {
+      int bm = constrain(webServer.arg("bin_mode").toInt(), 0, 2);
+      gcsBinTeleModeReq = (uint8_t)bm;
+      char c[28];
+      snprintf(c, sizeof(c), "CMD:%d,90,%d", bm, (int)WINCH_CMD_BINARY_TELE_MODE);
+      queueSpecialCmd(c);
+      showGcsToast((bm == 2) ? "LORA: BINARY 86B" : ((bm == 1) ? "LORA: DUAL MODE" : "LORA: CSV MODE"), C_AQUA);
+      gcsPushLog("WEB: LoRa bin_mode=%d", bm);
       webServer.send(200, "text/plain", "OK");
       return;
     }
@@ -2205,13 +2235,14 @@ void setupWebServer() {
     if (webServer.hasArg("m")) webMotorOverride  = constrain(webServer.arg("m").toInt(), -255, 255);
     if (webServer.hasArg("r")) webRudderOverride = constrain(webServer.arg("r").toInt(), 45, 135);
     if (webServer.hasArg("w")) {
-      webWinchOverride = constrain(webServer.arg("w").toInt(), 0, 37);
+      webWinchOverride = constrain(webServer.arg("w").toInt(), 0, 41);
       if (webWinchOverride == WINCH_CMD_AUTO_3LVL) {
         autoModeRequested = true;
       } else if (webWinchOverride == WINCH_CMD_EMERGENCY_STOP) {
         autoModeRequested = false;
         webMotorOverride  = 0;
         webRudderOverride = 90;
+        gcsPushLog("WEB E-STOP KHAN CAP!");
       } else if (webWinchOverride != 0) {
         // Lệnh tời thủ công (DỪNG / HẠ / THU HOME) phải hủy chế độ Auto 3 tầng,
         // giống hành vi công tắc vật lý SW5/SW6 — tránh Auto bật lại sau 2.5s.

@@ -6,6 +6,7 @@ bool initLoRaRadio(bool isRecovery);
 bool isLoraTxBusy();
 void pollLoRaTxDone();
 bool sendLoRaPacketSafe(const char* payload);
+bool sendBinaryTelemetryFrame();
 void printLoraDiagnostics();
 bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* srcTag);
 void sendLoRaTelemetry();

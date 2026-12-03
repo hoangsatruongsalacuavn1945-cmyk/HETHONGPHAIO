@@ -27,6 +27,8 @@ void updateAllSensors();
 
 void autoDetectADS1115();
 bool readAds1115MilliVolts(uint8_t channel, float &outMv);
+void autoDetectThermalCamera();
+void updateThermalCamera();
 void initBlackboxStore();
 void recordBlackboxIfOffline(bool forceNow = false);
 bool hasBlackboxRecords();

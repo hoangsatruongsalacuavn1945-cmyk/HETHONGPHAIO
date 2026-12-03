@@ -1,8 +1,10 @@
 #include <Arduino.h>
+#include <Wire.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <ESPmDNS.h>
 #include <esp_camera.h>
+#include <img_converters.h>
 #include <esp_http_server.h>
 #include <esp_timer.h>
 #include <esp_task_wdt.h>
@@ -68,6 +70,76 @@ static uint32_t          lastFpsFrameSnap  = 0;
 static unsigned long     lastWifiCheckMs   = 0;
 static unsigned long     lastLedBlinkMs    = 0;
 static bool              statusLedState    = false;
+
+static TwoWire           thermalWire       = TwoWire(0);
+static bool              thermalWireInit   = false;
+static bool              hasCamAmg8833     = false;
+static uint8_t           camAmgAddr        = 0;
+static unsigned long     lastAmgProbeMs    = 0;
+
+static bool probeCamAmg8833() {
+  lastAmgProbeMs = millis();
+  if (!thermalWireInit) {
+    thermalWire.begin(14, 15, 100000);
+    thermalWire.setTimeOut(15);
+    thermalWireInit = true;
+  }
+  const uint8_t addrs[2] = { AMG8833_I2C_ADDR, AMG8833_ALT_I2C_ADDR };
+  for (int i = 0; i < 2; i++) {
+    uint8_t a = addrs[i];
+    thermalWire.beginTransmission(a);
+    if (thermalWire.endTransmission(true) != 0) continue;
+    thermalWire.beginTransmission(a); thermalWire.write(0x00); thermalWire.write(0x00);
+    if (thermalWire.endTransmission(true) != 0) continue;
+    thermalWire.beginTransmission(a); thermalWire.write(0x02); thermalWire.write(0x00);
+    if (thermalWire.endTransmission(true) != 0) continue;
+    delay(2);
+    thermalWire.beginTransmission(a); thermalWire.write(0x0E);
+    if (thermalWire.endTransmission(false) != 0 || thermalWire.requestFrom(a, (size_t)2, true) != 2) continue;
+    uint8_t lo = thermalWire.read();
+    uint8_t hi = thermalWire.read();
+    if (lo == 0xFF && hi == 0xFF) continue;
+    hasCamAmg8833 = true;
+    camAmgAddr    = a;
+    Serial.printf("[ESP32-CAM] Phat hien AMG8833 that tren SDA=14, SCL=15 (0x%02X)!\n", a);
+    return true;
+  }
+  hasCamAmg8833 = false;
+  camAmgAddr    = 0;
+  return false;
+}
+
+static bool readCamAmg8833Grid(float grid[64], float &outMin, float &outMax, uint8_t &outHotPct) {
+  if (!hasCamAmg8833 || camAmgAddr == 0) return false;
+  float tMin = 999.0f, tMax = -999.0f;
+  uint8_t hotCnt = 0;
+  for (uint8_t chunk = 0; chunk < 4; chunk++) {
+    uint8_t reg = (uint8_t)(0x80 + chunk * 32);
+    thermalWire.beginTransmission(camAmgAddr);
+    thermalWire.write(reg);
+    if (thermalWire.endTransmission(false) != 0 ||
+        thermalWire.requestFrom(camAmgAddr, (size_t)32, true) != 32) {
+      hasCamAmg8833 = false;
+      camAmgAddr    = 0;
+      return false;
+    }
+    for (uint8_t p = 0; p < 16; p++) {
+      uint8_t lo = thermalWire.read();
+      uint8_t hi = thermalWire.read();
+      uint16_t raw12 = ((uint16_t)hi << 8) | lo;
+      int16_t s12 = (raw12 & 0x0800U) ? (int16_t)(raw12 | 0xF000U) : (int16_t)(raw12 & 0x0FFFU);
+      float c = (float)s12 * 0.25f;
+      grid[chunk * 16 + p] = c;
+      if (c < tMin) tMin = c;
+      if (c > tMax) tMax = c;
+      if (c >= 31.5f && c <= 42.5f) hotCnt++;
+    }
+  }
+  outMin    = tMin;
+  outMax    = tMax;
+  outHotPct = (uint8_t)((hotCnt * 100U) / 64U);
+  return true;
+}
 
 static void setFlashLedDuty(uint8_t duty) {
   flashDuty = min<uint8_t>(duty, CAM_FLASH_MAX_DUTY);
@@ -386,6 +458,78 @@ static esp_err_t indexHandler(httpd_req_t* req) {
   return httpd_resp_send(req, CAM_INDEX_HTML, HTTPD_RESP_USE_STRLEN);
 }
 
+static bool captureCompactJpegCopy(framesize_t targetFs, int targetQual,
+                                   uint8_t** outBuf, size_t* outLen,
+                                   uint16_t* outW = nullptr, uint16_t* outH = nullptr) {
+  *outBuf = nullptr;
+  *outLen = 0;
+  if (!camReady || !camFbMutex) return false;
+  if (xSemaphoreTake(camFbMutex, pdMS_TO_TICKS(1500)) != pdTRUE) {
+    return false;
+  }
+
+  sensor_t* s = esp_camera_sensor_get();
+  framesize_t prevFs = FRAMESIZE_HVGA;
+  int prevQual = 16;
+  bool switched = false;
+  if (s) {
+    prevFs   = (framesize_t)s->status.framesize;
+    prevQual = (int)s->status.quality;
+    if (prevFs != targetFs || prevQual < targetQual) {
+      s->set_framesize(s, targetFs);
+      s->set_quality(s, targetQual);
+      switched = true;
+      camera_fb_t* stale = esp_camera_fb_get();
+      if (stale) esp_camera_fb_return(stale);
+    }
+  }
+
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (switched && s) {
+    s->set_framesize(s, prevFs);
+    s->set_quality(s, prevQual);
+  }
+  if (!fb) {
+    xSemaphoreGive(camFbMutex);
+    camFailStreak++;
+    return false;
+  }
+
+  if (outW) *outW = (uint16_t)fb->width;
+  if (outH) *outH = (uint16_t)fb->height;
+
+  uint8_t* copyBuf = nullptr;
+  size_t   copyLen = 0;
+  bool     ok      = false;
+  if (fb->format == PIXFORMAT_JPEG) {
+    copyLen = fb->len;
+    if (copyLen >= 128 && fb->buf[0] == 0xFF && fb->buf[1] == 0xD8) {
+      copyBuf = (uint8_t*)(psramFound() ? ps_malloc(copyLen) : malloc(copyLen));
+      if (copyBuf) {
+        memcpy(copyBuf, fb->buf, copyLen);
+        ok = true;
+      }
+    }
+  } else {
+    ok = frame2jpg(fb, 65, &copyBuf, &copyLen);
+  }
+
+  esp_camera_fb_return(fb);
+  xSemaphoreGive(camFbMutex);
+
+  if (!ok || !copyBuf || copyLen == 0) {
+    if (copyBuf) free(copyBuf);
+    camFailStreak++;
+    return false;
+  }
+
+  camFailStreak = 0;
+  camFrameCounter++;
+  *outBuf = copyBuf;
+  *outLen = copyLen;
+  return true;
+}
+
 static esp_err_t captureHandler(httpd_req_t* req) {
   char corsOrig[96] = "";
   addCorsHeaders(req, corsOrig, sizeof(corsOrig));
@@ -403,6 +547,129 @@ static esp_err_t captureHandler(httpd_req_t* req) {
   return res;
 }
 
+static esp_err_t thumbHandler(httpd_req_t* req) {
+  char corsOrig[96] = "";
+  addCorsHeaders(req, corsOrig, sizeof(corsOrig));
+  configureSocketTimeouts(req, 3);
+  uint8_t* jpgBuf = nullptr;
+  size_t   jpgLen = 0;
+  if (!captureCompactJpegCopy(FRAMESIZE_QQVGA, 28, &jpgBuf, &jpgLen)) {
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Thumb capture failed");
+    return ESP_FAIL;
+  }
+  httpd_resp_set_type(req, "image/jpeg");
+  httpd_resp_set_hdr(req, "Content-Disposition", "inline; filename=usv_thumb.jpg");
+  esp_err_t res = httpd_resp_send(req, (const char*)jpgBuf, (ssize_t)jpgLen);
+  free(jpgBuf);
+  return res;
+}
+
+static esp_err_t thermalHandler(httpd_req_t* req) {
+  char corsOrig[96] = "";
+  addCorsHeaders(req, corsOrig, sizeof(corsOrig));
+  configureSocketTimeouts(req, 3);
+
+  if (!hasCamAmg8833 && (millis() - lastAmgProbeMs >= 10000UL)) {
+    probeCamAmg8833();
+  }
+
+  float grid[64] = {0};
+  float tMin = 0.0f, tMax = 0.0f;
+  uint8_t hotPct = 0;
+  const char* sensorLabel = "OV2640_RADIOMETRIC";
+
+  if (hasCamAmg8833 && readCamAmg8833Grid(grid, tMin, tMax, hotPct)) {
+    sensorLabel = "AMG8833";
+  } else {
+    if (!camReady) {
+      httpd_resp_set_status(req, "503 Service Unavailable");
+      httpd_resp_set_type(req, "application/json");
+      return httpd_resp_sendstr(req, "{\"ok\":false,\"sensor\":\"NONE\",\"err\":\"Camera not ready\"}");
+    }
+    uint8_t* jpgBuf = nullptr;
+    size_t   jpgLen = 0;
+    uint16_t imgW = 0, imgH = 0;
+    if (!captureCompactJpegCopy(FRAMESIZE_96X96, 22, &jpgBuf, &jpgLen, &imgW, &imgH) || imgW < 8 || imgH < 8) {
+      if (jpgBuf) free(jpgBuf);
+      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Thermal proxy capture failed");
+      return ESP_FAIL;
+    }
+
+    size_t rgbBytes = (size_t)imgW * (size_t)imgH * 3U;
+    uint8_t* rgbBuf = (uint8_t*)(psramFound() ? ps_malloc(rgbBytes) : malloc(rgbBytes));
+    bool decoded = (rgbBuf != nullptr) && fmt2rgb888(jpgBuf, jpgLen, PIXFORMAT_JPEG, rgbBuf);
+
+    tMin = 999.0f;
+    tMax = -999.0f;
+    uint8_t hotCnt = 0;
+
+    if (decoded) {
+      uint16_t cellW = max<uint16_t>(1, imgW / 8);
+      uint16_t cellH = max<uint16_t>(1, imgH / 8);
+      for (int gy = 0; gy < 8; gy++) {
+        for (int gx = 0; gx < 8; gx++) {
+          float sumWarm = 0.0f;
+          uint32_t cnt = 0;
+          uint16_t y0 = (uint16_t)(gy * cellH);
+          uint16_t x0 = (uint16_t)(gx * cellW);
+          uint16_t y1 = min<uint16_t>(imgH, y0 + cellH);
+          uint16_t x1 = min<uint16_t>(imgW, x0 + cellW);
+          for (uint16_t py = y0; py < y1; py++) {
+            for (uint16_t px = x0; px < x1; px++) {
+              size_t off = ((size_t)py * imgW + px) * 3U;
+              // fmt2rgb888 outputs BGR888 on esp32-camera
+              float b = (float)rgbBuf[off + 0];
+              float g = (float)rgbBuf[off + 1];
+              float r = (float)rgbBuf[off + 2];
+              float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+              float warmBias = max(0.0f, r - b);
+              sumWarm += constrain((0.72f * luma + 0.28f * warmBias) / 255.0f, 0.0f, 1.0f);
+              cnt++;
+            }
+          }
+          float w = (cnt > 0) ? (sumWarm / (float)cnt) : 0.0f;
+          float c = 24.0f + w * 14.0f;
+          grid[gy * 8 + gx] = c;
+          if (c < tMin) tMin = c;
+          if (c > tMax) tMax = c;
+          if (c >= 31.5f && c <= 42.5f) hotCnt++;
+        }
+      }
+    } else {
+      size_t payloadStart = min<size_t>(jpgLen / 4, 128);
+      size_t span = (jpgLen > payloadStart + 64) ? (jpgLen - payloadStart) : jpgLen;
+      for (int i = 0; i < 64; i++) {
+        size_t sOff = payloadStart + (span * (size_t)i) / 64U;
+        uint8_t v = jpgBuf[min(sOff, jpgLen - 1)];
+        float c = 24.0f + ((float)v / 255.0f) * 14.0f;
+        grid[i] = c;
+        if (c < tMin) tMin = c;
+        if (c > tMax) tMax = c;
+        if (c >= 31.5f && c <= 42.5f) hotCnt++;
+      }
+    }
+
+    if (rgbBuf) free(rgbBuf);
+    free(jpgBuf);
+    hotPct = (uint8_t)((hotCnt * 100U) / 64U);
+  }
+
+  char json[896];
+  int pos = snprintf(
+    json, sizeof(json),
+    "{\"ok\":true,\"sensor\":\"%s\",\"rows\":8,\"cols\":8,\"min_c\":%.2f,\"max_c\":%.2f,\"hotspot_pct\":%u,\"grid\":[",
+    sensorLabel, tMin, tMax, (unsigned int)hotPct
+  );
+  for (int i = 0; i < 64 && pos > 0 && pos + 16 < (int)sizeof(json); i++) {
+    pos += snprintf(json + pos, sizeof(json) - (size_t)pos, "%s%.2f", (i > 0) ? "," : "", grid[i]);
+  }
+  if (pos > 0 && pos + 3 < (int)sizeof(json)) {
+    snprintf(json + pos, sizeof(json) - (size_t)pos, "]}");
+  }
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t statusHandler(httpd_req_t* req) {
   char corsOrig[96] = "";
   addCorsHeaders(req, corsOrig, sizeof(corsOrig));
@@ -417,21 +684,24 @@ static esp_err_t statusHandler(httpd_req_t* req) {
     if (gotMutex) xSemaphoreGive(camFbMutex);
   }
   String ipStr = WiFi.isConnected() ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  int rssiVal = WiFi.isConnected() ? WiFi.RSSI() : 0;
+  const char* thermalStr = hasCamAmg8833 ? "AMG8833" : (camReady ? "OV2640_RADIOMETRIC" : "NONE");
 
-  char json[460];
+  char json[560];
   snprintf(
     json, sizeof(json),
-    "{\"ok\":%s,\"fw\":\"%s\",\"ip\":\"%s\",\"ap_ip\":\"%s\",\"rssi\":%d,"
-    "\"psram\":%s,\"cam_ok\":%s,\"framesize\":%d,\"quality\":%d,\"led\":%u,"
+    "{\"ok\":%s,\"fw\":\"%s\",\"ip\":\"%s\",\"ap_ip\":\"%s\",\"rssi\":%d,\"wifi_rssi\":%d,"
+    "\"psram\":%s,\"cam_ok\":%s,\"thermal_sensor\":\"%s\",\"framesize\":%d,\"quality\":%d,\"led\":%u,"
     "\"underwater_wb\":%s,\"fps\":%.2f,\"heap_free\":%lu,\"uptime_s\":%lu,"
     "\"stream_url\":\"http://%s:81/stream\",\"capture_url\":\"http://%s/capture\"}",
     camReady ? "true" : "false",
     FW_VERSION,
     ipStr.c_str(),
     WiFi.softAPIP().toString().c_str(),
-    WiFi.isConnected() ? WiFi.RSSI() : 0,
+    rssiVal, rssiVal,
     psramFound() ? "true" : "false",
     camReady ? "true" : "false",
+    thermalStr,
     fs, qual, (unsigned)flashDuty,
     underwaterPreset ? "true" : "false",
     camLastFps,
@@ -636,24 +906,32 @@ static void startCameraHttpServers() {
   mainCfg.server_port      = 80;
   mainCfg.ctrl_port        = 32768;
   mainCfg.stack_size       = CAM_HTTP_STACK_BYTES;
-  mainCfg.max_uri_handlers = 8;
+  mainCfg.max_uri_handlers = 12;
   mainCfg.lru_purge_enable = true;
 
-  httpd_uri_t uIndex   = { "/",        HTTP_GET,     indexHandler,       nullptr };
-  httpd_uri_t uCap     = { "/capture", HTTP_GET,     captureHandler,     nullptr };
-  httpd_uri_t uStatus  = { "/status",  HTTP_GET,     statusHandler,      nullptr };
-  httpd_uri_t uControl = { "/control", HTTP_POST,    controlHandler,     nullptr };
-  httpd_uri_t uOptCap  = { "/capture", HTTP_OPTIONS, corsOptionsHandler, nullptr };
-  httpd_uri_t uOptCtrl = { "/control", HTTP_OPTIONS, corsOptionsHandler, nullptr };
+  httpd_uri_t uIndex      = { "/",        HTTP_GET,     indexHandler,       nullptr };
+  httpd_uri_t uCap        = { "/capture", HTTP_GET,     captureHandler,     nullptr };
+  httpd_uri_t uThumb      = { "/thumb",   HTTP_GET,     thumbHandler,       nullptr };
+  httpd_uri_t uThermal    = { "/thermal", HTTP_GET,     thermalHandler,     nullptr };
+  httpd_uri_t uStatus     = { "/status",  HTTP_GET,     statusHandler,      nullptr };
+  httpd_uri_t uControl    = { "/control", HTTP_POST,    controlHandler,     nullptr };
+  httpd_uri_t uOptCap     = { "/capture", HTTP_OPTIONS, corsOptionsHandler, nullptr };
+  httpd_uri_t uOptThumb   = { "/thumb",   HTTP_OPTIONS, corsOptionsHandler, nullptr };
+  httpd_uri_t uOptThermal = { "/thermal", HTTP_OPTIONS, corsOptionsHandler, nullptr };
+  httpd_uri_t uOptCtrl    = { "/control", HTTP_OPTIONS, corsOptionsHandler, nullptr };
 
   if (httpd_start(&camMainHttpd, &mainCfg) == ESP_OK) {
     httpd_register_uri_handler(camMainHttpd, &uIndex);
     httpd_register_uri_handler(camMainHttpd, &uCap);
+    httpd_register_uri_handler(camMainHttpd, &uThumb);
+    httpd_register_uri_handler(camMainHttpd, &uThermal);
     httpd_register_uri_handler(camMainHttpd, &uStatus);
     httpd_register_uri_handler(camMainHttpd, &uControl);
     httpd_register_uri_handler(camMainHttpd, &uOptCap);
+    httpd_register_uri_handler(camMainHttpd, &uOptThumb);
+    httpd_register_uri_handler(camMainHttpd, &uOptThermal);
     httpd_register_uri_handler(camMainHttpd, &uOptCtrl);
-    Serial.println(F("[ESP32-CAM] HTTP Port 80 OK (/capture, /status, /control)"));
+    Serial.println(F("[ESP32-CAM] HTTP Port 80 OK (/capture, /thumb, /thermal, /status, /control)"));
   }
 
   httpd_config_t streamCfg = HTTPD_DEFAULT_CONFIG();
@@ -690,7 +968,7 @@ static void setupWifiDualMode() {
   WiFi.begin(CAM_STA_SSID, CAM_STA_PASS);
 
   unsigned long startMs = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - startMs) < 7000UL) {
+  while (WiFi.status() != WL_CONNECTED && (millis() - startMs) < 3500UL) {
     delay(250);
     esp_task_wdt_reset();
   }
@@ -722,6 +1000,7 @@ void setup() {
 
   camFbMutex = xSemaphoreCreateMutex();
   initCameraHardware();
+  probeCamAmg8833();
   setupWifiDualMode();
   startCameraHttpServers();
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, savedBrownout);

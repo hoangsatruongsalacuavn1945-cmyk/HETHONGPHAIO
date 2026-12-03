@@ -4,17 +4,25 @@
 
 import csv
 import datetime as dt
+import hashlib
+import hmac
 import json
 import math
 import os
 import re
 import secrets
+import struct
 import tempfile
 import threading
 import time
 
 FW_VERSION = "5.0-SOLAR-SONAR-PRO"
 CRC_SALT = 0xA7
+DEFAULT_CHEM_HMAC_KEY = "ChemStation-2026"
+BINARY_TELE_MAGIC = 0xA5
+BINARY_TELE_VERSION = 0x05
+BINARY_TELE_FMT = "<BBIiiHHHhhHHhhHHhHhHhHHHHHHHhHHHHBBBBBBBBBhIB"
+BINARY_TELE_STRUCT = struct.Struct(BINARY_TELE_FMT)
 
 FIELDS = [
     "ph", "tds", "ntu", "temp", "amp", "bat", "roll", "ct1", "ct2", "pitch",
@@ -135,10 +143,10 @@ def sanitize_serial_line(text: str) -> str:
     return _CTRL_CHARS_RE.sub("", str(text)).strip()
 
 
-def calc_keyed_crc8(data: str, salt: int = CRC_SALT) -> int:
-    """Keyed CRC-8 (poly 0x31, init salt 0xA7) matching C++ firmware."""
+def calc_keyed_crc8_bytes(raw: bytes, salt: int = CRC_SALT) -> int:
+    """Keyed CRC-8 (poly 0x31, init salt 0xA7) over raw bytes matching C++ firmware."""
     crc = salt & 0xFF
-    for ch in data.encode("utf-8", "ignore"):
+    for ch in raw:
         crc ^= ch
         for _ in range(8):
             if crc & 0x80:
@@ -146,6 +154,11 @@ def calc_keyed_crc8(data: str, salt: int = CRC_SALT) -> int:
             else:
                 crc = (crc << 1) & 0xFF
     return crc
+
+
+def calc_keyed_crc8(data: str, salt: int = CRC_SALT) -> int:
+    """Keyed CRC-8 (poly 0x31, init salt 0xA7) matching C++ firmware."""
+    return calc_keyed_crc8_bytes(data.encode("utf-8", "ignore"), salt=salt)
 
 
 def verify_crc8(payload: str, crc_hex: str, prefix: str = "USV:") -> bool:
@@ -580,3 +593,305 @@ def append_csv_row(csv_path: str, row_dict_or_list, max_bytes: int = 10 * 1024 *
                     return False
                 time.sleep(0.05)
     return False
+
+
+def _resolve_hmac_key(key: str = None) -> bytes:
+    """Resolve HMAC key from explicit argument, CHEM_HMAC_KEY env, or default."""
+    if key is not None and str(key) != "":
+        return str(key).encode("utf-8")
+    env_k = os.environ.get("CHEM_HMAC_KEY", "").strip()
+    return (env_k or DEFAULT_CHEM_HMAC_KEY).encode("utf-8")
+
+
+def calc_chem_hmac32(data, key: str = None) -> int:
+    """Compute big-endian uint32 truncated HMAC-SHA256 matching C++ chemHmac32."""
+    raw = data if isinstance(data, (bytes, bytearray, memoryview)) else str(data).encode("utf-8", "ignore")
+    digest = hmac.new(_resolve_hmac_key(key), bytes(raw), hashlib.sha256).digest()
+    return int.from_bytes(digest[:4], "big")
+
+
+def calc_chem_hmac32_hex(data, key: str = None) -> str:
+    """Return 8-char uppercase hex digest of chemHmac32."""
+    return f"{calc_chem_hmac32(data, key=key):08X}"
+
+
+def sign_hmac_command(cmd: str, seq: int, key: str = None) -> str:
+    """Sign command into <cmd>~<seq>:<8HEX>*<CRC8> matching C++ chemSignRfPacket."""
+    clean_cmd = sanitize_serial_line(cmd)
+    if not clean_cmd:
+        raise ValueError("Empty command cannot be signed")
+    seq_i = safe_int(seq, 0, 1, 0xFFFFFFFF)
+    if seq_i <= 0:
+        raise ValueError("Command sequence must be >= 1")
+    msg = f"{clean_cmd}~{seq_i}"
+    sig_hex = calc_chem_hmac32_hex(msg, key=key)
+    body = f"{msg}:{sig_hex}"
+    crc = calc_keyed_crc8(body)
+    return f"{body}*{crc:02X}"
+
+
+def verify_hmac_command(cmd: str, seq: int, sig_hex: str, last_seq: int = 0, key: str = None) -> bool:
+    """Verify HMAC-32 signature and monotonic anti-replay sequence."""
+    clean_cmd = sanitize_serial_line(cmd)
+    if not clean_cmd or not sig_hex:
+        return False
+    seq_i = to_int(seq, None)
+    last_i = safe_int(last_seq, 0, 0, 0xFFFFFFFF)
+    if seq_i is None or seq_i <= 0 or seq_i <= last_i:
+        return False
+    rx_hex = str(sig_hex).strip().upper()
+    if not re.fullmatch(r"[0-9A-F]{8}", rx_hex):
+        return False
+    expected_hex = calc_chem_hmac32_hex(f"{clean_cmd}~{seq_i}", key=key)
+    return hmac.compare_digest(expected_hex, rx_hex)
+
+
+def pack_binary_telemetry_v5(d: dict, hmac_key: str = None) -> bytes:
+    """Pack telemetry dict into 86-byte UsvBinaryTelemetryV5 packet with HMAC-32 + CRC-8."""
+    d = d or {}
+
+    def _dist_cm(val) -> int:
+        fv = to_float(val, -1.0)
+        if fv is None or fv < 0.0:
+            return 0xFFFF
+        return safe_int(round(fv), 0xFFFF, 0, 65534)
+
+    tds_v = safe_float(d.get("tds"), 0.0, 0.0, 65535.0)
+    ec_v = safe_float(d.get("ec"), tds_v * 2.0, 0.0, 65535.0)
+    ct_bits = (
+        (0x01 if safe_int(d.get("ct1"), 0) else 0)
+        | (0x02 if safe_int(d.get("ct2"), 0) else 0)
+        | (0x04 if d.get("dr_active") else 0)
+        | (0x08 if d.get("has_thermal") else 0)
+    )
+    if "s3_heap_kb" in d:
+        s3_heap_kb = safe_int(d.get("s3_heap_kb"), 0, 0, 255)
+    else:
+        s3_heap_kb = safe_int(safe_int(d.get("s3_heap"), 0) // 1024, 0, 0, 255)
+
+    raw_zero = bytearray(BINARY_TELE_STRUCT.pack(
+        BINARY_TELE_MAGIC,
+        BINARY_TELE_VERSION,
+        safe_int(d.get("seq"), 0, 0, 0xFFFFFFFF),
+        safe_int(round(safe_float(d.get("lat"), 0.0, -90.0, 90.0) * 100000.0), 0, -2147483648, 2147483647),
+        safe_int(round(safe_float(d.get("lng"), 0.0, -180.0, 180.0) * 100000.0), 0, -2147483648, 2147483647),
+        safe_int(round(safe_float(d.get("ph"), 0.0, 0.0, 14.0) * 100.0), 0, 0, 65535),
+        safe_int(round(tds_v), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("ntu"), 0.0, 0.0, 6553.5) * 10.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("temp"), 0.0, -3276.8, 3276.7) * 10.0), 0, -32768, 32767),
+        safe_int(round(safe_float(d.get("amp"), 0.0, -327.68, 327.67) * 100.0), 0, -32768, 32767),
+        safe_int(round(safe_float(d.get("bat"), 0.0, 0.0, 655.35) * 100.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("do"), 0.0, 0.0, 655.35) * 100.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("roll"), 0.0, -3276.8, 3276.7) * 10.0), 0, -32768, 32767),
+        safe_int(round(safe_float(d.get("pitch"), 0.0, -3276.8, 3276.7) * 10.0), 0, -32768, 32767),
+        safe_int(round(safe_float(d.get("hdg"), 0.0, 0.0, 360.0) * 10.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("dep", d.get("depth", 0.0)), 0.0, 0.0, 655.35) * 100.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("mtmp", d.get("mpuT", 0.0)), 0.0, -3276.8, 3276.7) * 10.0), 0, -32768, 32767),
+        safe_int(round(ec_v), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("s3t", d.get("s3ChipT", 0.0)), 0.0, -3276.8, 3276.7) * 10.0), 0, -32768, 32767),
+        safe_int(round(safe_float(d.get("spd"), 0.0, 0.0, 655.35) * 100.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("alt"), 0.0, -3276.8, 3276.7) * 10.0), 0, -32768, 32767),
+        safe_int(round(safe_float(d.get("homed"), 0.0, 0.0, 6553.5) * 10.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("tgthdg", d.get("tgtHdg", 0.0)), 0.0, 0.0, 360.0) * 10.0), 0, 0, 65535),
+        _dist_cm(d.get("dist_f", d.get("dist", -1.0))),
+        _dist_cm(d.get("dist_l", d.get("distL", -1.0))),
+        _dist_cm(d.get("dist_r", d.get("distR", -1.0))),
+        safe_int(round(safe_float(d.get("solv"), 0.0, 0.0, 655.35) * 100.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("bstv"), 0.0, 0.0, 655.35) * 100.0), 0, 0, 65535),
+        safe_int(round(safe_float(d.get("solw"), 0.0, -3276.8, 3276.7) * 10.0), 0, -32768, 32767),
+        safe_int(d.get("hwm", d.get("hw", 0)), 0, 0, 65535),
+        safe_int(d.get("flags2"), 0, 0, 65535),
+        safe_int(d.get("s3_bflags"), 0, 0, 65535),
+        safe_int(d.get("bat_mv"), 0, 0, 65535),
+        safe_int(d.get("stage"), 0, 0, 255),
+        safe_int(d.get("alr", d.get("alerts", 0)), 0, 0, 255),
+        safe_int(d.get("wqi"), 0, 0, 255),
+        safe_int(d.get("sats"), 0, 0, 255),
+        safe_int(d.get("pwrst"), 0, 0, 255),
+        safe_int(d.get("adf", d.get("adcFault", 0)), 0, 0, 255),
+        ct_bits,
+        s3_heap_kb,
+        safe_int(round(safe_float(d.get("ph_slope_pct"), 100.0, 0.0, 255.0)), 100, 0, 255),
+        safe_int(round(safe_float(d.get("thermal_max_c"), 0.0, -3276.8, 3276.7) * 10.0), 0, -32768, 32767),
+        0,
+        0,
+    ))
+    mac = calc_chem_hmac32(raw_zero[:81], key=hmac_key)
+    struct.pack_into("<I", raw_zero, 81, mac)
+    raw_zero[85] = calc_keyed_crc8_bytes(raw_zero[:85])
+    return bytes(raw_zero)
+
+
+def unpack_binary_telemetry_v5(raw: bytes, hmac_key: str = None) -> dict:
+    """Validate and unpack 86-byte UsvBinaryTelemetryV5 packet into normalized telemetry dict."""
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ValueError("Binary telemetry must be bytes-like")
+    buf = bytes(raw)
+    if len(buf) != BINARY_TELE_STRUCT.size:
+        raise ValueError(f"Invalid binary telemetry length: {len(buf)} != {BINARY_TELE_STRUCT.size}")
+    fields = BINARY_TELE_STRUCT.unpack(buf)
+    (
+        magic, version, seq, lat1e5, lng1e5,
+        ph_x100, tds_ppm, ntu_x10, temp_x10, amp_x100,
+        bat_x100, do_x100, roll_x10, pitch_x10, hdg_x10,
+        depth_cm, mput_x10, ec_uscm, s3t_x10, spd_x100,
+        alt_x10, homed_x10, tgthdg_x10, dist_cm, distl_cm,
+        distr_cm, solv_x100, bstv_x100, solw_x10, hw_mask,
+        flags2, s3_bflags, bat_mv, stage, alerts,
+        wqi, sats, pwrst, adc_fault, ct_bits,
+        s3_heap_kb, ph_slope_pct, thermal_max_x10, hmac32, crc8,
+    ) = fields
+
+    if magic != BINARY_TELE_MAGIC or version != BINARY_TELE_VERSION:
+        raise ValueError(f"Invalid binary header: magic=0x{magic:02X}, version=0x{version:02X}")
+    if calc_keyed_crc8_bytes(buf[:85]) != crc8:
+        raise ValueError("Binary telemetry CRC-8 mismatch")
+    if calc_chem_hmac32(buf[:81], key=hmac_key) != hmac32:
+        raise ValueError("Binary telemetry HMAC-32 mismatch")
+
+    lat = round(lat1e5 / 100000.0, 5)
+    lng = round(lng1e5 / 100000.0, 5)
+    ph = round(ph_x100 / 100.0, 2)
+    tds = float(tds_ppm)
+    ntu = round(ntu_x10 / 10.0, 1)
+    temp = round(temp_x10 / 10.0, 1)
+    amp = round(amp_x100 / 100.0, 2)
+    bat = round(bat_x100 / 100.0, 2)
+    do_val = round(do_x100 / 100.0, 2)
+    dist_f = -1.0 if dist_cm == 0xFFFF else float(dist_cm)
+    dist_l = -1.0 if distl_cm == 0xFFFF else float(distl_cm)
+    dist_r = -1.0 if distr_cm == 0xFFFF else float(distr_cm)
+    pos_dists = [v for v in (dist_f, dist_l, dist_r) if v > 0.0]
+    dist_min = min(pos_dists) if pos_dists else -1.0
+    dep = round(depth_cm / 100.0, 2)
+    gps_fix = bool((flags2 & 0x0002) or (sats >= 4 and (abs(lat) > 0.001 or abs(lng) > 0.001)))
+    wqi_final = int(wqi) if wqi > 0 else calc_wqi(ph, do_val, tds, ntu, temp)
+
+    return {
+        "seq": int(seq),
+        "lat": lat,
+        "lng": lng,
+        "gps_fix": gps_fix,
+        "ph": ph,
+        "tds": tds,
+        "ec": float(ec_uscm),
+        "ntu": ntu,
+        "temp": temp,
+        "amp": amp,
+        "bat": bat,
+        "batpct": calc_battery_percent(bat),
+        "watt": round(bat * amp, 2),
+        "do": do_val,
+        "roll": round(roll_x10 / 10.0, 1),
+        "pitch": round(pitch_x10 / 10.0, 1),
+        "hdg": round(hdg_x10 / 10.0, 1),
+        "dep": dep,
+        "depth": dep,
+        "mtmp": round(mput_x10 / 10.0, 1),
+        "s3t": round(s3t_x10 / 10.0, 1),
+        "spd": round(spd_x100 / 100.0, 2),
+        "alt": round(alt_x10 / 10.0, 1),
+        "homed": round(homed_x10 / 10.0, 1),
+        "tgthdg": round(tgthdg_x10 / 10.0, 1),
+        "dist": dist_min,
+        "dist_f": dist_f,
+        "dist_l": dist_l,
+        "dist_r": dist_r,
+        "solv": round(solv_x100 / 100.0, 2),
+        "bstv": round(bstv_x100 / 100.0, 2),
+        "solw": round(solw_x10 / 10.0, 1),
+        "hwm": int(hw_mask),
+        "flags2": int(flags2),
+        "s3_bflags": int(s3_bflags),
+        "bat_mv": int(bat_mv),
+        "stage": int(stage),
+        "alr": int(alerts),
+        "wqi": wqi_final,
+        "sats": int(sats),
+        "pwrst": int(pwrst),
+        "adf": int(adc_fault),
+        "ct1": 1 if (ct_bits & 0x01) else 0,
+        "ct2": 1 if (ct_bits & 0x02) else 0,
+        "dr_active": bool(ct_bits & 0x04),
+        "has_thermal": bool(ct_bits & 0x08),
+        "s3_heap_kb": int(s3_heap_kb),
+        "s3_heap": int(s3_heap_kb) * 1024,
+        "ph_slope_pct": int(ph_slope_pct),
+        "thermal_max_c": round(thermal_max_x10 / 10.0, 1),
+        "qcvn": calc_qcvn08_grade(ph, do_val, ntu, tds),
+        "qcvn_cls": evaluate_qcvn_status(ph, tds, ntu, temp, do_val, int(adc_fault)),
+        "fw": FW_VERSION,
+        "proto": 5,
+    }
+
+
+def evaluate_stratification_anomaly(surf: dict, mid: dict, bot: dict) -> dict:
+    """Detect thermal inversion and benthic hypoxia across 3-depth water column layers."""
+    def _is_valid_layer(layer) -> bool:
+        if not isinstance(layer, dict) or not layer:
+            return False
+        if "v" in layer:
+            return bool(layer.get("v"))
+        return any(k in layer for k in ("t", "temp", "do", "do_mgl", "ph"))
+
+    if not _is_valid_layer(surf) or not _is_valid_layer(bot):
+        return {
+            "valid": False,
+            "thermal_inversion": False,
+            "benthic_hypoxia": False,
+            "delta_temp_bot_surf": 0.0,
+            "delta_ph_bot_surf": 0.0,
+            "delta_do_surf_bot": 0.0,
+            "anomalies": [],
+        }
+
+    s_temp = safe_float(surf.get("t", surf.get("temp")), 0.0)
+    b_temp = safe_float(bot.get("t", bot.get("temp")), 0.0)
+    s_ph = safe_float(surf.get("ph"), 0.0)
+    b_ph = safe_float(bot.get("ph"), 0.0)
+    s_do = safe_float(surf.get("do", surf.get("do_mgl")), 0.0)
+    b_do = safe_float(bot.get("do", bot.get("do_mgl")), 0.0)
+
+    d_temp = round(b_temp - s_temp, 2)
+    d_ph = round(b_ph - s_ph, 2)
+    d_do = round(s_do - b_do, 2)
+    thermal_inv = (d_temp > 1.5) or (abs(d_temp) > 4.5)
+    hypoxia = (0.1 < b_do < 4.0)
+    anomalies = []
+    if thermal_inv:
+        anomalies.append("THERMAL_INVERSION")
+    if hypoxia:
+        anomalies.append("BENTHIC_HYPOXIA")
+
+    return {
+        "valid": True,
+        "thermal_inversion": thermal_inv,
+        "benthic_hypoxia": hypoxia,
+        "delta_temp_bot_surf": d_temp,
+        "delta_ph_bot_surf": d_ph,
+        "delta_do_surf_bot": d_do,
+        "mid_valid": _is_valid_layer(mid),
+        "anomalies": anomalies,
+    }
+
+
+def diagnose_ph_electrode_health(v401_mv: float, v686_mv: float, v918_mv: float, temp_c: float = 25.0) -> dict:
+    """Evaluate 3-point pH electrode Nernst slope efficiency (%) and zero-point offset (mV)."""
+    t_c = safe_float(temp_c, 25.0, 0.0, 60.0)
+    ideal_slope = 59.16 * ((t_c + 273.15) / 298.15)
+    v401 = safe_float(v401_mv, 0.0)
+    v686 = safe_float(v686_mv, 2500.0)
+    v918 = safe_float(v918_mv, 0.0)
+    span_mv = abs(v401 - v918)
+    obs_slope = span_mv / 5.17
+    slope_pct = max(0.0, min(130.0, (obs_slope / max(40.0, ideal_slope)) * 100.0))
+    zero_offset_mv = v686 - 2500.0
+    aging_warn = (slope_pct < 85.0) or (abs(zero_offset_mv) > 55.0)
+    return {
+        "slope_pct": round(slope_pct, 2),
+        "obs_slope_mv_ph": round(obs_slope, 2),
+        "ideal_slope_mv_ph": round(ideal_slope, 2),
+        "zero_offset_mv": round(zero_offset_mv, 2),
+        "aging_warn": aging_warn,
+        "status": "AGING_WARN" if aging_warn else "HEALTHY",
+    }

@@ -54,11 +54,11 @@ USV_COMPONENTS = [
         "stt": 2,
         "name": "Module LoRa Ra-02 (SX1278 433MHz)",
         "category": "Viễn Thông Vô Tuyến Cự Ly Xa",
-        "specs": "Tần số 433MHz, BW 500kHz, SF7, CR4/5, Preamble 6, +20dBm PA_BOOST (PA_DAC 0x87, OCP 160mA), LNA Boost HF 0x03, LBT 350ms + TX_DONE 950ms",
+        "specs": "433MHz, BW 500kHz, SF7, CR4/5, +20dBm PA_BOOST, Hot-Plug SX1278 (RegVersion 0x42==0x12), Binary 86B UsvBinaryTelemetryV5 (<35ms)",
         "pinout": "SPI: NSS=GPIO 15, SCK=GPIO 11, MISO=GPIO 13, MOSI=GPIO 14, RST=GPIO 21 (DIO0=-1 polling IRQ qua SPI)",
-        "function": "Đường truyền viễn thông chính 1-3km chống rớt gói ngoài sông hồ: Truyền 45 trường Telemetry + Hộp đen Store-and-Forward khi mất sóng, kiểm *CRC-8 mọi chiều và nhận lệnh điều khiển/Grid Waypoint/Còi.",
+        "function": "Đường truyền chính 1-3km (PRO 5.2-PRO-ULTIMATE): Hỗ trợ Hot-Plug LoRa tự phục hồi SPI qua RegVersion 0x42, truyền gói nhị phân 86B UsvBinaryTelemetryV5 (<35ms @ SF7/500kHz, CMD:41) hoặc 45 trường CSV, kiểm HMAC-32 + *CRC-8.",
         "badge_color": "#0284C7",
-        "tag": "LORA 433MHz SF7"
+        "tag": "LORA 433 HOT-PLUG"
     },
     {
         "stt": 3,
@@ -314,11 +314,11 @@ USV_COMPONENTS = [
         "stt": 28,
         "name": "Module Camera AI-Thinker ESP32-CAM (OV2640 2MP + OmniVision AI)",
         "category": "Thị Giác Máy Tính & Cứu Hộ SAR",
-        "specs": "OV2640 UXGA/VGA JPEG, 2 framebuffer PSRAM, Flash LED PWM 180/255 chống Brownout, Port 80 (/capture, /control) & Port 81 (/stream), STA 192.168.4.20 + AP 192.168.6.1",
-        "pinout": "XCLK=G0, SIOD=G26, SIOC=G27, Y2..Y9=(5,18,19,21,36,39,34,35), VSYNC=G25, HREF=G23, PCLK=G22, Flash=G4 | Nguồn Buck 5V/2A + tụ 1000µF (Cắt nguồn Pin<30% via PIN_CAM_PWR_EN)",
-        "function": "Nhận diện đa miền (Trên Bờ · Biển/Mặt Nước · Dưới Biển · Bầu Trời) 80 lớp COCO-SSD + bù đỏ khử đục dưới nước, tự chụp bằng chứng khi né vật cản & báo động cứu nạn SAR.",
+        "specs": "OV2640 UXGA/VGA JPEG, Port 80 (/capture, /thumb, /thermal, /control) & Port 81 (/stream), OV2640 Radiometric CPL Shader + Ironbow LUT",
+        "pinout": "XCLK=G0, SIOD=G26, SIOC=G27, Y2..Y9=(5,18,19,21,36,39,34,35), Flash=G4 | Tùy chọn AMG8833 I2C (SDA=14, SCL=15, 0x69) | Nguồn Buck 5V/2A",
+        "function": "Nhận diện đa miền COCO-SSD + WebGL Digital CPL Polarizer triệt lóa mặt nước & Ironbow Thermal Shader (/thumb + /thermal), fallback OV2640_RADIOMETRIC khi chưa gắn AMG8833.",
         "badge_color": "#0EA5E9",
-        "tag": "ESP32-CAM AI"
+        "tag": "ESP32-CAM CPL+IR"
     },
     {
         "stt": 29,
@@ -339,6 +339,16 @@ USV_COMPONENTS = [
         "function": "Tìm kiếm phao ban đêm/sương mù bằng âm thanh beacon, phát Morse SOS khi gặp nạn nhân/lật phao, báo động tức thời khi rò nước khoang điện tử & tự cắt tải phụ.",
         "badge_color": "#EF4444",
         "tag": "SIREN FSM + LEAK"
+    },
+    {
+        "stt": 31,
+        "name": "(Tùy Chọn PRO) Camera Nhiệt IR Array AMG8833 (8x8) / MLX90640 (32x24)",
+        "category": "Mở Rộng Nhiệt Hồng Ngoại & Cứu Hộ SAR",
+        "specs": "AMG8833 Grid-EYE 8x8 (I2C 0x69, alt 0x68, 10FPS) hoặc MLX90640 32x24 (I2C 0x33); fallback phần mềm OV2640 Radiometric CPL Shader",
+        "pinout": "Phao S3 I2C chung: SDA=GPIO 1, SCL=GPIO 2 (0x69/0x33) | Hoặc ESP32-CAM: SDA=GPIO 14, SCL=GPIO 15 (VCC 3.3V)",
+        "function": "Đo bản đồ nhiệt thân nhiệt SAR (31.5–42.0°C) xuất qua /api/thermal & /thermal lên WebGL Ironbow Thermal Shader; không cắm phần cứng tự động chạy mô phỏng radiometric từ OV2640 + Digital CPL.",
+        "badge_color": "#F97316",
+        "tag": "IR AMG8833/MLX90640"
     }
 ]
 
@@ -358,21 +368,21 @@ GCS_COMPONENTS = [
         "stt": 2,
         "name": "Màn Hình Màu IPS TFT 2.0 inch ST7789 (240x320)",
         "category": "Giao Diện Hiển Thị Hiện Trường",
-        "specs": "Tấm nền IPS góc nhìn rộng 178°, độ phân giải 240x320 Pixel, chuẩn giao tiếp SPI tần số cao 27MHz - 40MHz",
+        "specs": "Tấm nền IPS góc nhìn rộng 178°, độ phân giải 240x320 Pixel, SPI 27MHz, TFT 7-Page PRO HUD (20 lệnh nhanh) + 4-line GCS Fault Log",
         "pinout": "VSPI chung: CS=GPIO 5, DC=GPIO 2, RST=GPIO 4, MOSI=GPIO 23, SCK=GPIO 18",
-        "function": "Màn hình tác chiến cầm tay hiển thị 5 trang giao diện chuyên nghiệp: Trang 0 (HUD buồng lái + Solar/Boost), Trang 1 (Đồ thị sóng 120 điểm), Trang 2 (Khảo sát cột nước 3 tầng), Trang 3 (Ma trận 14 linh kiện), Trang 4 (Radar 360° + cung vật cản Sonar).",
+        "function": "Màn hình tác chiến cầm tay 7 trang PRO HUD (20 lệnh điều khiển nhanh, đồ thị 120 điểm, cột nước 3 tầng, ma trận 14 linh kiện, Radar 360°, trang chẩn đoán Board & nhật ký lỗi 4-line GCS Fault Log).",
         "badge_color": "#0284C7",
-        "tag": "TFT IPS 240x320"
+        "tag": "TFT 7-PAGE PRO"
     },
     {
         "stt": 3,
         "name": "Module LoRa Ra-02 (SX1278 433MHz - Trạm Bờ)",
         "category": "Viễn Thông Vô Tuyến Trạm Bờ",
-        "specs": "433MHz, Shared VSPI 1.5MHz, SF7, CR4/5, Pre6, +20dBm PA_BOOST (PA_DAC 0x87, OCP 160mA) + LNA Boost HF 0x03, LBT 350ms, TX_DONE 950ms",
+        "specs": "433MHz, Shared VSPI 4MHz, SF7/500kHz, +20dBm PA_BOOST, Hot-Plug SX1278 (RegVersion 0x42==0x12), hỗ trợ 86B UsvBinaryTelemetryV5 (<35ms)",
         "pinout": "VSPI chung: NSS=GPIO 15, RST=GPIO 16, DIO0=GPIO 17, SCK=GPIO 18, MISO=GPIO 19, MOSI=GPIO 23",
-        "function": "Thu nhận gói Telemetry 45 trường & phát lệnh Joystick/Auto/Grid/Còi tầm xa ổn định không xung đột TFT (IRQ Polling, không LoRa.end()).",
+        "function": "Thu nhận gói 86B UsvBinaryTelemetryV5 (CMD:41) & 45 trường CSV, phát lệnh HMAC-32 (gồm CMD:40 Reverse Debris Clear) và tự phục hồi Hot-Plug LoRa qua RegVersion 0x42 không xung đột TFT.",
         "badge_color": "#0D9488",
-        "tag": "GCS LORA 433 SF7"
+        "tag": "GCS LORA HOT-PLUG"
     },
     {
         "stt": 4,
@@ -478,9 +488,10 @@ GPIO_MATRIX = [
     (56, "Trạm Bờ GCS (ESP32)", "GPIO 21", "BTN3_AUTO_GEAR (Nút 3: Auto 3 Tầng / Tốc độ+Push+Ping)", "GPIO In (Pull-up 3.3V)", "Active LOW GND, chống dội 50ms: Ngắn = Auto 3 Tầng / Thu tời 0m (CMD3/CMD2) | Giữ 1s = Đổi cấp tốc độ + Push Cloud + Ping", "HOẠT ĐỘNG TỐT (Có Bảo Vệ)"),
     (57, "Trạm Bờ GCS (ESP32)", "GPIO 22", "BTN4_SONAR_ECO_TARE (Nút 4: Né cản / Tare+Eco+Còi)", "GPIO In (Pull-up 3.3V)", "Active LOW GND: Ngắn = Bật/Tắt Né cản Sonar (CMD23/24) | Giữ 1s = Tare IMU (CMD9) + Solar Eco (CMD28) + Im còi (CMD25)", "HOẠT ĐỘNG TỐT (Có Bảo Vệ)"),
     # Module Camera AI-Thinker ESP32-CAM & Cảm biến mở rộng (Tùy chọn)
-    (58, "ESP32-CAM (OV2640 AI)", "GPIO 0,26,27,4,33", "Bus Camera SCCB + XCLK + Flash/Status LED", "OV2640 + LEDC PWM", "XCLK=G0, SIOD=G26, SIOC=G27, Flash=G4 (max 180/255 chống Brownout), LED đỏ=G33 | Port 80 /capture & 81 /stream", "HOẠT ĐỘNG TỐT (Có Bảo Vệ)"),
+    (58, "ESP32-CAM (OV2640 AI)", "GPIO 0,26,27,4,33", "Bus Camera SCCB + XCLK + Flash/Status LED", "OV2640 + LEDC PWM", "Port 80 (/capture, /thumb, /thermal) & 81 /stream; OV2640 Radiometric CPL Shader + tùy chọn AMG8833 SDA=14/SCL=15", "HOẠT ĐỘNG TỐT (Có Bảo Vệ)"),
     (59, "Phao USV (I2C 0x48)", "GPIO 1 / GPIO 2", "ADS1115 16-bit ADC (Tùy chọn nâng cấp ADC)", "I2C (100kHz, 3.3V)", "Tự động nhận diện địa chỉ 0x48: đọc pH(A0), TDS(A1), NTU(A2), ACS712(A3) triệt tiêu phi tuyến", "HOẠT ĐỘNG TỐT (Có Bảo Vệ)"),
-    (60, "Phao USV (Tùy chọn -D)", "-D PIN_PH/TDS_PWR_EN, PIN_LEAK_SENSOR, PIN_CAM_PWR_EN", "Cách ly vòng đất MOSFET, Rò nước IP67 & Ngắt CAM", "GPIO Digital Out/In", "Đóng cắt luân phiên pH/TDS chống vòng đất; phát còi LEAK_ALARM & ngắt CAM khi rò nước hoặc Pin <30%", "SẴN SÀNG KÍCH HOẠT")
+    (60, "Phao USV (Tùy chọn -D)", "-D PIN_PH/TDS_PWR_EN, PIN_LEAK_SENSOR, PIN_CAM_PWR_EN", "Cách ly vòng đất MOSFET, Rò nước IP67 & Ngắt CAM", "GPIO Digital Out/In", "Đóng cắt luân phiên pH/TDS chống vòng đất; phát còi LEAK_ALARM & ngắt CAM khi rò nước hoặc Pin <30%", "SẴN SÀNG KÍCH HOẠT"),
+    (61, "Phao USV / CAM (Tùy chọn PRO)", "GPIO 1 / GPIO 2 (hoặc CAM 14/15)", "Camera Nhiệt IR AMG8833 (0x69) / MLX90640 (0x33)", "I2C (100kHz, 3.3V)", "Tự động probe I2C 0x69/0x33 phục vụ /api/thermal & Ironbow LUT; không cắm tự dùng OV2640 Radiometric CPL Shader", "SẴN SÀNG MỞ RỘNG")
 ]
 
 def hex_to_rgb(hex_str):

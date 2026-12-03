@@ -1193,6 +1193,278 @@ console.log('APPS_SCRIPT_VM_OK');
             for sym in symbols:
                 self.assertIn(sym, src, f"Missing {sym} in {rel}")
 
+    def test_25_binary_86b_telemetry_parity_and_hotplug_lora(self):
+        import usv_protocol as proto
+
+        self.assertEqual(proto.BINARY_TELE_STRUCT.size, 86)
+        self.assertLess(proto.BINARY_TELE_STRUCT.size, 90)
+
+        sample = {
+            "seq": 777,
+            "lat": 21.05482,
+            "lng": 105.82145,
+            "ph": 7.24,
+            "tds": 315.0,
+            "ntu": 14.5,
+            "temp": 28.6,
+            "amp": -1.12,
+            "bat": 12.18,
+            "do": 7.42,
+            "roll": -2.3,
+            "pitch": 1.8,
+            "hdg": 182.5,
+            "depth": 1.05,
+            "mpuT": 31.4,
+            "ec": 630.0,
+            "s3ChipT": 42.1,
+            "spd": 1.85,
+            "alt": 5.4,
+            "homed": 22.8,
+            "tgtHdg": 180.0,
+            "dist": 135.0,
+            "distL": 180.0,
+            "distR": 210.0,
+            "solv": 17.65,
+            "bstv": 12.35,
+            "solw": 15.8,
+            "hw": 16383,
+            "flags2": 0x4106,
+            "s3_bflags": 0x80,
+            "bat_mv": 2832,
+            "stage": 4,
+            "alerts": 0,
+            "wqi": 93,
+            "sats": 10,
+            "pwrst": 1,
+            "adcFault": 0,
+            "ct1": 0,
+            "ct2": 1,
+            "dr_active": True,
+            "has_thermal": True,
+            "s3_heap_kb": 184,
+            "ph_slope_pct": 98,
+            "thermal_max_c": 36.4,
+        }
+        raw = proto.pack_binary_telemetry_v5(sample)
+        self.assertEqual(len(raw), 86)
+        unpacked = proto.unpack_binary_telemetry_v5(raw)
+        self.assertEqual(unpacked["seq"], 777)
+        self.assertAlmostEqual(unpacked["ph"], 7.24, places=2)
+        self.assertAlmostEqual(unpacked["amp"], -1.12, places=2)
+        self.assertAlmostEqual(unpacked["thermal_max_c"], 36.4, places=1)
+        self.assertEqual(unpacked["ph_slope_pct"], 98)
+        self.assertTrue(unpacked["dr_active"])
+        self.assertTrue(unpacked["has_thermal"])
+
+        bad_crc = bytearray(raw)
+        bad_crc[-1] ^= 0xFF
+        with self.assertRaises(ValueError):
+            proto.unpack_binary_telemetry_v5(bytes(bad_crc))
+
+        bad_mac = bytearray(raw)
+        bad_mac[10] ^= 0x01
+        with self.assertRaises(ValueError):
+            proto.unpack_binary_telemetry_v5(bytes(bad_mac))
+
+        self.assertTrue(gcs.parse_usv_telemetry("BIN:" + raw.hex().upper(), port_name="TEST-BIN"))
+        with gcs.telemetry_lock:
+            self.assertEqual(gcs.latest_telemetry.get("seq"), 777)
+            self.assertAlmostEqual(gcs.latest_telemetry.get("thermal_max_c"), 36.4, places=1)
+
+        checks = [
+            (os.path.join("include", "usv_common.h"), ["sizeof(UsvBinaryTelemetryV5) == 86", "WINCH_CMD_REVERSE_DEBRIS", "WINCH_CMD_BINARY_TELE_MODE"]),
+            (os.path.join("src", "usv_buoy", "comms_lora_4g.cpp"), ["sendBinaryTelemetryFrame", "sx1278ReadReg(0x42)"]),
+            (os.path.join("src", "ground_station", "gcs_comms.cpp"), ["gcsPushLog", "gcsLoraReady"]),
+            (os.path.join("src", "ground_station", "main.cpp"), ["processIncomingBinaryTelemetryV5", "BIN_MODE:"]),
+        ]
+        for rel, symbols in checks:
+            fpath = os.path.join(ROOT_DIR, rel)
+            with open(fpath, "r", encoding="utf-8") as fh:
+                src = fh.read()
+            for sym in symbols:
+                self.assertIn(sym, src, f"Missing {sym} in {rel}")
+
+    def test_26_hmac_cmd_geofence_polygon_and_pdf_brief(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        import usv_protocol as proto
+
+        while not gcs.cmd_queue.empty():
+            gcs.cmd_queue.get_nowait()
+
+        server = gcs.ReusableThreadingHTTPServer(("127.0.0.1", 0), gcs.GcsWebHandler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{port}"
+        orig_cfg = gcs.load_gcs_config()
+        orig_gf = gcs.load_geofence_config()
+        orig_seq = gcs._cmd_last_seq
+        try:
+            def _req(path, method="GET", body=None, headers=None):
+                data = json.dumps(body).encode("utf-8") if isinstance(body, dict) else body
+                req = urllib.request.Request(base + path, data=data, headers=headers or {}, method=method)
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status, dict(resp.headers), resp.read().decode("utf-8", "replace")
+                except urllib.error.HTTPError as e:
+                    return e.code, dict(e.headers), e.read().decode("utf-8", "replace")
+
+            hdrs = {"Content-Type": "application/json", "X-GCS-Token": gcs.GCS_ADMIN_TOKEN}
+            # 1) Signed HMAC command succeeds; forged/replayed rejected with 403
+            seq_ok = max(1000, int(orig_seq) + 10)
+            pkt = proto.sign_hmac_command("CMD:0,90,40", seq_ok)
+            c, _, raw_ok = _req("/api/cmd_hmac", method="POST", body={"packet": pkt, "unwrap": 1}, headers=hdrs)
+            self.assertEqual(c, 200)
+            self.assertTrue(json.loads(raw_ok).get("ok"))
+            self.assertEqual(gcs.cmd_queue.get_nowait().strip(), "CMD:0,90,40")
+
+            # Replay same seq -> 403
+            c, _, _ = _req("/api/cmd_hmac", method="POST", body={"packet": pkt, "unwrap": 1}, headers=hdrs)
+            self.assertEqual(c, 403)
+
+            # 2) Geofence setup + violation auto-RTH
+            c, _, raw_gf = _req("/api/geofence", method="POST", body={
+                "mode": "circle", "center_lat": 21.05482, "center_lng": 105.82145, "radius_m": 40.0, "auto_rth": True
+            }, headers=hdrs)
+            self.assertEqual(c, 200)
+            self.assertTrue(json.loads(raw_gf)["geofence"]["mode"] == "circle")
+            with gcs._geofence_lock:
+                gcs._last_geofence_rth_ts = 0.0
+            self.assertTrue(gcs.check_geofence_violation(21.05680, 105.82145))
+            self.assertEqual(gcs.cmd_queue.get_nowait().strip(), "CMD:0,90,10")
+
+            # 3) Polygon Lawnmower mission generation
+            poly = [
+                [21.05460, 105.82120],
+                [21.05460, 105.82180],
+                [21.05510, 105.82180],
+                [21.05510, 105.82120],
+            ]
+            c, _, raw_poly = _req("/api/mission/polygon", method="POST", body={
+                "polygon": poly, "spacing_m": 15.0, "heading_deg": 35.0, "auto_start": False
+            }, headers=hdrs)
+            self.assertEqual(c, 200)
+            poly_res = json.loads(raw_poly)
+            self.assertGreaterEqual(poly_res["count"], 2)
+
+            # 4) Stratified CSV & PDF Report Brief
+            c, _, csv_txt = _req("/api/export/stratified_csv", headers=hdrs)
+            self.assertEqual(c, 200)
+            self.assertIn("QCVN", csv_txt)
+
+            c, _, brief_html = _req("/api/export/report_brief", headers=hdrs)
+            self.assertEqual(c, 200)
+            self.assertIn("QCVN 08:2023", brief_html)
+        finally:
+            gcs._cmd_last_seq = orig_seq
+            gcs.save_geofence_config(orig_gf)
+            gcs.save_gcs_config(orig_cfg)
+            while not gcs.cmd_queue.empty():
+                gcs.cmd_queue.get_nowait()
+            server.shutdown()
+            server.server_close()
+
+        for rel, symbols in [
+            (os.path.join("public", "usv_core.js"), ["signCommandHmac32", "startGamepadPolling", "generatePolygonLawnmower", "openPdfReportBrief"]),
+            (os.path.join("public", "index.html"), ["tacHmacPreview", "tacGamepadPill", "/api/export/report_brief"]),
+        ]:
+            with open(os.path.join(ROOT_DIR, rel), "r", encoding="utf-8") as fh:
+                src = fh.read()
+            for sym in symbols:
+                self.assertIn(sym, src, f"Missing {sym} in {rel}")
+
+    def test_27_ph_nernst_rtca_winch_shoal_dr_and_dp_burst(self):
+        import usv_protocol as proto
+
+        # Verify healthy electrode vs aging electrode
+        good = proto.diagnose_ph_electrode_health(2675.0, 2500.0, 2365.0, 25.0)
+        self.assertGreater(good["slope_pct"], 85.0)
+        self.assertFalse(good["aging_warn"])
+
+        aged = proto.diagnose_ph_electrode_health(2580.0, 2410.0, 2390.0, 25.0)
+        self.assertLess(aged["slope_pct"], 85.0)
+        self.assertTrue(aged["aging_warn"])
+
+        # Verify stratification inversion & benthic hypoxia alerts
+        anom = proto.evaluate_stratification_anomaly(
+            {"valid": True, "temp": 26.0, "ph": 7.2, "do": 7.1},
+            {"valid": True, "temp": 26.5, "ph": 7.0, "do": 5.2},
+            {"valid": True, "temp": 28.4, "ph": 6.5, "do": 3.2},
+        )
+        self.assertTrue(anom["valid"])
+        self.assertTrue(anom["thermal_inversion"])
+        self.assertTrue(anom["benthic_hypoxia"])
+
+        checks = [
+            (os.path.join("include", "usv_common.h"), ["evalPh3PointQuadraticNernst", "diagnosePhElectrode", "pushAndEvaluateAdaptive", "evaluateStratificationProfile", "BAT_PRO_T2_ECO_CELL_V"]),
+            (os.path.join("src", "usv_buoy", "sensors_water.cpp"), ["evalPh3PointQuadraticNernst", "pushAndEvaluateAdaptive", "autoDetectThermalCamera"]),
+            (os.path.join("src", "usv_buoy", "winch_ctrl.cpp"), ["lakeMaxSafeDepthM", "[USV-SHOAL]"]),
+            (os.path.join("src", "usv_buoy", "nav_pid.cpp"), ["updateDeadReckoning", "updateVirtualAnchorDP", "startReverseDebrisClear"]),
+            (os.path.join("src", "usv_buoy", "failsafe_power.cpp"), ["proEcoDerateActive", "BAT_PRO_T3_RTH_CELL_V"]),
+        ]
+        for rel, symbols in checks:
+            with open(os.path.join(ROOT_DIR, rel), "r", encoding="utf-8") as fh:
+                src = fh.read()
+            for sym in symbols:
+                self.assertIn(sym, src, f"Missing {sym} in {rel}")
+
+    def test_28_thermal_cam_cpl_shader_and_auto_healer_sqlite(self):
+        import threading
+        import urllib.request
+        import chemstation_auto_healer as healer
+        from tools import khkt_validation_suite as kvs
+
+        # 1) Statistical KPIs & TN1..TN6 benchmark builder
+        stats = kvs.calc_mean_median_sd([10.0, 12.0, 14.0])
+        self.assertAlmostEqual(stats["mean"], 12.0, places=3)
+        self.assertAlmostEqual(stats["median"], 12.0, places=3)
+        fit = kvs.calc_r2_and_rmse([1.0, 2.0, 3.0], [1.1, 1.9, 3.0])
+        self.assertGreater(fit["r2"], 0.98)
+        self.assertLess(fit["rmse"], 0.15)
+        self.assertEqual(len(kvs.build_tn1_tn6_benchmark_plan()), 6)
+
+        # 2) Auto-Healer LocalSqliteVault archival
+        db_path = os.path.join(self._tmpdir.name, "vault_test.db")
+        vault = healer.LocalSqliteVault(db_path=db_path)
+        try:
+            self.assertTrue(vault.archive_telemetry({"seq": 55, "ph": 7.1, "tds": 250, "ntu": 8, "temp": 28.0, "bat": 12.1, "wqi": 92, "qcvn": "A"}))
+            self.assertTrue(vault.record_incident_db("TEST_EVENT", "Sample detail", "NOOP", True))
+            cnt = vault.get_recent_counts()
+            self.assertGreaterEqual(cnt["snapshots"], 1)
+            self.assertGreaterEqual(cnt["events"], 1)
+        finally:
+            vault.close()
+
+        # 3) /api/thermal GET endpoint
+        server = gcs.ReusableThreadingHTTPServer(("127.0.0.1", 0), gcs.GcsWebHandler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/thermal", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                th = json.loads(resp.read().decode("utf-8", "replace"))
+            self.assertTrue(th.get("ok"))
+            self.assertIn("max_c", th)
+            self.assertIn("source", th)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        checks = [
+            (os.path.join("src", "esp32_cam", "main.cpp"), ['"/thumb"', '"/thermal"', "OV2640_RADIOMETRIC", "AMG8833"]),
+            (os.path.join("public", "omni_vision_ai.js"), ["omniGlCanvas", "omniBtnCpl", "omniBtnThermal", "omniBtnSarSiren"]),
+            (os.path.join("public", "sw.js"), ["aqua-sentinel-v7"]),
+            (os.path.join("docs", "HO_SO_THIET_KE_PRO_VA_6_THUC_NGHIEM_KHKT.md"), ["TN1", "TN6", "UsvBinaryTelemetryV5"]),
+        ]
+        for rel, symbols in checks:
+            with open(os.path.join(ROOT_DIR, rel), "r", encoding="utf-8") as fh:
+                src = fh.read()
+            for sym in symbols:
+                self.assertIn(sym, src, f"Missing {sym} in {rel}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

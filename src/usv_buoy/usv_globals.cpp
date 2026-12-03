@@ -143,6 +143,13 @@ float phRefVolt7Init  = 0.0f;   // Điện áp chuẩn pH trung tính ban đầu
 float phSlopeInit     = 0.0f;   // Độ dốc ban đầu để tính % hiệu suất điện cực pH (V/pH)
 float phDriftMv       = 0.0f;   // Độ trôi điện thế điểm 0 điện cực pH (mV)
 bool  phDriftWarning  = false;  // Cảnh báo điện cực pH trôi > 45mV hoặc hiệu suất < 80%
+float phElectrodeSlopePct = 100.0f;
+float phZeroOffsetMv  = 0.0f;
+float phCalMv401      = 0.0f;
+float phCalMv686      = 0.0f;
+float phCalMv918      = 0.0f;
+float phCalTempC      = 25.0f;
+bool  ph3PtCalReady   = false;
 float lastRawPhVolt   = 2.50f;  // Điện áp thực tế gần nhất tại chân pH (V)
 float batDividerRatio = 4.30f;  // P0-5: Tỉ số chuẩn mạch cầu phân áp 33kΩ / 10kΩ = 4.30 (hỗ trợ hiệu chuẩn VOM lưu NVS)
 float tdsCalibFactor  = 1.00f;  // Hệ số hiệu chuẩn TDS (nhân vào ppm thô)
@@ -423,3 +430,21 @@ uint32_t usvWifiUdpTxCnt = 0;
 uint32_t usvHandoverCount = 0;
 char usvLastHandoverReason[32] = "BOOT";
 uint8_t usvI2cFoundMask = 0;
+float lakeMaxSafeDepthM = 1.85f;
+double shoalLat = 0.0, shoalLng = 0.0;
+bool drActive = false;
+double drLat = 0.0, drLng = 0.0;
+unsigned long drLastStepMs = 0;
+unsigned long gpsLostForDrMs = 0;
+bool hasThermalCam = false;
+uint8_t thermalSensorKind = 0;
+float thermalMinC = 0.0f, thermalMaxC = 0.0f, thermalAvgC = 0.0f;
+uint8_t thermalHotspotPct = 0;
+float thermalGrid8x8[64] = {0};
+uint8_t usvBinaryTeleMode = 0;
+bool reverseDebrisActive = false;
+unsigned long reverseDebrisStartMs = 0;
+unsigned long lastLoraProbeMs = 0;
+bool proEcoDerateActive = false;
+unsigned long lowBatProEcoStart = 0;
+unsigned long lowBatProRthStart = 0;

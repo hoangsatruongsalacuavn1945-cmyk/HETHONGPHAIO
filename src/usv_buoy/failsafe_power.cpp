@@ -323,12 +323,66 @@ void updateMultiTierBatteryFailsafes() {
   if (!batValidSnap || vBatSnap < 2.0f) {
     lowBatTier2Start        = 0;
     lowBatTier3Start        = 0;
+    lowBatProEcoStart       = 0;
+    lowBatProRthStart       = 0;
     tier3RecoverHoldStartMs = 0;
     return; // Giữ nguyên batTier3CutoffActive nếu đã chốt để tránh nhấp nháy batValid làm mở lại tải
   }
 
   unsigned long now = millis();
   float cellV = calcBatteryCellVolt(vBatSnap, forcedBatteryCells);
+
+  // PRO 4-Tier 3S Thresholds (khi không đang sạc Solar)
+  if (!solarChargingActive && !batTier3CutoffActive && cellV < BAT_PRO_T2_ECO_CELL_V) {
+    if (lowBatProEcoStart == 0) {
+      lowBatProEcoStart = now;
+    } else if (now - lowBatProEcoStart >= 5000UL) {
+      if (!proEcoDerateActive) {
+        proEcoDerateActive = true;
+        Serial.printf("[USV-BAT-PRO] Tier 2 ECO: Pin %.2fV (%.2fV/cell < %.2fV >5s) -> Giam 30%% cong suat day!\n",
+                      vBatSnap, cellV, BAT_PRO_T2_ECO_CELL_V);
+      }
+    }
+  } else if (cellV >= BAT_PRO_T1_FULL_CELL_V || (solarChargingActive && cellV >= BAT_PRO_T2_ECO_CELL_V + 0.08f)) {
+    lowBatProEcoStart = 0;
+    if (proEcoDerateActive) {
+      proEcoDerateActive = false;
+      Serial.println(F("[USV-BAT-PRO] Tier 1 FULL: Pin hoi phuc -> Mo lai 100% cong suat day."));
+    }
+  } else {
+    lowBatProEcoStart = 0;
+  }
+
+  static bool proTier3RthTriggered = false;
+  if (!solarChargingActive && !batTier3CutoffActive && cellV < BAT_PRO_T3_RTH_CELL_V) {
+    if (lowBatProRthStart == 0) {
+      lowBatProRthStart = now;
+    } else if ((now - lowBatProRthStart >= 5000UL) && !proTier3RthTriggered) {
+      proTier3RthTriggered = true;
+      if (gridMissionActive) {
+        abortGridMission();
+      }
+      if (winchDepthM > 0.05f && winchMode == 0 && !isReliftingFromMud && digitalRead(PIN_CT2_TOP_HOME) != LOW) {
+        driveWinch(WINCH_CMD_HOME);
+      }
+      if (!returnHomeActive && (gpsFixValid || drActive) && (homeGpsLat != 0.0 || homeGpsLng != 0.0) && homeDistanceM > 4.0f) {
+        batTier2RthTriggered = true;
+        virtualAnchorActive  = false;
+        returnHomeActive     = true;
+        headingHoldActive    = true;
+        pidHeadingIntegral   = 0.0f;
+        lastPidTickMs        = 0;
+        cmdMotor             = RETURN_HOME_MOTOR_PWM;
+      }
+      Serial.printf("[USV-BAT-PRO] Tier 3 RTH: Pin %.2fV (%.2fV/cell < %.2fV >5s) -> Huy luoi, thu toi CT2 & RTH!\n",
+                    vBatSnap, cellV, BAT_PRO_T3_RTH_CELL_V);
+    }
+  } else if (cellV >= BAT_PRO_T3_RTH_CELL_V + 0.12f) {
+    lowBatProRthStart = 0;
+    proTier3RthTriggered = false;
+  } else {
+    lowBatProRthStart = 0;
+  }
 
   // Tier 3: Khẩn cấp cắt toàn bộ động cơ & tời (< 3.15V/cell trong 2s)
   if (cellV < BAT_CELL_TIER3_CUTOFF_V) {

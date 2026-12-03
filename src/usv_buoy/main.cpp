@@ -90,15 +90,37 @@ void setup() {
   solarEcoMode         = nvsPrefs.getBool("sol_eco", false);
   obstacleAvoidEnabled = nvsPrefs.getBool("obs_en", true);
 
-  // Fix #P6 (Solar-Aware Early Deep Sleep Guard): Kiểm tra pin TRƯỚC khi bật Wi-Fi / LoRa / Servo khi thức dậy từ Deep Sleep!
+  // Fix #P6 (Solar-Aware Early Deep Sleep Guard): Kiểm tra pin TRƯỚC khi bật Wi-Fi / Servo khi thức dậy từ Deep Sleep; phát 1 gói LoRa USV_SOS trước khi ngủ tiếp!
   if (rr == ESP_RST_DEEPSLEEP) {
     float wakeMv = readMilliVoltsFiltered(PIN_BAT_3S, 9);
     if (wakeMv >= 65.0f) {
       float wakeV = (wakeMv * 0.001f) * batDividerRatio;
       float wakeCellV = calcBatteryCellVolt(wakeV, forcedBatteryCells);
       if (wakeCellV > 0.5f && wakeCellV < BAT_CELL_SOLAR_WAKE_V) {
+        Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+        Serial.setTxTimeoutMs(0);
+#endif
+        delay(20);
+        Serial.printf("[USV-POWER] DeepSleep wake pin kiet: %.2fV (%.2fV/cell < %.2fV) -> Gui LoRa USV_SOS va ngu tiep %llus...\n",
+                      wakeV, wakeCellV, BAT_CELL_SOLAR_WAKE_V, (unsigned long long)BAT_DEEP_SLEEP_SEC);
+        double sLat = nvsPrefs.getDouble("home_lat_d", 0.0);
+        double sLng = nvsPrefs.getDouble("home_lng_d", 0.0);
+        uint32_t sosSeq = max<uint32_t>(1UL, nvsPrefs.getUInt("boot_cnt", 0) + 1UL);
+        if (initLoRaRadio(false)) {
+          char sosPkt[128];
+          snprintf(sosPkt, sizeof(sosPkt), "USV_SOS:LOW_BAT,%.2f,%.2f,%.5f,%.5f", wakeV, wakeCellV, sLat, sLng);
+          if (chemSignRfPacket(sosPkt, sizeof(sosPkt), sosSeq)) {
+            LoRa.beginPacket();
+            LoRa.print(sosPkt);
+            LoRa.endPacket(false);
+          }
+          LoRa.sleep();
+        }
         nvsPrefs.end();
-        esp_deep_sleep(BAT_DEEP_SLEEP_SOLAR_SEC * 1000000ULL);
+        Serial.flush();
+        delay(20);
+        esp_deep_sleep(BAT_DEEP_SLEEP_SEC * 1000000ULL);
       }
     }
   }
@@ -174,6 +196,18 @@ void setup() {
   if (phSlopeInit > 0.05f) {
     float eff = (phSlopeVPerUnit / phSlopeInit) * 100.0f;
     phDriftWarning = phDriftWarning || (eff < 80.0f);
+  }
+  if (nvsPrefs.isKey("ph_mv401")) phCalMv401 = nvsPrefs.getFloat("ph_mv401", 0.0f);
+  if (nvsPrefs.isKey("ph_mv686")) phCalMv686 = nvsPrefs.getFloat("ph_mv686", 0.0f);
+  if (nvsPrefs.isKey("ph_mv918")) phCalMv918 = nvsPrefs.getFloat("ph_mv918", 0.0f);
+  if (nvsPrefs.isKey("ph_cal_t")) phCalTempC = nvsPrefs.getFloat("ph_cal_t", 25.0f);
+  if (phCalMv401 > 100.0f && phCalMv686 > 100.0f && phCalMv918 > 100.0f) {
+    ph3PtCalReady = true;
+  } else if (nvsPrefs.isKey("ph_v7") && nvsPrefs.isKey("ph_slp") && nvsPrefs.isKey("ph_slp_a")) {
+    phCalMv686    = phRefVolt7 * 1000.0f;
+    phCalMv401    = phCalMv686 + phSlopeVPerUnit * (phRefNeutralVal - 4.01f) * 1000.0f;
+    phCalMv918    = phCalMv686 - phSlopeAlk * (9.18f - phRefNeutralVal) * 1000.0f;
+    ph3PtCalReady = true;
   }
   if (nvsPrefs.isKey("mx_ofs")) {
     float ox = nvsPrefs.getFloat("mx_ofs", 0.0f);
@@ -474,6 +508,10 @@ void loop() {
     nvsPrefs.putFloat("ph_nval",  phRefNeutralVal);
     if (phRefVolt7Init > 0.1f) nvsPrefs.putFloat("ph_v7_0", phRefVolt7Init);
     if (phSlopeInit > 0.05f)   nvsPrefs.putFloat("ph_slp_0", phSlopeInit);
+    if (phCalMv401 > 100.0f)   nvsPrefs.putFloat("ph_mv401", phCalMv401);
+    if (phCalMv686 > 100.0f)   nvsPrefs.putFloat("ph_mv686", phCalMv686);
+    if (phCalMv918 > 100.0f)   nvsPrefs.putFloat("ph_mv918", phCalMv918);
+    if (ph3PtCalReady)         nvsPrefs.putFloat("ph_cal_t", phCalTempC);
     nvsPrefs.putFloat("mx_ofs", mOx);
     nvsPrefs.putFloat("my_ofs", mOy);
     nvsPrefs.putFloat("mz_ofs", mOz);
@@ -684,8 +722,8 @@ void loop() {
   }
 
   // 3. Cơ chế Fail-safe mất sóng điều khiển:
-  // 3A. Mất lệnh ngắn (> 2.8s): Dừng khẩn cấp động cơ tránh đâm va trôi tự do & dừng hạ tời (Không hủy Neo Ảo hay Nhiệm vụ lưới Grid)
-  if (!returnHomeActive && !virtualAnchorActive && !gridMissionActive && now - lastCmdRxTime > FAILSAFE_TIMEOUT_MS) {
+  // 3A. Mất lệnh ngắn (> 2.8s): Dừng khẩn cấp động cơ tránh đâm va trôi tự do & dừng hạ tời (Không hủy Neo Ảo hay Nhiệm vụ lưới Grid hay Gỡ rác)
+  if (!returnHomeActive && !virtualAnchorActive && !gridMissionActive && !reverseDebrisActive && now - lastCmdRxTime > FAILSAFE_TIMEOUT_MS) {
     if (cmdMotor != 0 || cmdRudder != 90) {
       cmdMotor  = 0;
       curMotor  = 0;
@@ -740,9 +778,12 @@ void loop() {
   }
   updateSirenFsm();
   updateMultiTierBatteryFailsafes();
+  updateDeadReckoning();
   updateReturnHome();
   updateGridMissionNavigation();
+  updateVirtualAnchorDP();
   updateObstacleAvoidance();
+  updateReverseDebrisClear();
 #if USE_DUAL_MOTOR_L298N
   updateAutopilotHeadingHold();
   updateSmoothDualMotor();

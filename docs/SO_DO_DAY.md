@@ -68,6 +68,7 @@ Tất cả các module I2C đấu **song song** vào 2 chân `SDA` và `SCL`:
 | *(Tùy chọn)* **Laser ToF VL53L0X** | `0x29` | `GPIO 1` | `GPIO 2` | `3.3V` | `GND` | Cảm biến khoảng cách vật cản phụ trợ I2C |
 | *(Tùy chọn)* **INA219 Solar** | `0x40` | `GPIO 1` | `GPIO 2` | `3.3V` | `GND` | Đo áp/dòng/công suất Pin Mặt Trời |
 | *(Tùy chọn)* **INA219 Boost** | `0x41` | `GPIO 1` | `GPIO 2` | `3.3V` | `GND` | Đo áp/dòng đầu ra mạch Tăng Áp DC-DC |
+| *(Tùy chọn PRO)* **Camera Nhiệt IR AMG8833 / MLX90640** | `0x69` (`0x68` alt) / `0x33` | `GPIO 1` | `GPIO 2` | `3.3V` | `GND` | Grid-EYE 8×8 (`AMG8833` `0x69`) hoặc `MLX90640` 32×24 (`0x33`) dùng cho `/api/thermal` & Ironbow Shader (tránh `0x68` nếu dùng MPU6050) |
 | *(Khuyến nghị chống vòng đất)* **ADC 16-bit ADS1115** | `0x48` | `GPIO 1` | `GPIO 2` | `3.3V` | `GND` | A0=`pH`, A1=`TDS`, A2=`NTU`, A3=`ACS712` (code tự nhận diện, triệt tiêu phi tuyến ADC nội ESP32-S3) |
 
 > **Chống nhiễu vòng đất (Ground Loop) giữa pH & TDS:** Khi dùng ADS1115 hoặc đóng cắt nguồn luân phiên bằng 2 MOSFET `PIN_PH_PWR_EN` / `PIN_TDS_PWR_EN`, hai đầu dò pH và TDS không bao giờ kích dòng đồng thời trong cùng khối nước, triệt tiêu sai lệch ±1..3 pH.
@@ -190,7 +191,7 @@ flowchart LR
 
 - Firmware chuyên biệt: [`src/esp32_cam/main.cpp`](../src/esp32_cam/main.cpp) (`pio run -e esp32cam`).
 - Cấp nguồn **5.00V / >= 2A** qua nhánh Buck riêng + tụ lọc `470µF–1000µF` sát chân `5V/GND` tránh sụt áp Brownout; giới hạn đèn Flash LED (`GPIO 4`) tối đa `180/255` PWM.
-- Mặc định kết nối STA vào Wi-Fi Trạm bờ `ChemStation-AI-GCS` với IP tĩnh `192.168.4.20` (`http://192.168.4.20:81/stream`, mDNS `http://usv-cam.local`), và mở SoftAP dự phòng ở subnet `192.168.6.1` (tránh trùng subnet `192.168.4.1` của GCS).
+- Mặc định kết nối STA vào Wi-Fi Trạm bờ `ChemStation-AI-GCS` với IP tĩnh `192.168.4.20` (`http://192.168.4.20:81/stream`, mDNS `http://usv-cam.local`), hỗ trợ `/capture`, `/thumb`, `/thermal` (tùy chọn `AMG8833` I2C trên `SDA=GPIO 14, SCL=GPIO 15` tại `0x69`/`0x68` hoặc fallback `OV2640_RADIOMETRIC`), và mở SoftAP dự phòng ở subnet `192.168.6.1` (tránh trùng subnet `192.168.4.1` của GCS).
 - Chân giao tiếp nạp code UART0: `U0T` / `U0R` + nối `GPIO 0` xuống `GND` khi nhấn Reset để nạp qua mạch **USB-TTL** (bảng phân vùng `huge_app.csv` chỉ có 1 slot app nên **không hỗ trợ Wi-Fi OTA**, mọi cập nhật firmware thực hiện qua USB-TTL); sau khi nạp xong tháo dây `GPIO 0` rồi nhấn Reset để chạy. Điều khiển đèn/preset qua `POST /control` kèm header `X-GCS-Token`.
 
 ---
@@ -210,3 +211,12 @@ flowchart LR
 4. Gắn đủ ăng-ten LoRa 433MHz & ăng-ten 4G trước khi bật nguồn.
 5. Kiểm tra áp trên các chân ADC1 (`GPIO 3, 4, 5, 7, 8`) luôn ≤ `3.1V`.
 6. Nối chung `GND` theo kiểu sao (Star Ground), tách riêng dây nguồn motor đẩy (L298N/BTS7960) khỏi dây I2C & cảm biến nước.
+
+---
+
+## PHẦN 6: TÍNH NĂNG `PRO_UPGRADE_SERIES ("5.2-PRO-ULTIMATE")` (TRÊN NỀN `5.0-SOLAR-SONAR-PRO`)
+
+- **Trạm Bờ GCS & Truyền thông RF**: **TFT 7-Page PRO HUD (20 commands)** + **4-line GCS Fault Log**; **Hot-Plug LoRa SX1278** tự thăm dò `RegVersion 0x42 == 0x12` phục hồi bus SPI; gói nhị phân **86-byte `UsvBinaryTelemetryV5`** (`< 35 ms` @ `SF7 / 500 kHz`) kèm `CMD:40` (Reverse Debris Clear) và `CMD:41` (Binary Mode).
+- **Thủy văn, Dẫn đường & Năng lượng**: **pH 3-Point Lagrange Quadratic + Nernst** (`evalPh3PointQuadraticNernst`), **Velocity-Adaptive RTCA**, **Smart Bottom-Finding (`CT1`)**, **Dead-Reckoning**, **DP PWM Burst**, **4-Tier LiPo Protection**.
+- **Thị giác, Điều hành & Tự phục hồi**: **ESP32-CAM `/thumb` + `/thermal`** & tùy chọn **I2C Thermal IR (`AMG8833 0x69` / `MLX90640 0x33`)**, **WebGL Digital CPL Polarizer & Ironbow Thermal Shader**, **Polygon Lawnmower + Geofence**, **HMAC-32 + Gamepad API**, **Auto-Healer v2.0 SQLite Vault**, **28 Unit Tests**.
+- **Tài liệu thiết kế đầy đủ**: [Hồ sơ Thiết kế PRO & 6 Thực nghiệm KHKT](./HO_SO_THIET_KE_PRO_VA_6_THUC_NGHIEM_KHKT.md).

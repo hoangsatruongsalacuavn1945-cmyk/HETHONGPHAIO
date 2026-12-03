@@ -217,6 +217,235 @@ void setup() {
   refreshScreenValues(0, 90, 0);
 }
 
+static void checkAndLogTelemetryAlerts(unsigned int alerts, uint16_t bflags, float thMaxC, float s3T) {
+  static unsigned int prevAlr = 0;
+  static uint16_t prevBf = 0;
+  static bool prevHot = false;
+  if ((alerts & ALERT_WATER_QUAL) && !(prevAlr & ALERT_WATER_QUAL)) {
+    gcsPushLog("ALERT: NUOC VUOT NGUONG QCVN!");
+  }
+  if ((alerts & ALERT_HIGH_TILT) && !(prevAlr & ALERT_HIGH_TILT)) {
+    gcsPushLog("ALERT: PHAO NGHIENG >45 DO!");
+  }
+  if ((alerts & ALERT_LOW_BATTERY) && !(prevAlr & ALERT_LOW_BATTERY)) {
+    gcsPushLog("ALERT: PIN PHAO YEU (<3.35V/c)!");
+  }
+  if ((bflags & USV_BFLAG_LEAK_ALERT) && !(prevBf & USV_BFLAG_LEAK_ALERT)) {
+    gcsPushLog("NGUY HIEM: RO NUOC KHOANG IP67!");
+  }
+  bool hotNow = ((thMaxC >= 55.0f) || (s3T >= 72.0f));
+  if (hotNow && !prevHot) {
+    gcsPushLog("NHIET CAO: Th:%.1fC S3:%.0fC", thMaxC, s3T);
+  }
+  prevAlr = alerts;
+  prevBf  = bflags;
+  prevHot = hotNow;
+}
+
+static bool processIncomingBinaryTelemetryV5(const UsvBinaryTelemetryV5 &binPkt, int rxRssi, float rxSnr, unsigned long now) {
+  if (!verifyBinaryTelemetryV5(binPkt)) {
+    crcErrorCnt++;
+    gcsPushLog("RF BIN: Loi CRC/HMAC!");
+    Serial.println(F("[GCS-BIN-ERR] Goi tin 86B sai CRC8 hoac HMAC-32!"));
+    return false;
+  }
+
+  static uint32_t lastBinSeq = 0;
+  static unsigned long lastBinRxMs = 0;
+  if (lastBinSeq > 0 && binPkt.seq <= lastBinSeq && (lastBinSeq - binPkt.seq) < 50UL &&
+      (now - lastBinRxMs) < 15000UL && binPkt.seq > 3UL) {
+    gcsPushLog("RF BIN Replay seq=%lu!", (unsigned long)binPkt.seq);
+    Serial.printf("[GCS-BIN-WARN] Tu choi goi replay seq=%lu (last=%lu)\n",
+                  (unsigned long)binPkt.seq, (unsigned long)lastBinSeq);
+    return false;
+  }
+  lastBinSeq  = binPkt.seq;
+  lastBinRxMs = now;
+
+  float tPH        = binPkt.ph_x100 / 100.0f;
+  float tTDS       = (float)binPkt.tds_ppm;
+  float tNTU       = binPkt.ntu_x10 / 10.0f;
+  float tTemp      = binPkt.temp_x10 / 10.0f;
+  float tSignedAmp = binPkt.amp_x100 / 100.0f;
+  float tAmp       = fabsf(tSignedAmp);
+  float tBat       = binPkt.bat_x100 / 100.0f;
+  float tDO        = binPkt.do_x100 / 100.0f;
+  float tRoll      = binPkt.roll_x10 / 10.0f;
+  float tPitch     = binPkt.pitch_x10 / 10.0f;
+  float tHeading   = binPkt.hdg_x10 / 10.0f;
+  float tDepthM    = binPkt.depth_cm / 100.0f;
+  float tMpuTemp   = binPkt.mpuT_x10 / 10.0f;
+  float tEC        = (float)binPkt.ec_uScm;
+  float tS3ChipT   = binPkt.s3ChipT_x10 / 10.0f;
+  double tLat      = binPkt.lat1e5 / 100000.0;
+  double tLng      = binPkt.lng1e5 / 100000.0;
+  float tSpd       = binPkt.spd_x100 / 100.0f;
+  float tAlt       = binPkt.alt_x10 / 10.0f;
+  float tHomeD     = binPkt.homed_x10 / 10.0f;
+  float tTgtHdg    = binPkt.tgtHdg_x10 / 10.0f;
+  float tDistF     = (float)binPkt.dist_cm;
+  float tDistL     = (float)binPkt.distL_cm;
+  float tDistR     = (float)binPkt.distR_cm;
+  float tSolarV    = binPkt.solv_x100 / 100.0f;
+  float tBoostV    = binPkt.bstv_x100 / 100.0f;
+  float tSolarW    = binPkt.solw_x10 / 10.0f;
+  float tThMaxC    = binPkt.thermalMax_x10 / 10.0f;
+  int   tCT1       = (binPkt.ct_bits & 0x01) ? 1 : 0;
+  int   tCT2       = (binPkt.ct_bits & 0x02) ? 1 : 0;
+  int   tStage     = (int)binPkt.stage;
+
+  float bestDist = 0.0f;
+  if (tDistF > 0.0f) bestDist = tDistF;
+  if (tDistL > 0.0f && (bestDist == 0.0f || tDistL < bestDist)) bestDist = tDistL;
+  if (tDistR > 0.0f && (bestDist == 0.0f || tDistR < bestDist)) bestDist = tDistR;
+
+  portENTER_CRITICAL(&gcsDataMux);
+  uRSSI             = rxRssi;
+  uSNR              = rxSnr;
+  uPH               = tPH;
+  uTDS              = tTDS;
+  uNTU              = tNTU;
+  uTemp             = tTemp;
+  uAmp              = tAmp;
+  uSignedAmp        = tSignedAmp;
+  uBat              = tBat;
+  uDO               = tDO;
+  uRoll             = tRoll;
+  uPitch            = tPitch;
+  uHeading          = tHeading;
+  uDepthM           = tDepthM;
+  uMpuTemp          = tMpuTemp;
+  uEC               = tEC;
+  if (tS3ChipT > 1.0f) uS3ChipTemp = tS3ChipT;
+  else if (tMpuTemp > 1.0f) uS3ChipTemp = tMpuTemp;
+  uLat              = tLat;
+  uLng              = tLng;
+  uSats             = binPkt.sats;
+  uGpsSpeedKmph     = tSpd;
+  uGpsAltM          = tAlt;
+  uHomeDistanceM    = tHomeD;
+  uFlags2           = binPkt.flags2;
+  uTargetHeadingDeg = tTgtHdg;
+  uDistFrontCm      = tDistF;
+  uDistLeftCm       = tDistL;
+  uDistRightCm      = tDistR;
+  uDistCm           = bestDist;
+  uSolarV           = tSolarV;
+  uBoostV           = tBoostV;
+  uSolarW           = tSolarW;
+  uHwHealth         = binPkt.hw_mask;
+  uAdcFault         = binPkt.adcFault;
+  uWQI              = (int)binPkt.wqi;
+  uPowerState       = (binPkt.pwrst <= 7) ? binPkt.pwrst : (uint8_t)PWR_NORMAL;
+  uBatMv            = binPkt.bat_mv;
+  uS3HeapKb         = binPkt.s3_heap_kb;
+  uS3BoardFlags     = binPkt.s3_bflags;
+  uAutoStage        = tStage;
+  uAlertFlags       = binPkt.alerts;
+  uS3SeqId          = binPkt.seq;
+  uCT1Mud           = tCT1;
+  uCT2Home          = tCT2;
+  uCtBits           = binPkt.ct_bits;
+  uPhSlopePct       = binPkt.phSlopePct;
+  uThermalMaxC      = tThMaxC;
+  uReturnHomeActive    = (uFlags2 & FLAG2_RETURN_HOME) != 0;
+  uGpsFixValid         = (uFlags2 & FLAG2_GPS_FIX) != 0;
+  uVirtualAnchorActive = (uFlags2 & FLAG2_VIRTUAL_ANCHOR) != 0;
+  uHeadingHoldActive   = (uFlags2 & FLAG2_HEADING_HOLD) != 0;
+  gcsObsAvoidRequested = (uS3BoardFlags & USV_BFLAG_OBS_AVOID) != 0;
+  gcsSolarEcoRequested = (uS3BoardFlags & USV_BFLAG_SOLAR_ECO) != 0;
+  if (tStage == AUTO_STAGE_WAIT_SURF) {
+    gcsLayerSurf = {tPH, tTDS, tNTU, tTemp, tDO, true};
+  } else if (tStage == AUTO_STAGE_WAIT_MID) {
+    gcsLayerMid = {tPH, tTDS, tNTU, tTemp, tDO, true};
+  } else if (tStage == AUTO_STAGE_WAIT_BOT) {
+    gcsLayerBot = {tPH, tTDS, tNTU, tTemp, tDO, true};
+  }
+  lastRxFromBuoy = now;
+  portEXIT_CRITICAL(&gcsDataMux);
+
+  if (gcsLoraRevertActive && (long)(now - gcsLoraSwitchAtMs) >= 0) {
+    gcsLoraRevertActive = false;
+  }
+  if (!gcsAdrEmaInit) {
+    gcsAdrRssiEma = (float)rxRssi;
+    gcsAdrSnrEma  = isfinite(rxSnr) ? rxSnr : 8.0f;
+    gcsAdrEmaInit = true;
+  } else {
+    gcsAdrRssiEma = 0.25f * (float)rxRssi + 0.75f * gcsAdrRssiEma;
+    if (isfinite(rxSnr)) {
+      gcsAdrSnrEma = 0.25f * rxSnr + 0.75f * gcsAdrSnrEma;
+    }
+  }
+
+  rxPacketCount++;
+  gcsBinRxCount++;
+  if (gcsActiveLinkTier != LINK_LORA_RF) {
+    gcsActiveLinkTier = LINK_LORA_RF;
+    gcsHandoverCount++;
+    copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason), "BIN_LORA_RX");
+  }
+
+  if (gcsLastValidSeq > 0 && binPkt.seq > gcsLastValidSeq + 1 && (binPkt.seq - gcsLastValidSeq) < 50) {
+    gcsPktDropCount += (binPkt.seq - gcsLastValidSeq - 1);
+  }
+  gcsLastValidSeq = binPkt.seq;
+
+  static int prevAutoStageBin = 0;
+  if (tStage == AUTO_STAGE_COMPLETED) {
+    autoModeRequested = false;
+    if (!profilePushedForRun && (now - lastProfilePushMs >= GCS_PROFILE_PUSH_COOLDOWN_MS)) {
+      profilePushedForRun = true;
+      lastProfilePushMs   = now;
+      triggerGoogleSheetsPush(true);
+    }
+  } else if (tStage == AUTO_STAGE_OFF && prevAutoStageBin > 0) {
+    autoModeRequested = false;
+  } else if (tStage != AUTO_STAGE_RETURN_HOME) {
+    profilePushedForRun = false;
+  }
+  prevAutoStageBin = tStage;
+
+  if (now - lastGsheetTriggerMs >= GSHEETS_PUSH_INTERVAL_MS) {
+    lastGsheetTriggerMs = now;
+    triggerGoogleSheetsPush(false);
+  }
+
+  checkAndLogTelemetryAlerts(binPkt.alerts, binPkt.s3_bflags, tThMaxC, uS3ChipTemp);
+
+  // Emit BOTH BIN:<172-hex> and reconstructed USV:<45-fields>*<CRC8> over USB Serial
+  const uint8_t* rawBytes = (const uint8_t*)&binPkt;
+  char hexBuf[sizeof(UsvBinaryTelemetryV5) * 2 + 1];
+  static const char HEX_LUT[] = "0123456789ABCDEF";
+  for (size_t i = 0; i < sizeof(UsvBinaryTelemetryV5); i++) {
+    hexBuf[i * 2]     = HEX_LUT[(rawBytes[i] >> 4) & 0x0F];
+    hexBuf[i * 2 + 1] = HEX_LUT[rawBytes[i] & 0x0F];
+  }
+  hexBuf[sizeof(UsvBinaryTelemetryV5) * 2] = '\0';
+  Serial.printf("BIN:%s\n", hexBuf);
+
+  char usvBody[320];
+  int uLen = snprintf(
+    usvBody, sizeof(usvBody),
+    "USV:%.2f,%.0f,%.1f,%.1f,%.2f,%.2f,%.1f,%d,%d,%.1f,%.1f,%.5f,%.5f,%d,%u,%lu,"
+    "%.2f,%u,%u,%.1f,%.0f,%.2f,%u,%.1f,%u,%.2f,%.1f,%.1f,%u,%.1f,"
+    "%.0f,%.2f,%.2f,%.1f,%.2f,%u,%.0f,%.0f,%u,%u,%u,%u,%u,%u,%u",
+    tPH, tTDS, tNTU, tTemp, tAmp, tBat, tRoll, tCT1, tCT2, tPitch, tHeading, tLat, tLng,
+    tStage, (unsigned int)binPkt.alerts, (unsigned long)binPkt.seq,
+    tDO, (unsigned int)binPkt.hw_mask, (unsigned int)binPkt.wqi, tMpuTemp, tEC, tDepthM,
+    (unsigned int)binPkt.adcFault, tS3ChipT, (unsigned int)binPkt.sats, tSpd, tAlt, tHomeD,
+    (unsigned int)binPkt.flags2, tTgtHdg,
+    tDistF, tSolarV, tBoostV, tSolarW, tSignedAmp, (unsigned int)uPowerState, tDistL, tDistR,
+    0U, 0U, 0U, 0U, (unsigned int)binPkt.bat_mv, (unsigned int)binPkt.s3_heap_kb, (unsigned int)binPkt.s3_bflags
+  );
+  if (uLen > 0 && uLen < (int)sizeof(usvBody)) {
+    uint8_t uCrc = calcKeyedCRC8(usvBody, (size_t)uLen);
+    Serial.printf("[GCS-RAW-RX len=%d] LINK:LORA_RF RSSI:%d SNR:%.1f | %s*%02X\n",
+                  (int)sizeof(UsvBinaryTelemetryV5), rxRssi, rxSnr, usvBody, (unsigned int)uCrc);
+  }
+  return true;
+}
+
 static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, float rxSnr, bool fromWifi, unsigned long now) {
   bool crcOk = false;
   uint8_t pktCrc = 0;
@@ -228,6 +457,7 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
     pktCrc  = (uint8_t)strtoul(starPtr + 1, nullptr, 16);
     if (calcCrc != pktCrc) {
       crcErrorCnt++;
+      gcsPushLog("%s CRC FAIL %02X!=%02X", fromWifi ? "WF" : "RF", calcCrc, pktCrc);
       Serial.printf("[%s-CRC-FAIL] calc:0x%02X != pkt:0x%02X\n", fromWifi ? "GCS-WIFI" : "GCS", calcCrc, pktCrc);
     } else {
       crcOk = true;
@@ -235,6 +465,7 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
     }
   } else {
     crcErrorCnt++;
+    gcsPushLog("%s CRC MISSING!", fromWifi ? "WF" : "RF");
     Serial.printf("[%s-CRC-MISSING] Goi tin thieu *CRC8 -> Loai bo!\n", fromWifi ? "GCS-WIFI" : "GCS");
   }
   if (!crcOk) return false;
@@ -265,16 +496,19 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
     float tDistLeftCm = 0.0f, tDistRightCm = 0.0f;
     unsigned int tPowerState = 0;
     unsigned int tPhMv = 0, tTdsMv = 0, tNtuMv = 0, tAcsMv = 0, tBatMv = 0, tS3HeapKb = 0, tS3BoardFlags = 0;
+    unsigned int tPhSlopePct = 100, tCtBits = 0;
+    float tThermalMaxC = 0.0f;
 
     int parsed = sscanf(
       recv + 4,
-      "%f,%f,%f,%f,%f,%f,%f,%d,%d,%f,%f,%lf,%lf,%d,%u,%lu,%f,%u,%d,%f,%f,%f,%u,%f,%u,%f,%f,%f,%u,%f,%f,%f,%f,%f,%f,%u,%f,%f,%u,%u,%u,%u,%u,%u,%u",
+      "%f,%f,%f,%f,%f,%f,%f,%d,%d,%f,%f,%lf,%lf,%d,%u,%lu,%f,%u,%d,%f,%f,%f,%u,%f,%u,%f,%f,%f,%u,%f,%f,%f,%f,%f,%f,%u,%f,%f,%u,%u,%u,%u,%u,%u,%u,%u,%f,%u",
       &tPH, &tTDS, &tNTU, &tTemp, &tAmp, &tBat, &tRoll, &tCT1Mud, &tCT2Home,
       &tPitch, &tHeading, &tLat, &tLng, &tAutoStage, &tAlertFlags, &tS3SeqId,
       &tDO, &tHwHealth, &tWQI, &tMpuTemp, &tEC, &tDepthM, &tAdcFault, &rxS3ChipT,
       &tSats, &tGpsSpeedKmph, &tGpsAltM, &tHomeDistanceM, &tFlags2, &tTargetHeadingDeg,
       &tDistCm, &tSolarV, &tBoostV, &tSolarW, &tSignedAmp, &tPowerState, &tDistLeftCm, &tDistRightCm,
-      &tPhMv, &tTdsMv, &tNtuMv, &tAcsMv, &tBatMv, &tS3HeapKb, &tS3BoardFlags
+      &tPhMv, &tTdsMv, &tNtuMv, &tAcsMv, &tBatMv, &tS3HeapKb, &tS3BoardFlags,
+      &tPhSlopePct, &tThermalMaxC, &tCtBits
     );
 
     bool validRanges = (parsed >= 24) &&
@@ -335,6 +569,9 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
         gcsObsAvoidRequested = (uS3BoardFlags & USV_BFLAG_OBS_AVOID) != 0;
         gcsSolarEcoRequested = (uS3BoardFlags & USV_BFLAG_SOLAR_ECO) != 0;
       }
+      if (parsed >= 46) uPhSlopePct = (uint8_t)min(130U, tPhSlopePct);
+      if (parsed >= 47 && isfinite(tThermalMaxC)) uThermalMaxC = tThermalMaxC;
+      if (parsed >= 48) uCtBits = (uint8_t)tCtBits;
       if (parsed >= 29) {
         uReturnHomeActive    = (tFlags2 & FLAG2_RETURN_HOME) != 0;
         uGpsFixValid         = (tFlags2 & FLAG2_GPS_FIX) != 0;
@@ -399,6 +636,7 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
         lastGsheetTriggerMs = now;
         triggerGoogleSheetsPush(false);
       }
+      checkAndLogTelemetryAlerts(tAlertFlags, uS3BoardFlags, uThermalMaxC, uS3ChipTemp);
       accepted = true;
       if (!fromWifi || (gcsWifiRxCount % 20 == 1)) {
         char missStr[80];
@@ -480,6 +718,7 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
         gcsHandoverCount++;
         copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason), "LORA_TO_WIFI");
         showGcsToast("LINK: WIFI DIRECT 20Hz!", C_MINT);
+        gcsPushLog("LINK: -> WIFI Direct 20Hz");
         Serial.println(F("[GCS-TRILINK] HANDOVER -> WIFI_20HZ (Direct UDP active)"));
       }
     }
@@ -758,6 +997,22 @@ void loop() {
           snprintf(c, sizeof(c), "CMD:%d,90,%d", md, (int)WINCH_CMD_WIFI_LINK_MODE);
           queueSpecialCmd(c);
           showGcsToast((md == 2) ? "TRI-LINK: LORA ONLY" : "TRI-LINK: AUTO", C_AQUA);
+        } else if (strncmp(gcsUsbBuf, "DEBRIS_CLEAR", 12) == 0) {
+          char c[28];
+          snprintf(c, sizeof(c), "CMD:0,90,%d", (int)WINCH_CMD_REVERSE_DEBRIS);
+          queueSpecialCmd(c);
+          showGcsToast("USB: GO RAC CHAN VIT!", C_AMBER);
+          gcsPushLog("USB: Go rac chan vit (CMD40)");
+          Serial.printf("[GCS-USB] Go rac chan vit (%s)\n", c);
+        } else if (strncmp(gcsUsbBuf, "BIN_MODE:", 9) == 0) {
+          int bm = constrain(atoi(gcsUsbBuf + 9), 0, 2);
+          gcsBinTeleModeReq = (uint8_t)bm;
+          char c[28];
+          snprintf(c, sizeof(c), "CMD:%d,90,%d", bm, (int)WINCH_CMD_BINARY_TELE_MODE);
+          queueSpecialCmd(c);
+          showGcsToast((bm == 2) ? "LORA: BINARY 86B" : ((bm == 1) ? "LORA: DUAL MODE" : "LORA: CSV MODE"), C_AQUA);
+          gcsPushLog("USB: LoRa bin_mode=%d", bm);
+          Serial.printf("[GCS-USB] LoRa Binary Mode -> %d (%s)\n", bm, c);
         } else if (strncmp(gcsUsbBuf, "WIFI_SCAN", 9) == 0) {
           bool pausedSta = false;
           int n = scanGcsWifiSafe(pausedSta);
@@ -820,6 +1075,7 @@ void loop() {
               webRudderOverride = 90;
               webWinchOverride  = cw;
               webOverrideExpireMs = now + 2500UL;
+              if (cw == WINCH_CMD_EMERGENCY_STOP) gcsPushLog("USB E-STOP KHAN CAP!");
             } else if (cw == 0) {
               webMotorOverride  = constrain(cm, -255, 255);
               webRudderOverride = constrain(cr, 45, 135);
@@ -868,13 +1124,15 @@ void loop() {
   static bool pendingTdmaReply = false;
   static unsigned long tdmaReplyAtMs = 0;
   justReceivedLoRaFlag = false;
-  if (loraHardwareOk) {
+  if (loraHardwareOk && gcsLoraReady) {
     unsigned long loraPollStartUs = micros();
+    deselectTFT();
     selectLoRa();
     uint8_t irq = sx1278ReadRegGCS(0x12);
     if (irq & 0x20) {
       sx1278WriteRegGCS(0x12, 0x60);
       loraHwCrcErrCnt++;
+      gcsPushLog("LoRa HW CRC ERR #%lu", (unsigned long)loraHwCrcErrCnt);
       LoRa.receive();
     } else if (irq & 0x40) {
       int packetSize = LoRa.parsePacket();
@@ -883,18 +1141,34 @@ void loop() {
         pendingTdmaReply = true;
         LoraProfileDef lpRx = getLoraProfileDef(gcsLoraProfile);
         tdmaReplyAtMs    = now + ((lpRx.bwHz >= 250000UL) ? 8UL : 25UL);
-        char recv[300];
-        size_t idx = 0;
-        while (LoRa.available() && idx < sizeof(recv) - 1) {
-          recv[idx++] = (char)LoRa.read();
-        }
-        recv[idx] = '\0';
-        while (LoRa.available()) LoRa.read();
-        int   rxRssi = LoRa.packetRssi();
-        float rxSnr  = LoRa.packetSnr();
-        LoRa.receive();
+        if (packetSize == (int)sizeof(UsvBinaryTelemetryV5) && LoRa.peek() == BINARY_TELE_MAGIC) {
+          UsvBinaryTelemetryV5 binPkt;
+          uint8_t* rawPtr = (uint8_t*)&binPkt;
+          size_t bIdx = 0;
+          while (LoRa.available() && bIdx < sizeof(UsvBinaryTelemetryV5)) {
+            rawPtr[bIdx++] = (uint8_t)LoRa.read();
+          }
+          while (LoRa.available()) LoRa.read();
+          int   rxRssi = LoRa.packetRssi();
+          float rxSnr  = LoRa.packetSnr();
+          LoRa.receive();
+          if (bIdx == sizeof(UsvBinaryTelemetryV5)) {
+            processIncomingBinaryTelemetryV5(binPkt, rxRssi, rxSnr, now);
+          }
+        } else {
+          char recv[300];
+          size_t idx = 0;
+          while (LoRa.available() && idx < sizeof(recv) - 1) {
+            recv[idx++] = (char)LoRa.read();
+          }
+          recv[idx] = '\0';
+          while (LoRa.available()) LoRa.read();
+          int   rxRssi = LoRa.packetRssi();
+          float rxSnr  = LoRa.packetSnr();
+          LoRa.receive();
 
-        processIncomingBuoyPacket(recv, packetSize, rxRssi, rxSnr, false, now);
+          processIncomingBuoyPacket(recv, packetSize, rxRssi, rxSnr, false, now);
+        }
       } else {
         sx1278WriteRegGCS(0x12, 0x40);
         LoRa.receive();
@@ -912,16 +1186,19 @@ void loop() {
     copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason),
                    (gcsTriLinkMode == TRILINK_LORA_ONLY) ? "FORCE_LORA" : "WIFI_TO_LORA");
     showGcsToast("LINK: CHUYEN SANG LORA!", C_AMBER);
+    gcsPushLog("LINK: -> LoRa (%s)", gcsLastHandoverReason);
     Serial.printf("[GCS-TRILINK] HANDOVER WIFI_20HZ -> LORA_RF (%s)\n", gcsLastHandoverReason);
   } else if (gcsActiveLinkTier == LINK_LORA_RF && rxPacketCount > 0 && (now - lastRxFromBuoy > LORA_FALLBACK_4G_MS)) {
     gcsActiveLinkTier = LINK_SIM4G_LTE;
     gcsHandoverCount++;
     copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason), "LORA_TO_4G");
+    gcsPushLog("LINK: -> SIM 4G Fallback");
     Serial.println(F("[GCS-TRILINK] HANDOVER LORA_RF -> SIM4G_LTE"));
   } else if (gcsActiveLinkTier == LINK_SIM4G_LTE && (now - lastRxFromBuoy <= LORA_FALLBACK_4G_MS)) {
     gcsActiveLinkTier = LINK_LORA_RF;
     gcsHandoverCount++;
     copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason), "4G_TO_LORA");
+    gcsPushLog("LINK: 4G -> LoRa RF");
   }
 
   // 2. Xử lý nút nhấn đa năng SW7 (GPIO 13, debounce >=40ms + chờ 280ms phân biệt Single/Double Click)
@@ -1261,7 +1538,8 @@ void loop() {
   if ((!wifiPrimaryTx && pendingTdmaReply && (long)(now - tdmaReplyAtMs) >= 0) ||
       (hasUrgentTx && (now - lastTxTick >= urgentGapMs)) ||
       (now - lastTxTick >= idleGapMs)) {
-    if (loraHardwareOk) {
+    if (loraHardwareOk && gcsLoraReady) {
+      deselectTFT();
       selectLoRa();
       if ((sx1278ReadRegGCS(0x12) & 0x40) == 0) {
         pendingTdmaReply = false;

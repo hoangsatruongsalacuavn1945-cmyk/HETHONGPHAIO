@@ -112,6 +112,11 @@ void driveDualMotorRaw(int leftPwm, int rightPwm) {
   if (solarEcoMode || (tier3RecoveredAtMs > 0 && (nowMs - tier3RecoveredAtMs < 15000UL))) {
     capPwm = min(capPwm, 125);
   }
+  // PRO Tier 2 ECO (< 3.70V/cell sustained > 5s): -30% propulsion PWM cap
+  if (proEcoDerateActive) {
+    const int cap70 = (MOTOR_MAX_SAFE_PWM * 70) / 100;
+    capPwm = min(capPwm, cap70);
+  }
   // Tầng tiết kiệm điện SOC < 30%: giới hạn tốc độ xuống tối đa 60%
   if (camCutoffActive) {
     const int cap60 = (MOTOR_MAX_SAFE_PWM * 60) / 100;
@@ -158,7 +163,7 @@ void applyDifferentialCommand(int motorCmd, int rudderDeg) {
 
 void updateSmoothDualMotor() {
 #if USE_DUAL_MOTOR_L298N
-  if (jamState != JAM_NORMAL) return;
+  if (jamState != JAM_NORMAL || reverseDebrisActive) return;
 
   if (fabsf(valRoll) > 60.0f || fabsf(valPitch) > 60.0f) {
     targetMotorL = 0;
@@ -262,6 +267,11 @@ void driveMotor(int speedPWM) {
   if (solarEcoMode || (tier3RecoveredAtMs > 0 && (millis() - tier3RecoveredAtMs < 15000UL))) {
     speedPWM = constrain(speedPWM, -125, 125);
   }
+  // PRO Tier 2 ECO (< 3.70V/cell sustained > 5s): -30% propulsion PWM cap
+  if (proEcoDerateActive) {
+    const int cap70 = (MOTOR_MAX_SAFE_PWM * 70) / 100;
+    speedPWM = constrain(speedPWM, -cap70, cap70);
+  }
   // Tầng tiết kiệm điện SOC < 30%: giới hạn tốc độ động cơ đẩy xuống tối đa 60%
   if (camCutoffActive) {
     const int cap60 = (MOTOR_MAX_SAFE_PWM * 60) / 100;
@@ -347,7 +357,7 @@ void driveMotor(int speedPWM) {
 }
 
 void updateMotorSoftStart() {
-  if (jamState != JAM_NORMAL) return;
+  if (jamState != JAM_NORMAL || reverseDebrisActive) return;
 
   // Ngắt động cơ an toàn nếu phao lật (> 60 độ sau khi đã trừ góc Tare)
   if (abs(valRoll) > 60.0f || abs(valPitch) > 60.0f) {
@@ -620,6 +630,58 @@ void updateAutopilotHeadingHold() {
 }
 
 
+// Dead Reckoning (DR) du phong khi mat GPS ngan han (<= 45s)
+void updateDeadReckoning() {
+  static bool hadValidFix = false;
+  double latSnap = 0.0, lngSnap = 0.0;
+  bool fixSnap = false;
+  float hdgSnap = 0.0f;
+  portENTER_CRITICAL(&dataMux);
+  latSnap = gpsLat;
+  lngSnap = gpsLng;
+  fixSnap = gpsFixValid;
+  hdgSnap = valHeading;
+  portEXIT_CRITICAL(&dataMux);
+
+  unsigned long now = millis();
+  if (fixSnap && (latSnap != 0.0 || lngSnap != 0.0)) {
+    hadValidFix    = true;
+    drLat          = latSnap;
+    drLng          = lngSnap;
+    drActive       = false;
+    gpsLostForDrMs = 0;
+    drLastStepMs   = now;
+    return;
+  }
+
+  if (hadValidFix && (drLat != 0.0 || drLng != 0.0)) {
+    if (gpsLostForDrMs == 0) {
+      gpsLostForDrMs = now;
+      drLastStepMs   = now;
+    }
+    unsigned long lostDur = now - gpsLostForDrMs;
+    if (lostDur <= 45000UL) {
+      drActive = true;
+      unsigned long dtMs = now - drLastStepMs;
+      if (dtMs >= 100UL) {
+        drLastStepMs = now;
+        float dtSec = min(1.0f, (float)dtMs * 0.001f);
+        float v = ((float)abs(curMotor) / 255.0f) * 1.15f * cosf(((float)cmdRudder - 90.0f) * 0.0174533f);
+        float dir = (curMotor >= 0) ? 1.0f : -1.0f;
+        float dMeters = dir * v * dtSec;
+        float hdgRad = hdgSnap * 0.0174533f;
+        drLat += (double)(dMeters * cosf(hdgRad)) / 111111.0;
+        double cosLat = max(0.1, cos(drLat * 0.0174532925));
+        drLng += (double)(dMeters * sinf(hdgRad)) / (111111.0 * cosLat);
+      }
+    } else {
+      drActive = false;
+    }
+  } else {
+    drActive = false;
+  }
+}
+
 // Máy trạng thái Tự hành quay về Home GPS (RTH FSM - Mục 3.2: IDLE -> ARMED -> TURN_HOME -> CRUISE -> APPROACH -> ARRIVED | ABORT)
 void updateReturnHome() {
   if (!returnHomeActive) {
@@ -646,7 +708,7 @@ void updateReturnHome() {
     return;
   }
 
-  // Kiểm tra Home hợp lệ & xử lý mất GPS tạm thời (giữ 5s trước khi ABORT)
+  // Kiểm tra Home hợp lệ & xử lý mất GPS tạm thời (giữ 5s trước khi ABORT, hoặc nối cầu Dead Reckoning <= 25s)
   if (homeGpsLat == 0.0 && homeGpsLng == 0.0) {
     rthState          = RTH_ABORT;
     returnHomeActive  = false;
@@ -667,19 +729,28 @@ void updateReturnHome() {
   hdgSnap = valHeading;
   portEXIT_CRITICAL(&dataMux);
 
+  bool usingDrBridge = false;
   if (!fixSnap) {
     if (rthGpsLossStartMs == 0) rthGpsLossStartMs = now;
-    cmdMotor = 0;
-    driveMotor(0);
-    if (now - rthGpsLossStartMs >= 5000UL) {
-      rthState          = RTH_ABORT;
-      returnHomeActive  = false;
-      headingHoldActive = false;
-      Serial.println("[USV-HOME] ABORT RTH: Mat GPS FIX > 5s! Ngat dong co an toan.");
+    unsigned long lostMs = now - rthGpsLossStartMs;
+    if (drActive && lostMs <= 25000UL && (drLat != 0.0 || drLng != 0.0)) {
+      latSnap = drLat;
+      lngSnap = drLng;
+      usingDrBridge = true;
+    } else {
+      cmdMotor = 0;
+      driveMotor(0);
+      if ((!drActive && lostMs >= 5000UL) || (lostMs > 25000UL)) {
+        rthState          = RTH_ABORT;
+        returnHomeActive  = false;
+        headingHoldActive = false;
+        Serial.println("[USV-HOME] ABORT RTH: Mat GPS FIX & qua han Dead Reckoning! Ngat dong co an toan.");
+      }
+      return;
     }
-    return;
+  } else {
+    rthGpsLossStartMs = 0;
   }
-  rthGpsLossStartMs = 0;
 
   homeDistanceM = calcGpsDistanceMeters(latSnap, lngSnap, homeGpsLat, homeGpsLng);
 
@@ -703,7 +774,10 @@ void updateReturnHome() {
   headingHoldActive = true;
   float hdgErr = fabsf(calcHeadingShortestError(targetHeadingDeg, hdgSnap));
 
-  if (hdgErr > 35.0f) {
+  if (usingDrBridge) {
+    rthState = (hdgErr > 35.0f) ? RTH_TURN_HOME : RTH_CRUISE;
+    cmdMotor = 85;
+  } else if (hdgErr > 35.0f) {
     rthState = RTH_TURN_HOME;
     cmdMotor = 75; // Xoay mũi về hướng Home trước khi tăng ga hành trình
   } else if (homeDistanceM < 10.0f) {
@@ -810,17 +884,26 @@ void updateGridMissionNavigation() {
 
   unsigned long now = millis();
   bool gpsQualityOk = fixSnap && (gpsSats >= 5) && (gpsHdop <= 3.0f);
+  bool usingDrBridge = false;
   if (!gpsQualityOk) {
-    cmdMotor = 0;
-    driveMotor(0);
     if (gridGpsLossStartMs == 0) gridGpsLossStartMs = now;
-    else if (now - gridGpsLossStartMs > 8000UL) {
-      Serial.println(F("[USV-GRID] ABORT: Mat GPS FIX hoac chat luong kem > 8s!"));
-      abortGridMission();
+    unsigned long lostMs = now - gridGpsLossStartMs;
+    if (drActive && lostMs <= 25000UL && (drLat != 0.0 || drLng != 0.0)) {
+      latSnap = drLat;
+      lngSnap = drLng;
+      usingDrBridge = true;
+    } else {
+      cmdMotor = 0;
+      driveMotor(0);
+      if ((!drActive && lostMs > 8000UL) || (lostMs > 25000UL)) {
+        Serial.println(F("[USV-GRID] ABORT: Mat GPS FIX hoac chat luong kem!"));
+        abortGridMission();
+      }
+      return;
     }
-    return;
+  } else {
+    gridGpsLossStartMs = 0;
   }
-  gridGpsLossStartMs = 0;
   if (winchDepthM > 0.05f && winchMode == 0 && !isReliftingFromMud) {
     driveWinch(WINCH_CMD_HOME);
   }
@@ -856,5 +939,138 @@ void updateGridMissionNavigation() {
   targetHeadingDeg  = calcGpsBearingDegrees(latSnap, lngSnap, tLat, tLng);
   headingHoldActive = true;
   float hdgErr = fabsf(calcHeadingShortestError(targetHeadingDeg, hdgSnap));
-  cmdMotor = (hdgErr > 45.0f) ? 75 : ((distM < 8.0f) ? 85 : 105);
+  if (usingDrBridge) {
+    cmdMotor = 85;
+  } else {
+    cmdMotor = (hdgErr > 45.0f) ? 75 : ((distM < 8.0f) ? 85 : 105);
+  }
+}
+
+// =========================================================================
+// 7D. NEO ẢO THÔNG MINH DYNAMIC POSITIONING (PWM BURST TIẾT KIỆM ~70% PIN)
+// =========================================================================
+void updateVirtualAnchorDP() {
+  static unsigned long dpPulseEpochMs = 0;
+  static unsigned long lastAnchorSirenMs = 0;
+  if (!virtualAnchorActive || returnHomeActive || gridMissionActive) {
+    dpPulseEpochMs = 0;
+    return;
+  }
+  if (batTier3CutoffActive || leakAlertActive || reverseDebrisActive || obsState >= OBS_AVOID_BRAKE) {
+    dpPulseEpochMs = 0;
+    return;
+  }
+  if (autoStage != AUTO_STAGE_OFF && autoStage != AUTO_STAGE_COMPLETED) {
+    cmdMotor = 0;
+    headingHoldActive = false;
+    dpPulseEpochMs = 0;
+    return;
+  }
+
+  double latSnap = 0.0, lngSnap = 0.0;
+  bool fixSnap = false;
+  portENTER_CRITICAL(&dataMux);
+  latSnap = gpsLat;
+  lngSnap = gpsLng;
+  fixSnap = gpsFixValid;
+  portEXIT_CRITICAL(&dataMux);
+
+  bool gpsQualityOk = fixSnap && (gpsSats >= 6) && (gpsHdop <= 2.5f);
+  if (!gpsQualityOk) {
+    cmdMotor = 0;
+    headingHoldActive = false;
+    dpPulseEpochMs = 0;
+    targetMotorL = 0; targetMotorR = 0; curMotorL = 0; curMotorR = 0;
+    driveDualMotorRaw(0, 0);
+    return;
+  }
+
+  unsigned long now = millis();
+  float dist = calcGpsDistanceMeters(latSnap, lngSnap, virtualAnchorLat, virtualAnchorLng);
+  float deadbandM = max(0.5f, dpSafeRadiusM);
+
+  if (dist > max(dpActivateRadiusM, 3.5f) * 1.4f && (lastAnchorSirenMs == 0 || (now - lastAnchorSirenMs >= 25000UL))) {
+    lastAnchorSirenMs = now;
+    triggerSirenPattern(SIREN_PAT_ANCHOR_DRIFT, 1000UL, true);
+  }
+
+  if (dist <= deadbandM) {
+    dpPulseEpochMs = 0;
+    cmdMotor = 0;
+    headingHoldActive = false;
+    targetMotorL = 0; targetMotorR = 0; curMotorL = 0; curMotorR = 0;
+    driveDualMotorRaw(0, 0);
+  } else if (dist <= 3.5f) {
+    if (dpPulseEpochMs == 0) dpPulseEpochMs = now;
+    targetHeadingDeg = calcGpsBearingDegrees(latSnap, lngSnap, virtualAnchorLat, virtualAnchorLng);
+    if (obsState < OBS_WARN_SLOW) headingHoldActive = true;
+    unsigned long phaseMs = (now - dpPulseEpochMs) % 1000UL;
+    if (phaseMs < 380UL) {
+      cmdMotor = 95;
+    } else {
+      cmdMotor = 0;
+      targetMotorL = 0; targetMotorR = 0; curMotorL = 0; curMotorR = 0;
+      driveDualMotorRaw(0, 0);
+    }
+  } else {
+    dpPulseEpochMs = 0;
+    targetHeadingDeg = calcGpsBearingDegrees(latSnap, lngSnap, virtualAnchorLat, virtualAnchorLng);
+    if (obsState < OBS_WARN_SLOW) headingHoldActive = true;
+    int propPwm = (int)(105.0f + constrain((dist - 3.5f) * 5.0f, 0.0f, 35.0f));
+    cmdMotor = constrain(propPwm, 105, 140);
+  }
+}
+
+// =========================================================================
+// 7E. ĐẢO CHIỀU CHÂN VỊT GỠ RÁC / RONG RÊU KHÔNG CHẶN (3 CHU KỲ -150 PWM)
+// =========================================================================
+void startReverseDebrisClear() {
+  if (batTier3CutoffActive || leakAlertActive || jamState != JAM_NORMAL) return;
+  returnHomeActive    = false;
+  virtualAnchorActive = false;
+  gridMissionActive   = false;
+  headingHoldActive   = false;
+  reverseDebrisActive = true;
+  reverseDebrisStartMs = millis();
+  triggerSirenPattern(SIREN_PAT_ACK, 0, true);
+  Serial.println(F("[USV-DEBRIS] Kich hoat 3 chu ky dao chieu -150 PWM (650ms/350ms) go rac!"));
+}
+
+void updateReverseDebrisClear() {
+  if (!reverseDebrisActive) return;
+  if (batTier3CutoffActive || jamState != JAM_NORMAL) {
+    reverseDebrisActive = false;
+    cmdMotor  = 0;
+    cmdRudder = 90;
+    driveMotor(0);
+    return;
+  }
+  unsigned long elapsed = millis() - reverseDebrisStartMs;
+  if (elapsed >= 3000UL) {
+    reverseDebrisActive = false;
+    cmdMotor  = 0;
+    cmdRudder = 90;
+    driveMotor(0);
+    Serial.println(F("[USV-DEBRIS] Hoan tat 3 chu ky dao chieu go rac chan vit."));
+    return;
+  }
+  unsigned long inCycle = elapsed % 1000UL;
+  if (inCycle < 650UL) {
+    cmdMotor  = -150;
+    cmdRudder = 90;
+#if USE_DUAL_MOTOR_L298N
+    targetMotorL = -150;
+    targetMotorR = -150;
+    curMotorL    = -150;
+    curMotorR    = -150;
+    driveDualMotorRaw(-150, -150);
+#else
+    curMotor = -150;
+    driveMotor(-150);
+#endif
+  } else {
+    cmdMotor  = 0;
+    cmdRudder = 90;
+    driveMotor(0);
+  }
 }

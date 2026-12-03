@@ -46,11 +46,15 @@ from usv_protocol import (
     calc_wqi,
     estimate_virtual_do,
     evaluate_qcvn_status,
+    evaluate_stratification_anomaly,
     load_or_create_local_admin_token,
     safe_float,
     safe_int,
     sanitize_serial_line,
+    sign_hmac_command,
+    unpack_binary_telemetry_v5,
     verify_crc8,
+    verify_hmac_command,
 )
 
 if sys.platform == "win32":
@@ -124,6 +128,16 @@ _last_sar_drop_ts = 0.0
 
 _ai_cache_lock = threading.Lock()
 _ai_advice_cache = {"ts": 0.0, "key": None, "summary": "", "inflight": False}
+
+_cmd_hmac_lock = threading.Lock()
+_cmd_last_seq = 0
+
+_geofence_lock = threading.Lock()
+_geofence_cfg = None
+_last_geofence_rth_mono = 0.0
+_last_geofence_rth_ts = 0.0
+GEOFENCE_RTH_COOLDOWN_SEC = 15.0
+POLYGON_MAX_WAYPOINTS = 24
 
 bridge_log = logging.getLogger("gcs_bridge")
 bridge_log.setLevel(logging.DEBUG)
@@ -242,6 +256,11 @@ latest_telemetry = {
     "wifi_buoy_online": False,
     "wifi_buoy_ip": "192.168.5.1",
     "wifi_rx_age_s": None,
+    "dr_active": False,
+    "has_thermal": False,
+    "ph_slope_pct": 100,
+    "thermal_max_c": 0.0,
+    "geofence_violated": False,
     "vision": {
         "people_count": 0,
         "objects": [],
@@ -436,6 +455,236 @@ def save_gcs_config(cfg: dict) -> bool:
             except OSError:
                 pass
         return ok
+
+
+def haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Compute great-circle distance in meters between two WGS84 points."""
+    r = 6371000.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * (math.sin(dl / 2.0) ** 2)
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def _normalize_polygon(raw_poly) -> list:
+    """Normalize polygon vertices into [[lat, lng], ...] with finite bounds."""
+    pts = []
+    if not isinstance(raw_poly, list):
+        return pts
+    for item in raw_poly[:128]:
+        la = ln = None
+        if isinstance(item, dict):
+            la = safe_float(item.get("lat"), None, -90.0, 90.0)
+            ln = safe_float(item.get("lng", item.get("lon")), None, -180.0, 180.0)
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            la = safe_float(item[0], None, -90.0, 90.0)
+            ln = safe_float(item[1], None, -180.0, 180.0)
+        if la is not None and ln is not None and (abs(la) > 0.0001 or abs(ln) > 0.0001):
+            pts.append([round(la, 6), round(ln, 6)])
+    return pts
+
+
+def point_in_polygon(lat: float, lng: float, poly: list) -> bool:
+    """Ray-casting point-in-polygon check for [[lat, lng], ...] vertices."""
+    pts = _normalize_polygon(poly)
+    if len(pts) < 3:
+        return False
+    inside = False
+    n = len(pts)
+    j = n - 1
+    for i in range(n):
+        yi, xi = pts[i][0], pts[i][1]
+        yj, xj = pts[j][0], pts[j][1]
+        if ((yi > lat) != (yj > lat)) and (lng < (xj - xi) * (lat - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def load_geofence_config() -> dict:
+    """Load active geofence config from memory or gcs_local_config.json."""
+    global _geofence_cfg
+    default_cfg = {
+        "mode": "off",
+        "center_lat": 0.0,
+        "center_lng": 0.0,
+        "radius_m": 200.0,
+        "polygon": [],
+        "auto_rth": True,
+    }
+    with _geofence_lock:
+        if _geofence_cfg is not None:
+            return copy.deepcopy(_geofence_cfg)
+        loaded_gf = None
+        with config_lock:
+            if os.path.exists(GCS_CFG_PATH):
+                try:
+                    with open(GCS_CFG_PATH, "r", encoding="utf-8") as cf:
+                        raw = json.load(cf)
+                    if isinstance(raw, dict) and isinstance(raw.get("geofence"), dict):
+                        loaded_gf = raw["geofence"]
+                except Exception:
+                    loaded_gf = None
+        if loaded_gf:
+            mode = str(loaded_gf.get("mode", "off")).lower()
+            default_cfg["mode"] = mode if mode in ("circle", "polygon", "off") else "off"
+            default_cfg["center_lat"] = safe_float(loaded_gf.get("center_lat"), 0.0, -90.0, 90.0)
+            default_cfg["center_lng"] = safe_float(loaded_gf.get("center_lng"), 0.0, -180.0, 180.0)
+            default_cfg["radius_m"] = safe_float(loaded_gf.get("radius_m"), 200.0, 10.0, 50000.0)
+            default_cfg["polygon"] = _normalize_polygon(loaded_gf.get("polygon"))
+            default_cfg["auto_rth"] = bool(loaded_gf.get("auto_rth", True))
+        _geofence_cfg = copy.deepcopy(default_cfg)
+        return copy.deepcopy(_geofence_cfg)
+
+
+def save_geofence_config(cfg: dict) -> dict:
+    """Validate, update in-memory geofence config, and persist into gcs_local_config.json."""
+    global _geofence_cfg
+    mode = str((cfg or {}).get("mode", "off")).strip().lower()
+    if mode not in ("circle", "polygon", "off"):
+        mode = "off"
+    clean = {
+        "mode": mode,
+        "center_lat": round(safe_float((cfg or {}).get("center_lat"), 0.0, -90.0, 90.0), 6),
+        "center_lng": round(safe_float((cfg or {}).get("center_lng"), 0.0, -180.0, 180.0), 6),
+        "radius_m": round(safe_float((cfg or {}).get("radius_m"), 200.0, 10.0, 50000.0), 2),
+        "polygon": _normalize_polygon((cfg or {}).get("polygon")),
+        "auto_rth": bool((cfg or {}).get("auto_rth", True)),
+    }
+    with _geofence_lock:
+        _geofence_cfg = copy.deepcopy(clean)
+    save_gcs_config({"geofence": clean})
+    return clean
+
+
+def check_geofence_violation(lat: float, lng: float) -> bool:
+    """Evaluate active geofence against live GPS and trigger RTH with 15s cooldown on breach."""
+    global _last_geofence_rth_mono, _last_geofence_rth_ts
+    la = safe_float(lat, 0.0, -90.0, 90.0)
+    ln = safe_float(lng, 0.0, -180.0, 180.0)
+    if abs(la) < 0.0001 and abs(ln) < 0.0001:
+        return False
+
+    gf = load_geofence_config()
+    mode = gf.get("mode", "off")
+    violated = False
+    if mode == "circle":
+        c_lat = gf.get("center_lat", 0.0)
+        c_lng = gf.get("center_lng", 0.0)
+        if abs(c_lat) > 0.0001 or abs(c_lng) > 0.0001:
+            violated = haversine_m(la, ln, c_lat, c_lng) > float(gf.get("radius_m", 200.0))
+    elif mode == "polygon":
+        poly = gf.get("polygon") or []
+        if len(poly) >= 3:
+            violated = not point_in_polygon(la, ln, poly)
+
+    with telemetry_lock:
+        latest_telemetry["geofence_violated"] = violated
+
+    if violated and gf.get("auto_rth", True):
+        now_m = time.monotonic()
+        should_rth = False
+        with _geofence_lock:
+            if (_last_geofence_rth_mono == 0.0) or ((now_m - _last_geofence_rth_mono) >= GEOFENCE_RTH_COOLDOWN_SEC):
+                _last_geofence_rth_mono = now_m
+                _last_geofence_rth_ts = time.time()
+                should_rth = True
+        if should_rth:
+            enqueue_serial_cmd("CMD:0,90,10")
+            bridge_log.warning("[GEOFENCE] Vuot ranh gioi (%s) tai %.5f, %.5f -> Gui RTH CMD:0,90,10", mode, la, ln)
+    return violated
+
+
+def plan_polygon_lawnmower(
+    polygon: list,
+    spacing_m: float = 15.0,
+    heading_deg: float = 0.0,
+    max_waypoints: int = POLYGON_MAX_WAYPOINTS,
+) -> list:
+    """Generate optimal rotated lawnmower zig-zag waypoints clipped inside a polygon (<= max_waypoints)."""
+    pts = _normalize_polygon(polygon)
+    if len(pts) < 3:
+        return []
+    spacing = max(2.0, min(500.0, safe_float(spacing_m, 15.0, 2.0, 500.0)))
+    max_wp = max(2, min(POLYGON_MAX_WAYPOINTS, safe_int(max_waypoints, POLYGON_MAX_WAYPOINTS, 2, 64)))
+
+    lat0 = sum(p[0] for p in pts) / len(pts)
+    lng0 = sum(p[1] for p in pts) / len(pts)
+    m_per_lat = 111320.0
+    m_per_lng = 111320.0 * max(0.1, math.cos(math.radians(lat0)))
+
+    theta = math.radians(safe_float(heading_deg, 0.0) % 360.0)
+    cos_t = math.cos(theta)
+    sin_t = math.sin(theta)
+
+    def _to_rot(la, ln):
+        x = (ln - lng0) * m_per_lng
+        y = (la - lat0) * m_per_lat
+        return x * cos_t + y * sin_t, -x * sin_t + y * cos_t
+
+    def _to_ll(xr, yr):
+        x = xr * cos_t - yr * sin_t
+        y = xr * sin_t + yr * cos_t
+        return round(lat0 + (y / m_per_lat), 6), round(lng0 + (x / m_per_lng), 6)
+
+    rot_poly = [_to_rot(p[0], p[1]) for p in pts]
+    ys = [p[1] for p in rot_poly]
+    y_min, y_max = min(ys), max(ys)
+    span_y = max(0.0, y_max - y_min)
+
+    def _scan_with_spacing(step_m: float) -> list:
+        if span_y <= 0.5:
+            y_lines = [(y_min + y_max) * 0.5]
+        else:
+            y_lines = []
+            cur_y = y_min + min(step_m * 0.5, span_y * 0.25)
+            while cur_y < y_max - 1e-4:
+                y_lines.append(cur_y)
+                cur_y += step_m
+            if not y_lines:
+                y_lines.append((y_min + y_max) * 0.5)
+
+        out_wps = []
+        n_v = len(rot_poly)
+        for line_idx, y_scan in enumerate(y_lines):
+            xs_hit = []
+            for i in range(n_v):
+                x1, y1 = rot_poly[i]
+                x2, y2 = rot_poly[(i + 1) % n_v]
+                if (y1 <= y_scan < y2) or (y2 <= y_scan < y1):
+                    t = (y_scan - y1) / ((y2 - y1) or 1e-12)
+                    xs_hit.append(x1 + t * (x2 - x1))
+            xs_hit.sort()
+            segs = []
+            for k in range(0, len(xs_hit) - 1, 2):
+                xa, xb = xs_hit[k], xs_hit[k + 1]
+                if (xb - xa) > 0.2:
+                    nudge = min(0.05, (xb - xa) * 0.1)
+                    segs.append((xa + nudge, xb - nudge))
+                elif (xb - xa) > 1e-3:
+                    mid_x = (xa + xb) * 0.5
+                    segs.append((mid_x, mid_x))
+            if not segs:
+                continue
+            if line_idx % 2 == 1:
+                segs = [(b, a) for (a, b) in reversed(segs)]
+            for sx, ex in segs:
+                for px in (sx, ex):
+                    la, ln = _to_ll(px, y_scan)
+                    if not out_wps or abs(out_wps[-1]["lat"] - la) > 1e-6 or abs(out_wps[-1]["lng"] - ln) > 1e-6:
+                        out_wps.append({"lat": la, "lng": ln})
+        return out_wps
+
+    waypoints = _scan_with_spacing(spacing)
+    if len(waypoints) > max_wp:
+        scale = max(1.2, (len(waypoints) / float(max_wp)) * 1.1)
+        waypoints = _scan_with_spacing(spacing * scale)
+    if len(waypoints) > max_wp:
+        step = (len(waypoints) - 1) / float(max_wp - 1)
+        waypoints = [waypoints[int(round(i * step))] for i in range(max_wp)]
+    return waypoints[:max_wp]
 
 
 def derive_cam_snapshot_url(stream_url: str) -> str:
@@ -922,10 +1171,11 @@ def detect_gcs_candidate_ports(preferred_port=None):
 
 USV_PACKET_RE = re.compile(r"USV:([^*\r\n]+)\*([0-9A-Fa-f]{2})")
 PRF_PACKET_RE = re.compile(r"PRF:([^*\r\n]+)\*([0-9A-Fa-f]{2})")
+BIN_PACKET_RE = re.compile(r"BIN:([0-9A-Fa-f]{172})\b")
 
 
 def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
-    """Parse and CRC-8 verify USV: or PRF: telemetry line and update latest_telemetry."""
+    """Parse and verify USV:, PRF:, or BIN: telemetry line and update latest_telemetry."""
     global last_usv_rx_mono
     is_shared_log = (port_name == "SHARED-LOG")
     try:
@@ -941,6 +1191,63 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                 snr_val = float(s_part)
             except Exception:
                 pass
+
+        if "BIN:" in line:
+            bm = BIN_PACKET_RE.search(line)
+            if bm:
+                try:
+                    raw_bin = bytes.fromhex(bm.group(1))
+                    tele_bin = unpack_binary_telemetry_v5(raw_bin)
+                except ValueError as bin_exc:
+                    with telemetry_lock:
+                        latest_telemetry["crc_err"] += 1
+                    if not is_shared_log:
+                        bridge_log.warning("Goi BIN V5 khong hop le (%s) -> bo goi!", bin_exc)
+                    return False
+
+                last_usv_rx_mono = time.monotonic()
+                with telemetry_lock:
+                    latest_telemetry["online"] = True
+                    latest_telemetry["port"] = port_name
+                    if rssi_val is not None:
+                        latest_telemetry["rssi"] = rssi_val
+                    if snr_val is not None:
+                        latest_telemetry["snr"] = snr_val
+                    for k, v in tele_bin.items():
+                        latest_telemetry[k] = v
+                    latest_telemetry["age"] = 0
+                    latest_telemetry["crc_ok"] += 1
+                    if detected_tier and detected_tier != latest_telemetry.get("link_tier"):
+                        latest_telemetry["link_tier"] = detected_tier
+                        latest_telemetry["ho_cnt"] = int(latest_telemetry.get("ho_cnt", 0)) + 1
+
+                    st_v = tele_bin.get("stage", 0)
+                    layer_obj = {
+                        "v": True,
+                        "ph": tele_bin["ph"],
+                        "tds": tele_bin["tds"],
+                        "ntu": tele_bin["ntu"],
+                        "t": tele_bin["temp"],
+                        "do": tele_bin["do"],
+                    }
+                    if st_v == 3:
+                        latest_telemetry["prf"]["s"] = layer_obj
+                    elif st_v == 5:
+                        latest_telemetry["prf"]["m"] = layer_obj
+                    elif st_v == 8:
+                        latest_telemetry["prf"]["b"] = layer_obj
+                    snapshot = copy.deepcopy(latest_telemetry)
+
+                if tele_bin.get("gps_fix"):
+                    check_geofence_violation(tele_bin["lat"], tele_bin["lng"])
+                if not is_shared_log:
+                    bridge_log.info(
+                        "BIN-V5 #%d (HMAC+CRC OK) | pH %.2f | TDS %.0f | NTU %.1f | %.1fC | Pin %.2fV (%d%%) | DoSau %.2fm",
+                        tele_bin["seq"], tele_bin["ph"], tele_bin["tds"], tele_bin["ntu"],
+                        tele_bin["temp"], tele_bin["bat"], tele_bin["batpct"], tele_bin["dep"],
+                    )
+                    append_offline_csv(snapshot, port_name)
+                return True
 
         if "[GCS-RAW-RX" in line or "PRF:" in line or "[USV-TX-PRF]" in line:
             pm = PRF_PACKET_RE.search(line)
@@ -1144,6 +1451,9 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
 
             snapshot = copy.deepcopy(latest_telemetry)
 
+        if gps_fix:
+            check_geofence_violation(lat, lng)
+
         if not is_shared_log:
             ok_hw = [HW_NAMES[i] for i in range(len(HW_NAMES)) if (hwm & (1 << i))]
             missing_hw = [HW_NAMES[i] for i in range(len(HW_NAMES)) if not (hwm & (1 << i))]
@@ -1164,7 +1474,7 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
 
 
 def handle_raw_line(line: str, source: str = "SERIAL") -> bool:
-    """Record a raw line into raw_lines_buffer and parse USV:/PRF: telemetry."""
+    """Record a raw line into raw_lines_buffer and parse USV:/PRF:/BIN: telemetry."""
     global raw_line_seq
     txt = (line or "").strip()
     if not txt:
@@ -1172,7 +1482,7 @@ def handle_raw_line(line: str, source: str = "SERIAL") -> bool:
     with telemetry_lock:
         raw_line_seq += 1
         raw_lines_buffer.append((raw_line_seq, source, txt))
-    if "USV:" in txt or "PRF:" in txt:
+    if "USV:" in txt or "PRF:" in txt or "BIN:" in txt:
         return parse_usv_telemetry(txt, port_name=source)
     return False
 
@@ -1220,7 +1530,7 @@ def buoy_wifi_udp_thread():
                     ln = raw_ln.strip()
                     if not ln:
                         continue
-                    if "USV:" in ln or "PRF:" in ln:
+                    if "USV:" in ln or "PRF:" in ln or "BIN:" in ln:
                         if handle_raw_line(ln, source="WIFI"):
                             with telemetry_lock:
                                 last_wifi_rx_ts = time.time()
@@ -1348,7 +1658,7 @@ def serial_reader_thread(preferred_port=None):
                         with telemetry_lock:
                             latest_telemetry["online"] = True
 
-                    if "USV:" in txt or "PRF:" in txt:
+                    if "USV:" in txt or "PRF:" in txt or "BIN:" in txt:
                         if parse_usv_telemetry(txt, port_name=opened_port):
                             valid_frames_on_port += 1
             except (serial.SerialException, OSError) as r_exc:
@@ -1374,7 +1684,7 @@ def serial_reader_thread(preferred_port=None):
                         new_lines = lf.readlines()
                         log_tail_pos = lf.tell()
                         for ln in new_lines:
-                            if "USV:" in ln or "PRF:" in ln:
+                            if "USV:" in ln or "PRF:" in ln or "BIN:" in ln:
                                 parse_usv_telemetry(ln.strip(), port_name="SHARED-LOG")
                 except OSError:
                     pass
@@ -1653,6 +1963,254 @@ def discord_auto_reporter_thread():
         elif now_m - last_tele_ts >= 60.0:
             last_tele_ts = now_m
             send_discord_webhook_py(snap, mode="tele", webhook_url=url)
+
+
+def fetch_thermal_snapshot() -> dict:
+    """Fetch thermal array from ESP32-CAM /thermal (SSRF-checked) or fall back to buoy telemetry."""
+    cam_cfg = load_cam_config()
+    cam_url = (cam_cfg.get("snapshot_url") or cam_cfg.get("stream_url") or "").strip()
+    if cam_url:
+        try:
+            parts = urllib.parse.urlsplit(cam_url)
+            if parts.scheme in ("http", "https") and parts.netloc:
+                thermal_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/thermal", "", ""))
+                if is_valid_camera_url(thermal_url):
+                    req = urllib.request.Request(thermal_url, headers={"User-Agent": "USV-Thermal-Bridge/1.0"})
+                    with _cam_opener.open(req, timeout=1.5) as resp:
+                        if resp.status == 200:
+                            raw_txt = resp.read(262144).decode("utf-8", errors="replace")
+                            payload = json.loads(raw_txt)
+                            if isinstance(payload, dict):
+                                grid = payload.get("grid") if isinstance(payload.get("grid"), list) else []
+                                return {
+                                    "ok": True,
+                                    "source": "esp32_cam",
+                                    "min_c": payload.get("min_c"),
+                                    "max_c": payload.get("max_c"),
+                                    "avg_c": payload.get("avg_c"),
+                                    "hotspot_pct": payload.get("hotspot_pct"),
+                                    "grid": grid,
+                                }
+        except Exception:
+            pass
+
+    snap = build_telemetry_snapshot()
+    if snap.get("has_thermal"):
+        return {
+            "ok": True,
+            "source": "telemetry_proxy",
+            "min_c": None,
+            "max_c": snap.get("thermal_max_c"),
+            "avg_c": None,
+            "hotspot_pct": None,
+            "grid": [],
+        }
+    return {
+        "ok": True,
+        "source": "offline",
+        "min_c": None,
+        "max_c": None,
+        "avg_c": None,
+        "hotspot_pct": None,
+        "grid": [],
+    }
+
+
+def _compute_series_stats(values: list) -> dict:
+    """Compute count, mean, median, sample SD, min, max for finite numeric values."""
+    clean = []
+    for v in values:
+        try:
+            f = float(v)
+            if math.isfinite(f):
+                clean.append(f)
+        except (TypeError, ValueError):
+            continue
+    n = len(clean)
+    if n == 0:
+        return {"count": 0, "mean": None, "median": None, "sd": None, "min": None, "max": None}
+    s = sorted(clean)
+    mean_v = sum(s) / n
+    mid = n // 2
+    median_v = s[mid] if (n % 2 == 1) else ((s[mid - 1] + s[mid]) / 2.0)
+    sd_v = math.sqrt(sum((x - mean_v) ** 2 for x in s) / (n - 1)) if n >= 2 else 0.0
+    return {
+        "count": n,
+        "mean": round(mean_v, 3),
+        "median": round(median_v, 3),
+        "sd": round(sd_v, 3),
+        "min": round(s[0], 3),
+        "max": round(s[-1], 3),
+    }
+
+
+def build_stratified_csv_bytes(rows: list, snap: dict) -> bytes:
+    """Build UTF-8 CSV export containing QCVN 08:2023 rank and 3-depth stratification markers."""
+    import io
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Timestamp", "Layer", "Depth_m", "pH", "DO_mgL", "TDS_ppm",
+        "NTU", "Temp_C", "WQI", "QCVN_08_2023", "Stratification_Note",
+    ])
+    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    prf = (snap or {}).get("prf") or {}
+    strat = evaluate_stratification_anomaly(prf.get("s") or {}, prf.get("m") or {}, prf.get("b") or {})
+    strat_note = ",".join(strat.get("anomalies") or []) or ("NORMAL" if strat.get("valid") else "N/A")
+
+    for key, label, depth_m in (("s", "Surface_0.3m", 0.3), ("m", "Mid_1.0m", 1.0), ("b", "Bottom_1.8m", 1.8)):
+        layer = prf.get(key)
+        if isinstance(layer, dict) and layer.get("v"):
+            ph = safe_float(layer.get("ph"), 0.0)
+            do_v = safe_float(layer.get("do"), 0.0)
+            tds = safe_float(layer.get("tds"), 0.0)
+            ntu = safe_float(layer.get("ntu"), 0.0)
+            temp = safe_float(layer.get("t"), 0.0)
+            wqi = calc_wqi(ph, do_v, tds, ntu, temp)
+            grade = calc_qcvn08_grade(ph, do_v, ntu, tds)
+            writer.writerow([now_str, label, f"{depth_m:.1f}", f"{ph:.2f}", f"{do_v:.2f}", f"{tds:.0f}", f"{ntu:.1f}", f"{temp:.1f}", wqi, grade, strat_note])
+
+    for r in (rows or []):
+        ph = safe_float(r.get("ph"), 0.0)
+        do_v = safe_float(r.get("do"), 0.0)
+        tds = safe_float(r.get("tds"), 0.0)
+        ntu = safe_float(r.get("ntu"), 0.0)
+        temp = safe_float(r.get("temp"), 0.0)
+        dep = safe_float(r.get("depth"), 0.0)
+        wqi = safe_int(r.get("wqi"), 0) or calc_wqi(ph, do_v, tds, ntu, temp)
+        grade = calc_qcvn08_grade(ph, do_v, ntu, tds)
+        layer_tag = "Bottom" if dep >= 1.4 else ("Mid" if dep >= 0.7 else "Surface")
+        writer.writerow([
+            str(r.get("time") or now_str),
+            layer_tag,
+            f"{dep:.2f}",
+            f"{ph:.2f}",
+            f"{do_v:.2f}",
+            f"{tds:.0f}",
+            f"{ntu:.1f}",
+            f"{temp:.1f}",
+            wqi,
+            grade,
+            "SURVEY_ROW",
+        ])
+
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def build_report_brief_html(rows: list, snap: dict) -> str:
+    """Render self-contained printable KHKT Scientific Report Brief HTML."""
+    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = rows or []
+    metrics = [
+        ("pH", [r.get("ph") for r in rows if safe_float(r.get("ph"), 0.0) > 0.0]),
+        ("DO (mg/L)", [r.get("do") for r in rows if safe_float(r.get("do"), 0.0) > 0.0]),
+        ("TDS (ppm)", [r.get("tds") for r in rows if safe_float(r.get("tds"), 0.0) > 0.0]),
+        ("Turbidity (NTU)", [r.get("ntu") for r in rows if safe_float(r.get("ntu"), 0.0) >= 0.0]),
+        ("Water Temp (C)", [r.get("temp") for r in rows if safe_float(r.get("temp"), 0.0) > 0.0]),
+        ("VN-WQI", [r.get("wqi") for r in rows if safe_int(r.get("wqi"), 0) > 0]),
+    ]
+
+    def _fmt(v):
+        return "--" if v is None else f"{v:.2f}" if isinstance(v, float) else str(v)
+
+    stat_rows_html = []
+    for label, vals in metrics:
+        st = _compute_series_stats(vals)
+        stat_rows_html.append(
+            f"<tr><td>{saxutils.escape(label)}</td><td>{st['count']}</td>"
+            f"<td>{_fmt(st['mean'])}</td><td>{_fmt(st['median'])}</td>"
+            f"<td>{_fmt(st['sd'])}</td><td>{_fmt(st['min'])}</td><td>{_fmt(st['max'])}</td></tr>"
+        )
+
+    grades = {"A": 0, "B": 0, "C": 0, "D": 0}
+    for r in rows:
+        g = calc_qcvn08_grade(
+            safe_float(r.get("ph"), 0.0),
+            safe_float(r.get("do"), 0.0),
+            safe_float(r.get("ntu"), 0.0),
+            safe_float(r.get("tds"), 0.0),
+        )
+        if g in grades:
+            grades[g] += 1
+    total_graded = sum(grades.values())
+
+    route_m = 0.0
+    prev_pt = None
+    for r in rows:
+        la = safe_float(r.get("lat"), 0.0)
+        ln = safe_float(r.get("lng"), 0.0)
+        if abs(la) < 0.001 and abs(ln) < 0.001:
+            continue
+        if prev_pt is not None:
+            route_m += haversine_m(prev_pt[0], prev_pt[1], la, ln)
+        prev_pt = (la, ln)
+
+    prf = (snap or {}).get("prf") or {}
+    strat = evaluate_stratification_anomaly(prf.get("s") or {}, prf.get("m") or {}, prf.get("b") or {})
+    strat_rows = []
+    for key, title in (("s", "Mat (0.3m)"), ("m", "Giua (1.0m)"), ("b", "Day (1.8m)")):
+        ly = prf.get(key) or {}
+        if ly.get("v"):
+            strat_rows.append(
+                f"<tr><td>{title}</td><td>{safe_float(ly.get('ph'), 0.0):.2f}</td>"
+                f"<td>{safe_float(ly.get('do'), 0.0):.2f}</td><td>{safe_float(ly.get('tds'), 0.0):.0f}</td>"
+                f"<td>{safe_float(ly.get('ntu'), 0.0):.1f}</td><td>{safe_float(ly.get('t'), 0.0):.1f}</td></tr>"
+            )
+    if not strat_rows:
+        strat_rows.append("<tr><td colspan='6'>Chua co du lieu phan tang 3 do sau</td></tr>")
+
+    qcvn_items = " | ".join(
+        f"Muc {k}: {v} ({(v * 100.0 / total_graded):.1f}%)" if total_graded else f"Muc {k}: 0"
+        for k, v in grades.items()
+    )
+    anomalies_str = ", ".join(strat.get("anomalies") or []) or "Khong phat hien bat thuong phan tang"
+
+    return f"""<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>ChemStation AI USV - KHKT Scientific Report Brief</title>
+<style>
+  body {{ font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 28px; line-height: 1.45; }}
+  h1 {{ font-size: 20px; margin: 0 0 6px; color: #0b3c5d; }}
+  h2 {{ font-size: 15px; margin: 18px 0 8px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; color: #0f172a; }}
+  .meta {{ font-size: 12px; color: #475569; margin-bottom: 14px; }}
+  table {{ width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 13px; }}
+  th, td {{ border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }}
+  th {{ background: #f1f5f9; }}
+  .box {{ background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 6px; font-size: 13px; }}
+  .btn {{ padding: 8px 14px; background: #0284c7; color: #fff; border: 0; border-radius: 5px; cursor: pointer; font-size: 13px; }}
+  @media print {{ .no-print {{ display: none; }} body {{ margin: 12mm; }} }}
+</style>
+</head>
+<body>
+  <div class="no-print" style="float:right"><button class="btn" onclick="window.print()">In / Luu PDF</button></div>
+  <h1>CHEMSTATION AI USV - BAO CAO KHOA HOC KHKT</h1>
+  <div class="meta">Firmware: {saxutils.escape(str(FW_VERSION))} | Timestamp Seal: {saxutils.escape(now_str)} | Tong mau khao sat: {len(rows)} | Quãng duong GPS: {route_m:.1f} m ({route_m / 1000.0:.3f} km)</div>
+
+  <h2>1. Thong ke mo ta chat luong nuoc (Mean, Median, SD, Min, Max)</h2>
+  <table>
+    <thead><tr><th>Chi tieu</th><th>N</th><th>Mean</th><th>Median</th><th>SD</th><th>Min</th><th>Max</th></tr></thead>
+    <tbody>{"".join(stat_rows_html)}</tbody>
+  </table>
+
+  <h2>2. Phan bo chat luong nuoc theo QCVN 08:2023/BTNMT</h2>
+  <div class="box">{saxutils.escape(qcvn_items)}</div>
+
+  <h2>3. Tom tat phan tang 3 do sau (Surface / Mid / Bottom)</h2>
+  <table>
+    <thead><tr><th>Tang nuoc</th><th>pH</th><th>DO (mg/L)</th><th>TDS (ppm)</th><th>NTU</th><th>Nhiet do (C)</th></tr></thead>
+    <tbody>{"".join(strat_rows)}</tbody>
+  </table>
+  <div class="box">
+    Delta T (Day - Mat): {strat.get('delta_temp_bot_surf', 0.0):.2f} C |
+    Delta pH (Day - Mat): {strat.get('delta_ph_bot_surf', 0.0):.2f} |
+    Delta DO (Mat - Day): {strat.get('delta_do_surf_bot', 0.0):.2f} mg/L |
+    Chan doan: <strong>{saxutils.escape(anomalies_str)}</strong>
+  </div>
+</body>
+</html>"""
 
 
 class GcsWebHandler(BaseHTTPRequestHandler):
@@ -2069,6 +2627,113 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             self._send_json(200, res)
             return
 
+        elif path == "/api/cmd_hmac":
+            global _cmd_last_seq
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            for k, v in req_data.items():
+                query[k] = [str(x) for x in v] if isinstance(v, list) else [str(v)]
+
+            packet_raw = str(req_data.get("packet") or (query.get("packet") or [""])[0] or "").strip()
+            if packet_raw:
+                if "*" not in packet_raw or "~" not in packet_raw or ":" not in packet_raw:
+                    self._send_json(400, {"ok": False, "err": "Malformed signed packet"})
+                    return
+                body_part, crc_part = packet_raw.rsplit("*", 1)
+                if not verify_crc8(body_part, crc_part, prefix=""):
+                    self._send_json(403, {"ok": False, "err": "Invalid packet CRC-8"})
+                    return
+                cmd_part, tail_part = body_part.rsplit("~", 1)
+                seq_part, sig_part = tail_part.split(":", 1)
+                with _cmd_hmac_lock:
+                    if not verify_hmac_command(cmd_part, seq_part, sig_part, last_seq=_cmd_last_seq):
+                        self._send_json(403, {"ok": False, "err": "Invalid or replayed HMAC signature"})
+                        return
+                    _cmd_last_seq = safe_int(seq_part, _cmd_last_seq)
+                out_cmd = sanitize_serial_line(cmd_part) if is_truthy(req_data.get("unwrap")) else sanitize_serial_line(packet_raw)
+                enq = 1 if (out_cmd and enqueue_serial_cmd(out_cmd)) else 0
+                self._send_json(200, {"ok": True, "enqueued": enq, "cmds": [out_cmd] if enq else [], "seq": _cmd_last_seq})
+                return
+
+            cmds_to_send = self._translate_query_cmds(query)
+            if not cmds_to_send and "cmd" in req_data and req_data["cmd"] is not None:
+                c_raw = sanitize_serial_line(str(req_data["cmd"]))
+                if c_raw:
+                    cmds_to_send.append(c_raw)
+            if not cmds_to_send:
+                self._send_json(400, {"ok": False, "err": "No command specified"})
+                return
+
+            seq_raw = req_data.get("seq", req_data.get("hmac_seq", (query.get("seq") or query.get("hmac_seq") or [0])[0]))
+            sig_raw = str(req_data.get("sig", req_data.get("hmac_sig", (query.get("sig") or query.get("hmac_sig") or [""])[0])) or "").strip()
+            target_cmd = sanitize_serial_line(str(req_data.get("cmd") or cmds_to_send[0]))
+            with _cmd_hmac_lock:
+                if not verify_hmac_command(target_cmd, seq_raw, sig_raw, last_seq=_cmd_last_seq):
+                    self._send_json(403, {"ok": False, "err": "Invalid or replayed HMAC signature"})
+                    return
+                _cmd_last_seq = safe_int(seq_raw, _cmd_last_seq)
+                seq_used = _cmd_last_seq
+
+            forward_signed = is_truthy(req_data.get("forward_signed"))
+            clean_cmds = []
+            enqueued = 0
+            for c_str in cmds_to_send:
+                out_c = sign_hmac_command(c_str, seq_used) if forward_signed else sanitize_serial_line(c_str)
+                if out_c and enqueue_serial_cmd(out_c):
+                    enqueued += 1
+                    clean_cmds.append(out_c)
+            self._send_json(200, {"ok": True, "enqueued": enqueued, "cmds": clean_cmds, "seq": seq_used})
+            return
+
+        elif path == "/api/geofence":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            mode = str(req_data.get("mode", "off")).strip().lower()
+            if mode not in ("circle", "polygon", "off"):
+                self._send_json(400, {"ok": False, "err": "mode must be circle, polygon, or off"})
+                return
+            poly = _normalize_polygon(req_data.get("polygon"))
+            if mode == "polygon" and len(poly) < 3:
+                self._send_json(400, {"ok": False, "err": "polygon mode requires >= 3 valid vertices"})
+                return
+            saved = save_geofence_config({
+                "mode": mode,
+                "center_lat": req_data.get("center_lat", 0.0),
+                "center_lng": req_data.get("center_lng", 0.0),
+                "radius_m": req_data.get("radius_m", 200.0),
+                "polygon": poly,
+                "auto_rth": is_truthy(req_data.get("auto_rth", True)),
+            })
+            self._send_json(200, {"ok": True, "geofence": saved})
+            return
+
+        elif path == "/api/mission/polygon":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            poly = _normalize_polygon(req_data.get("polygon"))
+            if len(poly) < 3:
+                self._send_json(400, {"ok": False, "err": "polygon requires >= 3 valid [lat, lng] vertices"})
+                return
+            spacing_m = safe_float(req_data.get("spacing_m", 15.0), 15.0, 2.0, 500.0)
+            heading_deg = safe_float(req_data.get("heading_deg", 0.0), 0.0, -360.0, 360.0)
+            waypoints = plan_polygon_lawnmower(poly, spacing_m=spacing_m, heading_deg=heading_deg, max_waypoints=POLYGON_MAX_WAYPOINTS)
+            if not waypoints:
+                self._send_json(400, {"ok": False, "err": "Unable to generate waypoints inside polygon"})
+                return
+            enqueued = 0
+            if is_truthy(req_data.get("auto_start")):
+                cmds = ["WP_CLR"] + [f"WP_ADD:{wp['lat']:.6f},{wp['lng']:.6f}" for wp in waypoints] + ["WP_START"]
+                for c_str in cmds:
+                    if enqueue_serial_cmd(c_str):
+                        enqueued += 1
+                    else:
+                        break
+            self._send_json(200, {"ok": True, "waypoints": waypoints, "count": len(waypoints), "enqueued": enqueued})
+            return
+
         self._send_json(404, {"ok": False, "err": "Not Found"})
 
     def _serve_public_file(self, rel_path: str, content_type_override: str = None) -> bool:
@@ -2439,6 +3104,19 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "vision": vis, "sar": sar})
             return
 
+        elif path == "/api/geofence":
+            gf = load_geofence_config()
+            with telemetry_lock:
+                violated = bool(latest_telemetry.get("geofence_violated", False))
+            with _geofence_lock:
+                last_rth = _last_geofence_rth_ts
+            self._send_json(200, {"ok": True, "geofence": gf, "violated": violated, "last_rth_ts": last_rth})
+            return
+
+        elif path == "/api/thermal":
+            self._send_json(200, fetch_thermal_snapshot())
+            return
+
         elif path == "/api/export/gpx":
             if not self._is_authorized():
                 return
@@ -2523,6 +3201,39 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 self.wfile.write(csv_bytes)
             return
 
+        elif path == "/api/export/stratified_csv":
+            if not self._is_authorized():
+                return
+            now_str = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            with telemetry_lock:
+                rows = copy.deepcopy(list(history_cache))
+            snap = build_telemetry_snapshot()
+            csv_bytes = build_stratified_csv_bytes(rows, snap)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="usv_stratified_{now_str}.csv"')
+            self.send_header("Content-Length", str(len(csv_bytes)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(csv_bytes)
+            return
+
+        elif path == "/api/export/report_brief":
+            if not self._is_authorized():
+                return
+            with telemetry_lock:
+                rows = copy.deepcopy(list(history_cache))
+            snap = build_telemetry_snapshot()
+            html_bytes = build_report_brief_html(rows, snap).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(html_bytes)
+            return
+
         elif path in ("/console", "/console.html"):
             if self._serve_public_file("console.html"):
                 return
@@ -2577,14 +3288,11 @@ class GcsWebHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"ok": False, "err": f"Not Found: {path}"})
 
-    def handle_cmd_request(self, query):
-        if not self._is_authorized(query):
-            return
-
+    def _translate_query_cmds(self, query) -> list:
+        """Translate high-level dashboard query/body parameters into USV serial commands."""
         def _flag(key: str) -> bool:
             return key in query and bool(query[key]) and is_truthy(query[key][0])
 
-        enqueued = 0
         m_val = safe_int(query.get("m", ["0"])[0], 0, -255, 255)
         r_val = safe_int(query.get("r", ["90"])[0], 90, 0, 180)
         cmds_to_send = []
@@ -2676,6 +3384,11 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         elif "trilink" in query:
             md = safe_int(query["trilink"][0], 0, 0, 2)
             cmds_to_send.append(f"CMD:{md},90,39")
+        elif _flag("debris"):
+            cmds_to_send.append("CMD:0,90,40")
+        elif "bin_mode" in query:
+            bm = safe_int(query["bin_mode"][0], 0, 0, 2)
+            cmds_to_send.append(f"CMD:{bm},90,41")
         elif "cpu_mhz" in query:
             mhz = safe_int(query["cpu_mhz"][0], 160, 80, 240)
             if mhz in (80, 160, 240):
@@ -2717,9 +3430,32 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         elif _flag("push"):
             cmds_to_send.append("PUSH")
         elif "w" in query or "m" in query or "r" in query:
-            w_val = safe_int(query.get("w", ["0"])[0], 0, 0, 37)
+            w_val = safe_int(query.get("w", ["0"])[0], 0, 0, 45)
             cmds_to_send.append(f"CMD:{m_val},{r_val},{w_val}")
+        return cmds_to_send
 
+    def handle_cmd_request(self, query):
+        global _cmd_last_seq
+        if not self._is_authorized(query):
+            return
+
+        cmds_to_send = self._translate_query_cmds(query)
+        if not cmds_to_send and "cmd" in query and query["cmd"]:
+            raw_c = sanitize_serial_line(query["cmd"][0])
+            if raw_c:
+                cmds_to_send.append(raw_c)
+
+        if "hmac_seq" in query or "hmac_sig" in query:
+            seq_val = (query.get("hmac_seq") or ["0"])[0]
+            sig_val = (query.get("hmac_sig") or [""])[0]
+            target_cmd = sanitize_serial_line((query.get("cmd") or [cmds_to_send[0] if cmds_to_send else ""])[0])
+            with _cmd_hmac_lock:
+                if not verify_hmac_command(target_cmd, seq_val, sig_val, last_seq=_cmd_last_seq):
+                    self._send_json(403, {"ok": False, "err": "Invalid or replayed HMAC signature"})
+                    return
+                _cmd_last_seq = safe_int(seq_val, _cmd_last_seq)
+
+        enqueued = 0
         clean_cmds = []
         for cmd_str in cmds_to_send:
             sanitized = sanitize_serial_line(cmd_str)

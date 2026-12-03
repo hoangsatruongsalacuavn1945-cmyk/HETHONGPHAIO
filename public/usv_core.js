@@ -533,6 +533,9 @@
       mah: finiteOrNull(d.mah),
       rmin: finiteOrNull(d.rmin),
       lora_prof: finiteOrNull(d.lora_prof),
+      mot_l: finiteOrNull(d.mot_l),
+      mot_r: finiteOrNull(d.mot_r),
+      rudder: finiteOrNull(d.rudder ?? d.rud),
       rssi: rssiDbm,
       csq: csq,
       snr: finiteOrNull(d.snr),
@@ -779,6 +782,430 @@
     };
   }
 
+  // =========================================================================
+  // PURE-JS SHA-256 + HMAC-SHA256 + KEYED CRC-8 (OFFLINE / PLAIN-HTTP SAFE)
+  // =========================================================================
+  const CHEM_HMAC_KEY_STORAGE = 'usv_hmac_key';
+  const CHEM_HMAC_KEY_DEFAULT = 'ChemStation-2026'; // CHEM_HMAC_KEY protocol framing key
+  let _hmacSeqCounter = Math.floor(Date.now() / 1000) % 100000;
+
+  function utf8ToBytes(str) {
+    const s = String(str == null ? '' : str);
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(s);
+    }
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      let c = s.charCodeAt(i);
+      if (c < 0x80) {
+        out.push(c);
+      } else if (c < 0x800) {
+        out.push(0xC0 | (c >> 6), 0x80 | (c & 0x3F));
+      } else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) {
+        const c2 = s.charCodeAt(++i);
+        const cp = 0x10000 + (((c & 0x3FF) << 10) | (c2 & 0x3FF));
+        out.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3F), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+      } else {
+        out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F));
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  const SHA256_K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ]);
+
+  function sha256Bytes(msgInput) {
+    const msg = msgInput instanceof Uint8Array ? msgInput : utf8ToBytes(msgInput);
+    const bitLen = msg.length * 8;
+    const padLen = ((msg.length + 9 + 63) & ~63);
+    const buf = new Uint8Array(padLen);
+    buf.set(msg);
+    buf[msg.length] = 0x80;
+    const hi = Math.floor(bitLen / 0x100000000);
+    const lo = bitLen >>> 0;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(padLen - 8, hi, false);
+    dv.setUint32(padLen - 4, lo, false);
+
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    const w = new Uint32Array(64);
+    const rotr = (v, n) => (v >>> n) | (v << (32 - n));
+
+    for (let off = 0; off < padLen; off += 64) {
+      for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+        const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ ((~e) & g);
+        const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+
+    const out = new Uint8Array(32);
+    const outView = new DataView(out.buffer);
+    [h0, h1, h2, h3, h4, h5, h6, h7].forEach((val, idx) => outView.setUint32(idx * 4, val, false));
+    return out;
+  }
+
+  function hmacSha256Bytes(keyInput, msgInput) {
+    let key = keyInput instanceof Uint8Array ? keyInput : utf8ToBytes(keyInput);
+    const msg = msgInput instanceof Uint8Array ? msgInput : utf8ToBytes(msgInput);
+    if (key.length > 64) key = sha256Bytes(key);
+    const ipad = new Uint8Array(64 + msg.length);
+    const opad = new Uint8Array(64 + 32);
+    for (let i = 0; i < 64; i++) {
+      const k = i < key.length ? key[i] : 0;
+      ipad[i] = k ^ 0x36;
+      opad[i] = k ^ 0x5c;
+    }
+    ipad.set(msg, 64);
+    opad.set(sha256Bytes(ipad), 64);
+    return sha256Bytes(opad);
+  }
+
+  function calcKeyedCRC8(dataStr) {
+    const bytes = utf8ToBytes(dataStr);
+    let crc = 0xA7; // LORA_SECRET_CRC_SALT
+    for (let i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i];
+      for (let b = 0; b < 8; b++) {
+        crc = (crc & 0x80) ? (((crc << 1) ^ 0x31) & 0xFF) : ((crc << 1) & 0xFF);
+      }
+    }
+    return crc;
+  }
+
+  function getHmacKey() {
+    try {
+      const k = global.localStorage && global.localStorage.getItem(CHEM_HMAC_KEY_STORAGE);
+      if (k && k.trim()) return k.trim();
+    } catch (_) {}
+    return CHEM_HMAC_KEY_DEFAULT;
+  }
+
+  function setHmacKey(k) {
+    const val = String(k || '').trim();
+    try {
+      if (global.localStorage) {
+        if (val) global.localStorage.setItem(CHEM_HMAC_KEY_STORAGE, val);
+        else global.localStorage.removeItem(CHEM_HMAC_KEY_STORAGE);
+      }
+    } catch (_) {}
+    return val || CHEM_HMAC_KEY_DEFAULT;
+  }
+
+  function signCommandHmac32(cmdStr, seqNum, secretKey) {
+    const baseCmd = String(cmdStr || '').trim();
+    if (!baseCmd) return '';
+    const seq = (Number.isFinite(Number(seqNum)) && Number(seqNum) > 0)
+      ? Math.floor(Number(seqNum))
+      : (++_hmacSeqCounter);
+    const key = (typeof secretKey === 'string' && secretKey.trim()) ? secretKey.trim() : getHmacKey();
+    const payloadWithSeq = `${baseCmd}~${seq}`;
+    const mac = hmacSha256Bytes(key, payloadWithSeq);
+    const mac32 = (((mac[0] << 24) | (mac[1] << 16) | (mac[2] << 8) | mac[3]) >>> 0);
+    const macHex = mac32.toString(16).toUpperCase().padStart(8, '0');
+    const signedBody = `${payloadWithSeq}:${macHex}`;
+    const crcHex = calcKeyedCRC8(signedBody).toString(16).toUpperCase().padStart(2, '0');
+    return `${signedBody}*${crcHex}`;
+  }
+
+  // =========================================================================
+  // HTML5 GAMEPAD API HELPER (Left Stick Y -> Throttle, Right Stick X -> Steering)
+  // =========================================================================
+  function startGamepadPolling(onAxisUpdate, onButtonPress) {
+    let rafId = 0;
+    let stopped = false;
+    let lastEmitMs = 0;
+    let wasConnected = false;
+    const prevButtons = new Map();
+    const BTN_ACTIONS = {
+      0: { button: 'A', action: 'DP_ANCHOR', label: 'DP Anchor' },
+      2: { button: 'X', action: 'RTH', label: 'RTH' },
+      1: { button: 'B', action: 'DEBRIS_CLEAR', label: 'Debris Clear' },
+      3: { button: 'Y', action: 'E_STOP', label: 'E-STOP' }
+    };
+    const deadzone = (v, dz = 0.12) => (Math.abs(v) > dz ? Math.max(-1, Math.min(1, v)) : 0);
+
+    const tick = (nowMs) => {
+      if (stopped) return;
+      const pads = (typeof navigator !== 'undefined' && navigator.getGamepads) ? navigator.getGamepads() : [];
+      const gp = pads ? Array.from(pads).find(Boolean) : null;
+      if (gp) {
+        wasConnected = true;
+        const leftX = deadzone(gp.axes[0] || 0);
+        const leftY = deadzone(-(gp.axes[1] || 0));
+        const hasRightStick = gp.axes && gp.axes.length >= 3;
+        const rightX = deadzone(hasRightStick ? (gp.axes[2] || 0) : 0);
+        const rightY = deadzone(hasRightStick ? -(gp.axes[3] || 0) : 0);
+        const steering = hasRightStick ? (rightX !== 0 ? rightX : leftX) : leftX;
+        const throttle = leftY;
+
+        if ((nowMs - lastEmitMs) >= 48) {
+          lastEmitMs = nowMs;
+          if (typeof onAxisUpdate === 'function') {
+            try {
+              onAxisUpdate({
+                connected: true,
+                id: gp.id || 'USB/Wireless Gamepad',
+                index: gp.index,
+                throttle,
+                steering,
+                leftX,
+                leftY,
+                rightX,
+                rightY
+              });
+            } catch (_) {}
+          }
+        }
+
+        const prev = prevButtons.get(gp.index) || [];
+        const next = [];
+        for (let i = 0; i < gp.buttons.length; i++) {
+          const pressed = Boolean(gp.buttons[i] && gp.buttons[i].pressed);
+          next[i] = pressed;
+          if (pressed && !prev[i] && BTN_ACTIONS[i] && typeof onButtonPress === 'function') {
+            try {
+              onButtonPress({ ...BTN_ACTIONS[i], index: i, gamepadId: gp.id || 'Gamepad' });
+            } catch (_) {}
+          }
+        }
+        prevButtons.set(gp.index, next);
+      } else if (wasConnected) {
+        wasConnected = false;
+        prevButtons.clear();
+        if (typeof onAxisUpdate === 'function') {
+          try {
+            onAxisUpdate({ connected: false, id: '', index: -1, throttle: 0, steering: 0, leftX: 0, leftY: 0, rightX: 0, rightY: 0 });
+          } catch (_) {}
+        }
+      }
+      if (typeof global.requestAnimationFrame === 'function') {
+        rafId = global.requestAnimationFrame(tick);
+      }
+    };
+
+    if (typeof global.requestAnimationFrame === 'function') {
+      rafId = global.requestAnimationFrame(tick);
+    }
+    return () => {
+      stopped = true;
+      if (rafId && typeof global.cancelAnimationFrame === 'function') {
+        global.cancelAnimationFrame(rafId);
+      }
+    };
+  }
+
+  // =========================================================================
+  // ROTATING-AXES POLYGON RAY-CASTING LAWNMOWER GENERATOR
+  // =========================================================================
+  function generatePolygonLawnmower(polygonLatLngs, spacingM = 10, angleDeg = 0) {
+    if (!Array.isArray(polygonLatLngs) || polygonLatLngs.length < 3) return [];
+    const pts = polygonLatLngs
+      .map((p) => Array.isArray(p) ? { lat: Number(p[0]), lng: Number(p[1]) } : { lat: Number(p && p.lat), lng: Number(p && p.lng) })
+      .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+    if (pts.length < 3) return [];
+
+    const lat0 = pts.reduce((a, p) => a + p.lat, 0) / pts.length;
+    const lng0 = pts.reduce((a, p) => a + p.lng, 0) / pts.length;
+    const mPerDegLat = 111320.0;
+    const mPerDegLng = 111320.0 * Math.max(0.2, Math.cos((lat0 * Math.PI) / 180));
+
+    const theta = ((Number(angleDeg) || 0) * Math.PI) / 180;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+
+    // Project to local XY meters & rotate by -theta so scanlines are horizontal
+    const rotPts = pts.map((p) => {
+      const x = (p.lng - lng0) * mPerDegLng;
+      const y = (p.lat - lat0) * mPerDegLat;
+      return {
+        u: x * cosT + y * sinT,
+        v: -x * sinT + y * cosT
+      };
+    });
+
+    let vMin = Infinity, vMax = -Infinity;
+    for (const p of rotPts) {
+      if (p.v < vMin) vMin = p.v;
+      if (p.v > vMax) vMax = p.v;
+    }
+    const spanV = vMax - vMin;
+    if (spanV < 2) return [];
+
+    const sp = Math.max(3, Math.min(100, Number(spacingM) || 10));
+    const inset = Math.min(sp * 0.35, spanV * 0.15);
+    const vStart = vMin + inset;
+    const vEnd = vMax - inset;
+    const laneCount = Math.max(2, Math.min(30, Math.floor((vEnd - vStart) / sp) + 1));
+
+    const waypoints = [];
+    for (let lane = 0; lane < laneCount; lane++) {
+      const vScan = laneCount === 1
+        ? (vStart + vEnd) * 0.5
+        : vStart + (lane * (vEnd - vStart)) / (laneCount - 1);
+      const xHits = [];
+      for (let i = 0; i < rotPts.length; i++) {
+        const a = rotPts[i];
+        const b = rotPts[(i + 1) % rotPts.length];
+        if ((a.v <= vScan && b.v > vScan) || (b.v <= vScan && a.v > vScan)) {
+          const t = (vScan - a.v) / (b.v - a.v);
+          xHits.push(a.u + t * (b.u - a.u));
+        }
+      }
+      if (xHits.length < 2) continue;
+      xHits.sort((x1, x2) => x1 - x2);
+      const uA = xHits[0];
+      const uB = xHits[xHits.length - 1];
+      const pair = (lane % 2 === 0) ? [uA, uB] : [uB, uA];
+      for (const u of pair) {
+        const x = u * cosT - vScan * sinT;
+        const y = u * sinT + vScan * cosT;
+        waypoints.push({
+          lat: +(lat0 + y / mPerDegLat).toFixed(6),
+          lng: +(lng0 + x / mPerDegLng).toFixed(6),
+          lane: lane + 1
+        });
+      }
+      if (waypoints.length >= 60) break;
+    }
+    return waypoints;
+  }
+
+  // =========================================================================
+  // EXPORT HELPERS: PDF REPORT BRIEF & STRATIFIED CSV
+  // =========================================================================
+  async function openPdfReportBrief(fallbackSummary) {
+    const token = getGcsToken();
+    const headers = token ? { 'X-GCS-Token': token } : {};
+    if (isLocalGcsHost()) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3500);
+        const res = await fetch('/api/export/report_brief', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers,
+          signal: ctrl.signal,
+          cache: 'no-store'
+        });
+        clearTimeout(t);
+        if (res.ok) {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('pdf') || ct.includes('html')) {
+            const blob = await res.blob();
+            const objUrl = URL.createObjectURL(blob);
+            global.open(objUrl, '_blank', 'noopener,noreferrer');
+            setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+            return { ok: true, mode: 'server' };
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Offline / Cloud fallback: generate clean printable HTML brief
+    const s = (fallbackSummary && typeof fallbackSummary === 'object') ? fallbackSummary : {};
+    const nowStr = new Date().toLocaleString('vi-VN');
+    const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Báo Cáo Nhanh USV Aqua-Sentinel</title>
+<style>body{font-family:Arial,sans-serif;padding:24px;color:#0f172a;max-width:800px;margin:auto}h1{color:#0369a1;border-bottom:2px solid #0284c7;padding-bottom:8px}table{width:100%;border-collapse:collapse;margin-top:14px}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left;font-size:13px}th{background:#f1f5f9}.meta{color:#475569;font-size:12px;margin-bottom:16px}@media print{button{display:none}}</style>
+</head><body>
+<h1>BÁO CÁO QUAN TRẮC THỦY VĂN TỰ HÀNH — CHEMSTATION USV</h1>
+<div class="meta">Thời điểm xuất: ${escapeHtml(nowStr)} | Trạm: ${escapeHtml(s.station || 'USV-01 Aqua-Sentinel')}</div>
+<button onclick="window.print()" style="padding:8px 14px;background:#0284c7;color:#fff;border:none;border-radius:6px;cursor:pointer;margin-bottom:12px">In / Lưu PDF</button>
+<table>
+<tr><th>Thông số</th><th>Giá trị hiện tại</th><th>Ghi chú QCVN 08:2023</th></tr>
+<tr><td>Chỉ số VN-WQI &amp; Xếp hạng</td><td><b>${escapeHtml(s.wqi ?? '--')}</b> (${escapeHtml(s.grade || '--')})</td><td>Chuẩn QCVN 08:2023/BTNMT</td></tr>
+<tr><td>pH / Nhiệt độ</td><td>${escapeHtml(s.ph ?? '--')} / ${escapeHtml(s.temp ?? '--')} °C</td><td>Bù nhiệt Nernst</td></tr>
+<tr><td>DO / TDS / NTU</td><td>${escapeHtml(s.do_mgl ?? '--')} mg/L | ${escapeHtml(s.tds ?? '--')} ppm | ${escapeHtml(s.ntu ?? '--')} NTU</td><td>Hòa tan &amp; Độ đục</td></tr>
+<tr><td>Tọa độ GPS &amp; Độ sâu tời</td><td>${escapeHtml(s.lat ?? '--')}, ${escapeHtml(s.lng ?? '--')} | ${escapeHtml(s.depth ?? '--')} m</td><td>Phân tầng 0.3m / 1.0m / 1.8m</td></tr>
+</table></body></html>`;
+    const win = global.open('', '_blank');
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      return { ok: true, mode: 'offline_print' };
+    }
+    return { ok: false, reason: 'popup_blocked' };
+  }
+
+  async function downloadStratifiedCsv(fallbackRows) {
+    const token = getGcsToken();
+    const headers = token ? { 'X-GCS-Token': token } : {};
+    if (isLocalGcsHost()) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3500);
+        const res = await fetch('/api/export/stratified_csv', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers,
+          signal: ctrl.signal,
+          cache: 'no-store'
+        });
+        clearTimeout(t);
+        if (res.ok && !(res.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+          const blob = await res.blob();
+          const objUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = objUrl;
+          a.download = `usv_stratified_${Date.now()}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+          return { ok: true, mode: 'server' };
+        }
+      } catch (_) {}
+    }
+
+    const rows = Array.isArray(fallbackRows) ? fallbackRows : [];
+    const cols = ['Timestamp', 'Lat', 'Lng', 'Layer', 'Depth_m', 'pH', 'DO_mgL', 'TDS_ppm', 'NTU', 'Temp_C', 'WQI', 'QCVN_Grade'];
+    const lines = [cols.join(',')];
+    for (const r of rows) {
+      lines.push([
+        `"${String(r.ts || '').replace(/"/g, '""')}"`,
+        r.lat ?? '', r.lng ?? '',
+        `"${String(r.layer || '').replace(/"/g, '""')}"`,
+        r.depth ?? '', r.ph ?? '', r.do ?? '', r.tds ?? '', r.ntu ?? '', r.temp ?? '', r.wqi ?? '',
+        `"${String(r.grade || '').replace(/"/g, '""')}"`
+      ].join(','));
+    }
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = `usv_stratified_offline_${Date.now()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    return { ok: true, mode: 'offline_csv', count: rows.length };
+  }
+
   // Non-blocking PWA Service Worker registration
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && global.location && /^https?:$/.test(global.location.protocol)) {
     global.addEventListener('load', () => {
@@ -812,6 +1239,14 @@
     loginGcsSession,
     checkGcsAuthStatus,
     safeFetchJson,
-    sendHardwareCmd
+    sendHardwareCmd,
+    calcKeyedCRC8,
+    getHmacKey,
+    setHmacKey,
+    signCommandHmac32,
+    startGamepadPolling,
+    generatePolygonLawnmower,
+    openPdfReportBrief,
+    downloadStratifiedCsv
   };
 })(window);

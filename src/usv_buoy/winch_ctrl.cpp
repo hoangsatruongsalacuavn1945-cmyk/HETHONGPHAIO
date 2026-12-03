@@ -126,6 +126,12 @@ void updateWinchAndAutoProfile() {
       winchMode          = 0;
       isReliftingFromMud = true;
       reliftStart        = now;
+      lakeMaxSafeDepthM  = max(0.15f, winchDepthM - 0.05f);
+      portENTER_CRITICAL(&dataMux);
+      shoalLat = gpsLat;
+      shoalLng = gpsLng;
+      portEXIT_CRITICAL(&dataMux);
+      Serial.printf("[USV-SHOAL] LAT:%.6f,LNG:%.6f,SAFE_DEPTH:%.2fm\n", shoalLat, shoalLng, lakeMaxSafeDepthM);
       triggerSirenPattern(SIREN_PAT_ACK, 0, true);
       Serial.println("[USV-WINCH] CT1(38) Cham bun day! Dang nhac nhe 5cm...");
 
@@ -137,7 +143,7 @@ void updateWinchAndAutoProfile() {
   }
 
   if (isReliftingFromMud) {
-    if (digitalRead(PIN_CT2_TOP_HOME) == LOW || (now - reliftStart >= MUD_RELIFT_TIME_MS)) {
+    if (digitalRead(PIN_CT2_TOP_HOME) == LOW || (now - reliftStart >= getVoltageCompensatedDuration(MUD_RELIFT_TIME_MS))) {
       isReliftingFromMud = false;
       winchServo.write(90);
       winchMode = 0;
@@ -187,64 +193,6 @@ void updateWinchAndAutoProfile() {
     winchInchUntilMs = 0;
     driveWinch(WINCH_CMD_STOP);
     Serial.println("[USV-WINCH] Hoan tat nac ha/thu toi 10cm.");
-  }
-
-  // Tự động giữ vị trí Neo Ảo Điện tử (Dynamic Positioning - Marine Station Keeping - S-07)
-  // Ma trận ưu tiên: Manual < Auto 3 tầng < DP < RTH < Low-battery derating < E-Stop
-  static bool anchorCorrecting = false;
-  if (virtualAnchorActive) {
-    double latSnap, lngSnap;
-    bool fixSnap;
-    float hdgSnap;
-    portENTER_CRITICAL(&dataMux);
-    latSnap = gpsLat;
-    lngSnap = gpsLng;
-    fixSnap = gpsFixValid;
-    hdgSnap = valHeading;
-    portEXIT_CRITICAL(&dataMux);
-
-    bool gpsQualityOk = fixSnap && (gpsSats >= 6) && (gpsHdop <= 2.5f);
-    if (!gpsQualityOk) {
-      // Mất GPS FIX hoặc độ chính xác thấp (sats < 6 hoặc HDOP > 2.5) -> dừng động cơ an toàn thay vì chạy mù.
-      cmdMotor = 0;
-      anchorCorrecting = false;
-      headingHoldActive = false;
-    } else if (!returnHomeActive && obsState < OBS_AVOID_BRAKE && (autoStage == AUTO_STAGE_OFF || autoStage == AUTO_STAGE_COMPLETED)) {
-      float anchorDist = calcGpsDistanceMeters(latSnap, lngSnap, virtualAnchorLat, virtualAnchorLng);
-      // Vùng trễ Hysteresis: kích hoạt khi trôi > dpActivateRadiusM (2.5m), dừng đẩy khi vào bán kính an toàn <= dpSafeRadiusM (1.5m)
-      if (anchorDist > dpActivateRadiusM) {
-        anchorCorrecting = true;
-        static unsigned long lastAnchorSirenMs = 0;
-        if (anchorDist > dpActivateRadiusM * 1.4f && (lastAnchorSirenMs == 0 || (now - lastAnchorSirenMs >= 25000UL))) {
-          lastAnchorSirenMs = now;
-          triggerSirenPattern(SIREN_PAT_ANCHOR_DRIFT, 1000UL, true);
-        }
-      } else if (anchorDist <= dpSafeRadiusM) {
-        anchorCorrecting = false;
-      }
-
-      if (anchorCorrecting) {
-        float tBearing = calcGpsBearingDegrees(latSnap, lngSnap, virtualAnchorLat, virtualAnchorLng);
-        targetHeadingDeg  = tBearing;
-        if (obsState < OBS_WARN_SLOW) headingHoldActive = true;
-
-        // Tính góc lệch hướng mũi thuyền so với hướng trạm Neo
-        float hdgErr = fabsf(calcHeadingShortestError(targetHeadingDeg, hdgSnap));
-        if (hdgErr > 55.0f) {
-          // Mũi thuyền đang quay lệch lớn -> ga nhẹ 65 để bánh lái xoay thuyền trước, tránh lao xa điểm neo!
-          cmdMotor = 65;
-        } else {
-          // Đã hướng về điểm Neo -> ga tỷ lệ theo khoảng cách trôi (từ 75 đến 150)
-          float propThrust = 75.0f + constrain((anchorDist - dpSafeRadiusM) * 25.0f, 0.0f, 75.0f);
-          cmdMotor = (int)propThrust;
-        }
-      } else {
-        cmdMotor = 0;
-        headingHoldActive = false; // Trong vùng neo an toàn: thả trôi êm dịu, không ghì servo bánh lái
-      }
-    }
-  } else {
-    anchorCorrecting = false;
   }
 
   // P3-3.3: Máy trạng thái Sục rửa đầu dò tự động 30s Non-blocking (hỗ trợ cả phần cứng relay lẫn quy trình chờ ổn định phần mềm)
@@ -370,14 +318,17 @@ void updateWinchAndAutoProfile() {
       }
       break;
 
-    case AUTO_STAGE_MOVE_BOT:
-      if ((hasRealDepth && winchDepthM >= 1.80f) || mudBottomLatched || elapsed >= 3500) {
+    case AUTO_STAGE_MOVE_BOT: {
+      float targetBotM = constrain(lakeMaxSafeDepthM, 0.15f, 1.80f);
+      unsigned long botTargetMs = getVoltageCompensatedDuration((unsigned long)((targetBotM / 1.80f) * 3500.0f));
+      if ((hasRealDepth && winchDepthM >= targetBotM) || mudBottomLatched || elapsed >= botTargetMs) {
         driveWinch(WINCH_CMD_STOP);
-        if (!hasRealDepth) winchDepthM = 1.80f;
+        if (!hasRealDepth) winchDepthM = targetBotM;
         autoStage     = AUTO_STAGE_WAIT_BOT;
         autoStageTick = now;
       }
       break;
+    }
 
     case AUTO_STAGE_LIFT_BOT:
       if (!isReliftingFromMud) {

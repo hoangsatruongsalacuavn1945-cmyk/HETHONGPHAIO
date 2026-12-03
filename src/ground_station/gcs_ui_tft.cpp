@@ -69,7 +69,7 @@ void drawStaticScreenPage1() {
   drawNavalCard(3, 36, 234, 96, C_AQUA, "1. DO THI: pH(MINT) & NHIET(AQUA)", C_AQUA);
   drawNavalCard(3, 136, 234, 98, C_MINT, "2. HO SO 3 TANG (0.3m - 1.0m - 1.8m)", C_MINT);
   tft.setTextColor(C_AMBER, C_PANEL_BG);
-  tft.drawString("TANG    pH   TDS  NTU NHIET   DO", 8, 150, 1);
+  tft.drawString("TANG    pH   TDS  NTU  T   DO   | 3T", 8, 150, 1);
   tft.drawFastHLine(7, 160, 226, C_BORDER_SUB);
 
   graphNeedsRedraw = true;
@@ -81,7 +81,7 @@ void drawStaticScreenPage2() {
   drawNavalCard(3, 36, 234, 110, C_MINT, "1. MA TRAN 14 LINH KIEN PHAO USV", C_MINT);
   tft.drawFastVLine(120, 48, 95, C_BORDER_SUB);
 
-  drawNavalCard(3, 150, 234, 84, C_AQUA, "2. TRI-LINK, ADR, VSPI & STRAP", C_AQUA);
+  drawNavalCard(3, 150, 234, 84, C_AQUA, "2. TRI-LINK, RF/4G & SYSTEM LOG", C_AQUA);
 }
 
 static void drawTriLinkBar(int x, int y) {
@@ -132,7 +132,7 @@ void drawStaticScreenPage5() {
 
 void drawStaticScreenPage6() {
   drawStaticShell();
-  drawNavalCard(3, 36, 234, 198, C_AQUA, "7. MENU DIEU KHIEN NHANH (18 LENH)", C_AQUA);
+  drawNavalCard(3, 36, 234, 198, C_AQUA, "7. MENU DIEU KHIEN NHANH (20 LENH)", C_AQUA);
 }
 
 void drawCurrentStaticPage() {
@@ -461,11 +461,14 @@ void drawRadarAutopilotTFT() {
     sprCanvas.fillCircle(tipX, tipY, 2, C_AMBER);
     sprCanvas.fillCircle(cx, cy, 2, C_WHITE);
 
-    // Tia Laser LiDAR TFmini-Plus + 3 Vong cung JSN-SR04T
-    if (uHwHealth & HW_OK_DIST) {
+    // Tia Laser LiDAR TFmini-Plus + 3 Vong cung JSN-SR04T (Canh bao do <50cm)
+    bool anyCritObs = (frontCm > 1.0f && frontCm < 50.0f) ||
+                      (uDistLeftCm > 1.0f && uDistLeftCm < 50.0f) ||
+                      (uDistRightCm > 1.0f && uDistRightCm < 50.0f);
+    if ((uHwHealth & HW_OK_DIST) || anyCritObs) {
       if (frontCm > 1.0f && frontCm <= 400.0f) {
         float lR = constrain(frontCm * 0.15f, 10.0f, 58.0f);
-        uint16_t lCol = (frontCm <= OBSTACLE_STOP_CM) ? C_CORAL : ((frontCm <= OBSTACLE_WARN_CM) ? C_AMBER : C_AQUA);
+        uint16_t lCol = (frontCm < 50.0f || frontCm <= OBSTACLE_STOP_CM) ? C_CORAL : ((frontCm <= OBSTACLE_WARN_CM) ? C_AMBER : C_AQUA);
         int lx = cx + (int)(lR * cosf(hRad));
         int ly = cy + (int)(lR * sinf(hRad));
         sprCanvas.drawLine(cx, cy, lx, ly, lCol);
@@ -474,31 +477,48 @@ void drawRadarAutopilotTFT() {
       auto drawSonarArc = [&](float distCm, int centerDeg, int halfSweepDeg) {
         if (distCm <= 1.0f || distCm > 400.0f) return;
         float obsR = constrain(distCm * 0.15f, 10.0f, 58.0f);
-        uint16_t obsCol = (distCm <= OBSTACLE_STOP_CM) ? C_CORAL : ((distCm <= OBSTACLE_WARN_CM) ? C_AMBER : C_MINT);
-        int stepDeg = max(8, halfSweepDeg / 2);
+        bool crit50 = (distCm < 50.0f);
+        uint16_t obsCol = (crit50 || distCm <= OBSTACLE_STOP_CM) ? C_CORAL : ((distCm <= OBSTACLE_WARN_CM) ? C_AMBER : C_MINT);
+        int stepDeg = max(6, halfSweepDeg / 3);
         for (int da = -halfSweepDeg; da < halfSweepDeg; da += stepDeg) {
           int nextDa = min(halfSweepDeg, da + stepDeg);
           float a1 = (uHeading + centerDeg + da - 90.0f) * 0.0174532925f;
           float a2 = (uHeading + centerDeg + nextDa - 90.0f) * 0.0174532925f;
           sprCanvas.drawLine(cx + (int)(obsR * cosf(a1)), cy + (int)(obsR * sinf(a1)),
                              cx + (int)(obsR * cosf(a2)), cy + (int)(obsR * sinf(a2)), obsCol);
+          if (crit50) {
+            float obsR2 = max(8.0f, obsR - 2.0f);
+            sprCanvas.drawLine(cx + (int)(obsR2 * cosf(a1)), cy + (int)(obsR2 * sinf(a1)),
+                               cx + (int)(obsR2 * cosf(a2)), cy + (int)(obsR2 * sinf(a2)), C_CORAL);
+          }
         }
       };
-      drawSonarArc(frontCm, 0, 22);
-      drawSonarArc(uDistLeftCm,  -65, 20);
-      drawSonarArc(uDistRightCm,  65, 20);
+      drawSonarArc(frontCm, 0, 24);
+      drawSonarArc(uDistLeftCm,  -65, 22);
+      drawSonarArc(uDistRightCm,  65, 22);
+    }
+    if (anyCritObs) {
+      sprCanvas.fillRoundRect(162, 2, 52, 12, 2, C_CORAL);
+      sprCanvas.setTextColor(C_BLACK, C_CORAL);
+      sprCanvas.drawString("CAN<50!", 166, 4, 1);
     }
 
-    // Diem moc HOME & vector phuong vi
+    // Diem moc HOME & vector mui ten RTH chi huong ve Home
     if (gpsOkTft && (uHomeDistanceM > 0.5f || (homeLat != 0.0 && homeLng != 0.0))) {
       float bearing = calcGpsBearingDegrees(uLat, uLng, homeLat, homeLng);
       float bRad = (bearing - 90.0f) * 0.0174532925f;
-      int bx = cx + (int)(56.0f * cosf(bRad));
-      int by = cy + (int)(56.0f * sinf(bRad));
+      int bx = cx + (int)(54.0f * cosf(bRad));
+      int by = cy + (int)(54.0f * sinf(bRad));
       sprCanvas.drawLine(cx, cy, bx, by, C_MINT);
-      sprCanvas.fillCircle(bx, by, 3, C_MINT);
+      int aw1x = bx - (int)(7.0f * cosf(bRad - 0.45f));
+      int aw1y = by - (int)(7.0f * sinf(bRad - 0.45f));
+      int aw2x = bx - (int)(7.0f * cosf(bRad + 0.45f));
+      int aw2y = by - (int)(7.0f * sinf(bRad + 0.45f));
+      sprCanvas.fillTriangle(bx, by, aw1x, aw1y, aw2x, aw2y, C_MINT);
+      int lblX = constrain(bx + 4, 2, 188);
+      int lblY = constrain(by - 4, 12, 124);
       sprCanvas.setTextColor(C_MINT, C_ABYSS_BG);
-      sprCanvas.drawString("HOME", bx + 3, by - 3, 1);
+      sprCanvas.drawString("HOME", lblX, lblY, 1);
     }
 
     // Hien thi cm LiDAR (LD) + JSN-SR04T Trai/Phai
@@ -538,7 +558,7 @@ void drawRadarAutopilotTFT() {
 }
 
 // =========================================================================
-// 5C. TRANG 7/7: MENU DIEU KHIEN NHANH TOAN BO TINH NANG (18 LENH)
+// 5C. TRANG 7/7: MENU DIEU KHIEN NHANH TOAN BO TINH NANG (20 LENH)
 // =========================================================================
 void drawMenuPageTFT() {
   selectTFT();
@@ -546,12 +566,14 @@ void drawMenuPageTFT() {
   static const char* MENU_CATS[GCS_MENU_COUNT] = {
     "[RF]", "[RF]", "[MT]", "[NV]", "[NV]", "[NV]",
     "[NV]", "[NV]", "[NV]", "[pH]", "[pH]", "[pH]",
-    "[RF]", "[PW]", "[PW]", "[!!]", "[RF]", "[RF]"
+    "[RF]", "[PW]", "[PW]", "[!!]", "[RF]", "[RF]",
+    "[MT]", "[RF]"
   };
   static const uint16_t MENU_CAT_COLS[GCS_MENU_COUNT] = {
     C_AQUA,  C_AQUA,  C_MINT,  C_AQUA,  C_AQUA,  C_AQUA,
     C_AQUA,  C_AMBER, C_AQUA,  C_MINT,  C_MINT,  C_MINT,
-    C_MINT,  C_AMBER, C_AMBER, C_CORAL, C_AMBER, C_MINT
+    C_MINT,  C_AMBER, C_AMBER, C_CORAL, C_AMBER, C_MINT,
+    C_AMBER, C_AQUA
   };
   static const char* MENU_LABELS[GCS_MENU_COUNT] = {
     "01. LoRa ADR Tu dong",
@@ -571,7 +593,9 @@ void drawMenuPageTFT() {
     "15. Coi dinh vi",
     "16. DUNG KHAN E-STOP",
     "17. SIM 4G Turbo",
-    "18. Tri-Link Auto"
+    "18. Tri-Link Auto",
+    "19. Go Rac Chan Vit",
+    "20. LoRa Binary 80B"
   };
 
   static const char* MENU_DESCS[GCS_MENU_COUNT] = {
@@ -592,7 +616,9 @@ void drawMenuPageTFT() {
     "Phat 3 bip + den chop dinh vi Phao",
     "Ngat dong co L298N & thu toi khan!",
     "Day du lieu song song SIM 4G 2.5s",
-    "Auto Wi-Fi 20Hz <-> LoRa <-> 4G"
+    "Auto Wi-Fi 20Hz <-> LoRa <-> 4G",
+    "Dao chieu chan vit go rac rong reu",
+    "Che do CSV / Song song / Binary 86B"
   };
 
   int idx = constrain(gcsMenuIdx, 0, GCS_MENU_COUNT - 1);
@@ -671,9 +697,17 @@ void drawMenuPageTFT() {
         col = gcsSim4gTurboRequested ? C_MINT : C_SLATE;
         break;
       case 17:
-      default:
         copyStringSafe(outTxt, maxLen, (gcsTriLinkMode == TRILINK_LORA_ONLY) ? "LORA" : "AUTO");
         col = (gcsTriLinkMode == TRILINK_LORA_ONLY) ? C_AMBER : C_MINT;
+        break;
+      case 18:
+        copyStringSafe(outTxt, maxLen, "REV");
+        col = C_AMBER;
+        break;
+      case 19:
+      default:
+        copyStringSafe(outTxt, maxLen, (gcsBinTeleModeReq == 2) ? "BIN" : ((gcsBinTeleModeReq == 1) ? "DUAL" : "CSV"));
+        col = (gcsBinTeleModeReq > 0) ? C_MINT : C_AQUA;
         break;
     }
   };
@@ -723,7 +757,7 @@ void drawMenuPageTFT() {
   char buf[64];
   tft.setTextPadding(220);
   tft.setTextColor(C_AQUA, C_PANEL_BG);
-  snprintf(buf, sizeof(buf), "Muc %d/18: %s", idx + 1, MENU_DESCS[idx]);
+  snprintf(buf, sizeof(buf), "Muc %d/%d: %s", idx + 1, GCS_MENU_COUNT, MENU_DESCS[idx]);
   tft.drawString(buf, 8, 196, 1);
 
   tft.setTextColor(C_WHITE, C_PANEL_BG);
@@ -1149,8 +1183,26 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
       sprHorizon.drawFastHLine(cx - 10, cy - 1, 20, C_WHITE);
       sprHorizon.fillCircle(cx, cy, 2, C_CORAL);
 
-      sprHorizon.pushSprite(23, 49);
+      sprHorizon.pushSprite(8, 49);
     }
+
+    // CT1 / CT2 / QCVN(DR/TH) status pills ben phai Chan troi (X = 84..114)
+    const char* qGrade = getQcvn08Classification(uWQI, uPH, uTDS, uNTU, uDO);
+    uint16_t qCol = (qGrade[0] == 'A') ? C_MINT : ((qGrade[0] == 'B') ? C_AQUA : ((qGrade[0] == 'C') ? C_AMBER : C_CORAL));
+    auto drawMiniStatusPill = [&](int px, int py, const char* txt, bool active, uint16_t onCol) {
+      uint16_t bg = active ? onCol : C_TAB_IDLE;
+      uint16_t fg = active ? C_BLACK : C_SLATE;
+      tft.fillRoundRect(px, py, 30, 14, 2, bg);
+      if (!active) tft.drawRoundRect(px, py, 30, 14, 2, C_BORDER_SUB);
+      tft.setTextColor(fg, bg);
+      tft.drawString(txt, px + 5, py + 3, 1);
+    };
+    tft.setTextPadding(0);
+    drawMiniStatusPill(84, 50, "CT1", uCT1Mud != 0, C_CORAL);
+    drawMiniStatusPill(84, 67, "CT2", uCT2Home != 0, C_MINT);
+    if (uCtBits & 0x04)      drawMiniStatusPill(84, 84, "DR", true, C_AMBER);
+    else if (uCtBits & 0x08) drawMiniStatusPill(84, 84, "TH", true, C_CORAL);
+    else                     drawMiniStatusPill(84, 84, qGrade, true, qCol);
 
     tft.setTextPadding(102);
     tft.setTextColor(C_WHITE, C_PANEL_BG);
@@ -1184,30 +1236,56 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
       sprDepth.pushSprite(126, 49);
     }
 
-    tft.setTextPadding(64);
+    tft.setTextPadding(48);
     tft.setTextColor(C_AQUA, C_PANEL_BG);
     snprintf(buf, sizeof(buf), "%.2fm", uDepthM);
-    tft.drawString(buf, 145, 50, 4);
+    tft.drawString(buf, 143, 49, 2);
 
-    // QCVN Grade Pill (A/B/C/D)
-    const char* qGrade = getQcvn08Classification(uWQI, uPH, uTDS, uNTU, uDO);
-    uint16_t qCol = (qGrade[0] == 'A') ? C_MINT : ((qGrade[0] == 'B') ? C_AQUA : ((qGrade[0] == 'C') ? C_AMBER : C_CORAL));
-    tft.setTextPadding(0);
-    tft.fillRoundRect(213, 51, 20, 14, 2, qCol);
-    tft.setTextColor(C_BLACK, qCol);
-    tft.drawString(qGrade, 217, 54, 1);
-
-    tft.setTextPadding(88);
+    tft.setTextPadding(49);
     tft.setTextColor(C_AMBER, C_PANEL_BG);
     const char* dSrc = (uFlags2 & FLAG2_DEPTH_REAL_MS5837) ? "MS5837" :
-                       ((uFlags2 & FLAG2_DEPTH_REAL_ENCODER) ? "AS5600" : "UocTinh");
+                       ((uFlags2 & FLAG2_DEPTH_REAL_ENCODER) ? "AS5600" : "Est");
     snprintf(buf, sizeof(buf), "%s|%s", getAutoStageShortText(uAutoStage), dSrc);
-    tft.drawString(buf, 145, 76, 1);
+    tft.drawString(buf, 143, 66, 1);
 
-    tft.setTextColor(C_MINT, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "WQI:%d DO:%.1f", uWQI, uDO);
-    tft.drawString(buf, 145, 88, 1);
+    // Semicircular VN-WQI Gauge Arc (0..100, center 213,68, R=13..18)
+    tft.setTextPadding(0);
+    tft.fillRect(194, 49, 39, 27, C_PANEL_BG);
+    int wqiClamped = constrain(uWQI, 0, 100);
+    uint16_t wqiCol = (wqiClamped >= 91) ? C_MINT : ((wqiClamped >= 76) ? C_AQUA : ((wqiClamped >= 51) ? C_AMBER : C_CORAL));
+    bool hasWqiData = (uWQI > 0 || okPH || okTDS);
+    for (int deg = 180; deg <= 360; deg += 4) {
+      float rad = deg * 0.0174532925f;
+      int pctAt = ((deg - 180) * 100) / 180;
+      uint16_t segCol = (hasWqiData && pctAt <= wqiClamped) ? wqiCol : C_LED_OFF;
+      tft.drawLine(213 + (int)(13.0f * cosf(rad)), 68 + (int)(13.0f * sinf(rad)),
+                   213 + (int)(18.0f * cosf(rad)), 68 + (int)(18.0f * sinf(rad)), segCol);
+    }
+    tft.setTextColor(hasWqiData ? wqiCol : C_SLATE, C_PANEL_BG);
+    snprintf(buf, sizeof(buf), "%d", uWQI);
+    tft.drawString(buf, (uWQI >= 100) ? 204 : ((uWQI >= 10) ? 207 : 210), 57, 1);
+    tft.setTextColor(C_SLATE, C_PANEL_BG);
+    tft.drawString("WQI", 205, 67, 1);
 
+    // 32-sample Mini Sparkline (pH=Mint & TDS=Aqua trend) at (143, 77, 90, 19)
+    tft.fillRect(143, 77, 90, 19, C_ABYSS_BG);
+    tft.drawRect(143, 77, 90, 19, C_BORDER_SUB);
+    if (histInit) {
+      const int startIdx = (GRAPH_PTS >= 32) ? (GRAPH_PTS - 32) : 0;
+      const int nPts = GRAPH_PTS - startIdx;
+      for (int i = 0; i < nPts - 1; i++) {
+        int sx1 = 145 + (i * 86) / (nPts - 1);
+        int sx2 = 145 + ((i + 1) * 86) / (nPts - 1);
+        int ty1 = 94 - (int)(constrain(histTDS[startIdx + i] / 800.0f, 0.0f, 1.0f) * 15.0f);
+        int ty2 = 94 - (int)(constrain(histTDS[startIdx + i + 1] / 800.0f, 0.0f, 1.0f) * 15.0f);
+        int py1 = 94 - (int)(constrain((histPH[startIdx + i] - 5.0f) / 4.5f, 0.0f, 1.0f) * 15.0f);
+        int py2 = 94 - (int)(constrain((histPH[startIdx + i + 1] - 5.0f) / 4.5f, 0.0f, 1.0f) * 15.0f);
+        tft.drawLine(sx1, ty1, sx2, ty2, C_AQUA);
+        tft.drawLine(sx1, py1, sx2, py2, C_MINT);
+      }
+    }
+
+    tft.setTextPadding(90);
     bool okDIST_P1 = (uHwHealth & HW_OK_DIST) != 0;
     float frontCm = (uDistFrontCm > 1.0f) ? uDistFrontCm : uDistCm;
     if (okDIST_P1 && frontCm > 1.0f && frontCm <= OBSTACLE_STOP_CM) {
@@ -1220,7 +1298,7 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
       tft.setTextColor(C_AQUA, C_PANEL_BG);
       snprintf(buf, sizeof(buf), "Sol:%.0fW Bst:%.1f", uSolarW, uBoostV);
     }
-    tft.drawString(buf, 145, 100, 1);
+    tft.drawString(buf, 143, 98, 1);
 
     // 3 thanh khoang cach LiDAR/JSN (L / LD / R)
     tft.setTextPadding(0);
@@ -1231,12 +1309,12 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
       uint16_t pCol = (cmVal > 1.0f && cmVal <= OBSTACLE_STOP_CM) ? C_CORAL :
                       ((cmVal > 1.0f && cmVal <= OBSTACLE_WARN_CM) ? C_AMBER : C_MINT);
       tft.setTextColor(C_SLATE, C_PANEL_BG);
-      tft.drawString(lbl, bx0, 112, 1);
-      tft.fillRect(bx0, 121, bw0, 6, C_LED_OFF);
-      if (okDIST_P1 && cmVal > 1.0f) tft.fillRect(bx0 + 1, 122, fw, 4, pCol);
+      tft.drawString(lbl, bx0, 108, 1);
+      tft.fillRect(bx0, 117, bw0, 6, C_LED_OFF);
+      if (okDIST_P1 && cmVal > 1.0f) tft.fillRect(bx0 + 1, 118, fw, 4, pCol);
     };
-    drawProxMicroBar(145, 27, "L",  uDistLeftCm);
-    drawProxMicroBar(175, 29, "LD", frontCm);
+    drawProxMicroBar(143, 28, "L",  uDistLeftCm);
+    drawProxMicroBar(174, 30, "LD", frontCm);
     drawProxMicroBar(207, 26, "R",  uDistRightCm);
 
     // 4 O CHI SO NUOC (Y = 136..234) voi con tro tam giac sac net
@@ -1357,14 +1435,14 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
     tft.setTextPadding(0);
   } else if (currentPage == 1) {
     // =====================================================================
-    // TRANG 2/7: DO THI THOI GIAN THUC & HO SO DO 3 TANG NUOC
+    // TRANG 2/7: DO THI THOI GIAN THUC & HO SO DO 3 TANG NUOC + PHAN TANG
     // =====================================================================
     drawRealtimeSparklineGraph();
 
     tft.setTextPadding(224);
     tft.setTextColor(C_AQUA, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "DO:%.2f Man:%.2fppt EC:%.0f WQI:%d",
-             uDO, calcSalinityPpt(uTDS), uEC, uWQI);
+    snprintf(buf, sizeof(buf), "DO:%.1f EC:%.0f Sau:%.2fm WQI:%d",
+             uDO, uEC, uDepthM, uWQI);
     tft.drawString(buf, 8, 118, 1);
 
     auto drawLayerCard = [&](int ly, const char* depTag, uint16_t pillCol, const WaterLayerSample& lr) {
@@ -1373,14 +1451,14 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
       tft.setTextColor(C_BLACK, pillCol);
       tft.drawString(depTag, 10, ly + 3, 1);
 
-      tft.setTextPadding(188);
+      tft.setTextPadding(144);
       if (lr.valid) {
         tft.setTextColor(pillCol, C_PANEL_BG);
-        snprintf(buf, sizeof(buf), "%.2f %3.0f %3.0f %.1fC %.1f",
+        snprintf(buf, sizeof(buf), "%.2f %3.0f %3.0f %.0fC %.1f",
                  lr.ph, lr.tds, lr.ntu, lr.temp, lr.doMgL);
       } else {
         tft.setTextColor(C_SLATE, C_PANEL_BG);
-        snprintf(buf, sizeof(buf), "CHUA DO TANG %s", depTag);
+        snprintf(buf, sizeof(buf), "CHUA DO %s", depTag);
       }
       tft.drawString(buf, 43, ly + 3, 1);
     };
@@ -1388,11 +1466,50 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
     drawLayerCard(182, "1.0m", C_MINT,  gcsLayerMid);
     drawLayerCard(200, "1.8m", C_AMBER, gcsLayerBot);
 
-    tft.setTextPadding(220);
-    tft.setTextColor(C_AMBER, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "TT:%s | Sau:%.2fm | QCVN:%s",
-             getAutoStageShortText(uAutoStage), uDepthM, getQcvn08Classification(uWQI, uPH, uTDS, uNTU, uDO));
-    tft.drawString(buf, 8, 221, 1);
+    // Bieu do cot doc so sanh 3 tang nhiet do (AMBER) & DO (MINT) (X=192..233, Y=163..214)
+    tft.setTextPadding(0);
+    tft.fillRect(192, 163, 41, 51, C_ABYSS_BG);
+    tft.drawRect(192, 163, 41, 51, C_BORDER_SUB);
+    const WaterLayerSample* layers[3] = {&gcsLayerSurf, &gcsLayerMid, &gcsLayerBot};
+    const char* lTags[3] = {"M", "G", "D"};
+    for (int i = 0; i < 3; i++) {
+      int gx = 195 + i * 13;
+      if (layers[i]->valid) {
+        int hT = constrain((int)(((layers[i]->temp - 15.0f) / 25.0f) * 36.0f), 2, 36);
+        int hD = constrain((int)((layers[i]->doMgL / 12.0f) * 36.0f), 2, 36);
+        tft.fillRect(gx,     202 - hT, 4, hT, C_AMBER);
+        tft.fillRect(gx + 5, 202 - hD, 4, hD, C_MINT);
+      } else {
+        tft.fillRect(gx,     200, 4, 2, C_BORDER_SUB);
+        tft.fillRect(gx + 5, 200, 4, 2, C_BORDER_SUB);
+      }
+      tft.setTextColor(C_SLATE, C_ABYSS_BG);
+      tft.drawString(lTags[i], gx + 2, 204, 1);
+    }
+
+    // Banner canh bao di thuong phan tang nuoc (evaluateStratificationProfile)
+    StratificationDiag strat = evaluateStratificationProfile(gcsLayerSurf, gcsLayerMid, gcsLayerBot);
+    uint16_t stBg = C_TAB_IDLE, stFg = C_SLATE;
+    if (!strat.valid) {
+      snprintf(buf, sizeof(buf), "TT:%s | CHO DU 3 TANG (%s)",
+               getAutoStageShortText(uAutoStage), getQcvn08Classification(uWQI, uPH, uTDS, uNTU, uDO));
+    } else if (strat.thermalInversion && strat.benthicHypoxia) {
+      stBg = C_CORAL; stFg = C_BLACK;
+      snprintf(buf, sizeof(buf), "DAO TANG NHIET! DAY THIEU OXY!");
+    } else if (strat.thermalInversion) {
+      stBg = C_CORAL; stFg = C_BLACK;
+      snprintf(buf, sizeof(buf), "DAO TANG NHIET! dT=%+.1fC", strat.deltaTempBotSurf);
+    } else if (strat.benthicHypoxia) {
+      stBg = C_AMBER; stFg = C_BLACK;
+      snprintf(buf, sizeof(buf), "DAY THIEU OXY! DO:%.1fmg/L", gcsLayerBot.doMgL);
+    } else {
+      stBg = C_MINT; stFg = C_BLACK;
+      snprintf(buf, sizeof(buf), "PHAN TANG ON DINH dT:%+.1fC", strat.deltaTempBotSurf);
+    }
+    tft.fillRoundRect(7, 217, 226, 13, 2, stBg);
+    if (!strat.valid) tft.drawRoundRect(7, 217, 226, 13, 2, C_BORDER_SUB);
+    tft.setTextColor(stFg, stBg);
+    tft.drawString(buf, 11, 220, 1);
 
     tft.setTextPadding(0);
   } else if (currentPage == 2) {
@@ -1442,41 +1559,75 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
     snprintf(c2, sizeof(c2), "14.BST:%.1fV", uBoostV);
     drawHwBadge(7, 134, c1, okMPU, HW_OK_MPU6050); drawHwBadge(124, 134, c2, okBOOST, HW_OK_BOOST);
 
-    drawTriLinkBar(8, 163);
+    drawTriLinkBar(8, 161);
 
-    tft.setTextPadding(224);
-    char missBuf[80];
-    buildMissingHwString(uHwHealth, missBuf, sizeof(missBuf));
-    int connCnt = countConnectedHwBits(uHwHealth);
-    tft.setTextColor((connCnt == HW_TOTAL_COMPONENTS) ? C_MINT : C_CORAL, C_PANEL_BG);
-    if (connCnt == HW_TOTAL_COMPONENTS) snprintf(buf, sizeof(buf), "PHAN CUNG: DU 14/14 LINH KIEN");
-    else                                snprintf(buf, sizeof(buf), "Thieu: %-.28s", missBuf);
-    tft.drawString(buf, 8, 177, 1);
+    // Dual Signal Bars (LoRa RSSI/SNR + Hot-Plug Badge | 4G LTE + Loss%)
+    tft.setTextPadding(0);
+    int rssiPct = constrain(((uRSSI + 120) * 100) / 65, 0, 100);
+    uint16_t rfCol = !gcsLoraReady ? C_CORAL : ((rssiPct >= 55) ? C_MINT : ((rssiPct >= 25) ? C_AMBER : C_CORAL));
+    tft.fillRect(8, 174, 34, 8, C_LED_OFF);
+    tft.drawRect(8, 174, 34, 8, C_BORDER_SUB);
+    int rfFill = (rssiPct * 32) / 100;
+    if (gcsLoraReady && rfFill > 0) tft.fillRect(9, 175, rfFill, 6, rfCol);
+
+    tft.setTextPadding(46);
+    tft.setTextColor(rfCol, C_PANEL_BG);
+    snprintf(buf, sizeof(buf), "%dd/%.0f", uRSSI, isfinite(uSNR) ? uSNR : 0.0f);
+    tft.drawString(buf, 44, 174, 1);
+
+    tft.setTextPadding(0);
+    uint16_t hpBg = gcsLoraReady ? C_MINT : C_CORAL;
+    tft.fillRoundRect(91, 173, 33, 10, 2, hpBg);
+    tft.setTextColor(C_BLACK, hpBg);
+    tft.drawString(gcsLoraReady ? "RF:OK" : "NO-RF", 93, 174, 1);
+
+    uint16_t lteBg = okSIM ? C_MINT : C_TAB_IDLE;
+    tft.fillRoundRect(127, 173, 34, 10, 2, lteBg);
+    if (!okSIM) tft.drawRoundRect(127, 173, 34, 10, 2, C_BORDER_SUB);
+    tft.setTextColor(okSIM ? C_BLACK : C_SLATE, lteBg);
+    tft.drawString(okSIM ? "4G:ON" : "4G:OF", 129, 174, 1);
+
+    float pktTotal = (float)(rxPacketCount + gcsPktDropCount);
+    float lossPct  = (pktTotal > 0.0f) ? (100.0f * (float)gcsPktDropCount / pktTotal) : 0.0f;
+    tft.setTextPadding(68);
+    tft.setTextColor((lossPct >= 5.0f) ? C_CORAL : C_AQUA, C_PANEL_BG);
+    snprintf(buf, sizeof(buf), "Loss:%.1f%%", lossPct);
+    tft.drawString(buf, 164, 174, 1);
 
     LoraProfileDef lpCur = getLoraProfileDef(gcsLoraProfile);
-    tft.setTextColor(C_AQUA, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "P%u SF%u/%luk ADR:%s RTT:%lums",
-             (unsigned int)gcsLoraProfile, (unsigned int)lpCur.sf, (unsigned long)(lpCur.bwHz / 1000UL),
-             gcsLoraAdrEnabled ? "ON" : "OF", (unsigned long)uLoraRttMs);
-    tft.drawString(buf, 8, 188, 1);
-
-    tft.setTextColor(C_AMBER, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "CRC:%lu Drop:%lu Rec:%lu LBT:%lu",
-             (unsigned long)(crcErrorCnt + loraHwCrcErrCnt), (unsigned long)gcsPktDropCount,
-             (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt);
-    tft.drawString(buf, 8, 199, 1);
-
+    tft.setTextPadding(224);
     tft.setTextColor(C_WHITE, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "VSPI TFT:%lums(M%lu) RF:%luus",
-             (unsigned long)gcsTftDrawLastMs, (unsigned long)gcsTftDrawMaxMs, (unsigned long)gcsLoraPollMaxUs);
-    tft.drawString(buf, 8, 210, 1);
+    snprintf(buf, sizeof(buf), "VSPI:%lums STRAP:%02X P%u/%luk %s",
+             (unsigned long)gcsTftDrawLastMs, (unsigned int)gcsBootStrapMask,
+             (unsigned int)gcsLoraProfile, (unsigned long)(lpCur.bwHz / 1000UL),
+             getActiveLinkTierName((uint8_t)gcsActiveLinkTier));
+    tft.drawString(buf, 8, 185, 1);
 
-    tft.setTextColor(C_MINT, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "STRAP:0x%02X | S3:%uK TRI:%s HO:%lu WF:%lu",
-             (unsigned int)gcsBootStrapMask, (unsigned int)uS3HeapKb,
-             getActiveLinkTierName((uint8_t)gcsActiveLinkTier),
-             (unsigned long)gcsHandoverCount, (unsigned long)gcsWifiRxCount);
-    tft.drawString(buf, 8, 221, 1);
+    // 4-line rolling gcsSysLog Console (Y = 195..231)
+    char logSnap[4][42];
+    portENTER_CRITICAL(&gcsDataMux);
+    memcpy(logSnap, gcsSysLog, sizeof(logSnap));
+    portEXIT_CRITICAL(&gcsDataMux);
+
+    tft.setTextPadding(0);
+    tft.fillRect(7, 195, 226, 36, C_ABYSS_BG);
+    tft.drawRect(7, 195, 226, 36, C_BORDER_SUB);
+    for (int li = 0; li < 4; li++) {
+      int ly = 197 + li * 8;
+      if (logSnap[li][0] == '\0') {
+        tft.setTextColor(C_BORDER_SUB, C_ABYSS_BG);
+        tft.drawString((li == 0) ? "[LOG] San sang giam sat he thong" : "-", 10, ly, 1);
+      } else {
+        bool isErr = (strstr(logSnap[li], "ERR") != nullptr || strstr(logSnap[li], "FAIL") != nullptr ||
+                      strstr(logSnap[li], "E-STOP") != nullptr || strstr(logSnap[li], "NGUY") != nullptr ||
+                      strstr(logSnap[li], "ALERT") != nullptr);
+        bool isOk  = (strstr(logSnap[li], "HotPlug") != nullptr || strstr(logSnap[li], "WIFI") != nullptr);
+        tft.setTextColor(isErr ? C_CORAL : (isOk ? C_MINT : C_SLATE), C_ABYSS_BG);
+        char lineClip[38];
+        copyStringSafe(lineClip, sizeof(lineClip), logSnap[li]);
+        tft.drawString(lineClip, 10, ly, 1);
+      }
+    }
     tft.setTextPadding(0);
   } else if (currentPage == 3) {
     // =====================================================================
@@ -1501,7 +1652,7 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
     snprintf(buf, sizeof(buf), "NTU(G5):%4umV | ACS(G8):%4umV", (unsigned)uNtuMv, (unsigned)uAcsMv);
     tft.drawString(buf, 8, 60, 1);
     tft.setTextColor(uAdcFault ? C_CORAL : C_AQUA, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "Pin(G3):%4umV | ADC_Fault:0x%02X", (unsigned)uBatMv, uAdcFault);
+    snprintf(buf, sizeof(buf), "Pin:%4umV pH-Slp:%u%% F:%02X", (unsigned)uBatMv, (unsigned)uPhSlopePct, uAdcFault);
     tft.drawString(buf, 8, 71, 1);
 
     // Block 2: He thong nang luong & PowerState + mini bars (Y = 99..130)
@@ -1519,18 +1670,19 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
     };
     tft.setTextPadding(170);
     tft.setTextColor(C_WHITE, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "Pin:%.2fV(%d%%,%dS) I:%+.1fA", uBat, bPct, cells, dAmp);
+    snprintf(buf, sizeof(buf), "Pin:%.2fV SOC:%d%%(%dS) %+.1fA", uBat, bPct, cells, dAmp);
     tft.drawString(buf, 8, 99, 1);
     drawMiniGauge(182, 100, 50, bPct, (bPct >= 50) ? C_MINT : ((bPct >= 20) ? C_AMBER : C_CORAL));
 
-    tft.setTextColor(C_AQUA, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "Tai:%.1fW(%.1fWh) Sol:%.1fW", uPowerWatt, uEnergyWh, uSolarW);
+    float netW = uSolarW - uPowerWatt;
+    tft.setTextColor((netW >= 0.0f) ? C_MINT : C_AQUA, C_PANEL_BG);
+    snprintf(buf, sizeof(buf), "Tai:%.1f Sol:%.1f Net:%+.1fW", uPowerWatt, uSolarW, netW);
     tft.drawString(buf, 8, 110, 1);
     drawMiniGauge(182, 111, 50, (int)roundf((uSolarW / 20.0f) * 100.0f), C_AMBER);
 
     tft.setTextPadding(224);
     tft.setTextColor(C_AMBER, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "Boost:%.1fV | PowerMode:%s", uBoostV, pTxt);
+    snprintf(buf, sizeof(buf), "Bst:%.1fV %.1fWh | %s", uBoostV, uEnergyWh, pTxt);
     tft.drawString(buf, 8, 121, 1);
 
     // Block 3: Bo xu ly kep & Wi-Fi Direct / Web Cockpit + MCU Heap bar (Y = 149..179)
@@ -1541,8 +1693,13 @@ void refreshScreenValues(int mPWM, int rAng, int wCmd) {
     uint8_t s3Pwm = (uint8_t)(uS3BoardFlags >> 8);
     tft.setTextPadding(170);
     tft.setTextColor(C_WHITE, C_PANEL_BG);
-    snprintf(buf, sizeof(buf), "S3:%.0fC %uK OTA:%s ADS:%s",
-             uS3ChipTemp, (unsigned)uS3HeapKb, s3Ota ? "ON" : "OF", s3Ads ? "16" : "12");
+    if ((uCtBits & 0x08) || uThermalMaxC > 1.0f) {
+      snprintf(buf, sizeof(buf), "S3:%.0fC Th:%.1fC %uK OTA:%s",
+               uS3ChipTemp, uThermalMaxC, (unsigned)uS3HeapKb, s3Ota ? "ON" : "OF");
+    } else {
+      snprintf(buf, sizeof(buf), "S3:%.0fC %uK OTA:%s ADS:%s",
+               uS3ChipTemp, (unsigned)uS3HeapKb, s3Ota ? "ON" : "OF", s3Ads ? "16" : "12");
+    }
     tft.drawString(buf, 8, 149, 1);
     drawMiniGauge(182, 150, 50, (int)roundf((uS3HeapKb / 240.0f) * 100.0f), C_AQUA);
 

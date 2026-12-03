@@ -1,5 +1,5 @@
 // USV Aqua-Sentinel PWA Service Worker v5.0
-const CACHE_NAME = 'aqua-sentinel-v6';
+const CACHE_NAME = 'aqua-sentinel-v7';
 const ASSETS_TO_CACHE = [
   '/',
   '/map',

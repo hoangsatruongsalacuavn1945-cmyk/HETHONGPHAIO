@@ -153,6 +153,9 @@
           <div class="kv"><div class="k">CRC OK / Err / Queue</div><div class="v mono" id="kCrc">-</div></div>
           <div class="kv"><div class="k">Wi-Fi AP Phao (UDP)</div><div class="v mono" id="kWifi">-</div></div>
           <div class="kv"><div class="k">Heap S3 / Flags Bo Mạch</div><div class="v mono" id="kS3">-</div></div>
+          <div class="kv"><div class="k">Hot-Plug LoRa / Bin 86B RX</div><div class="v mono" id="kBin">-</div></div>
+          <div class="kv"><div class="k">Điện cực pH / Nhiệt IR / DR</div><div class="v mono" id="kPro">-</div></div>
+          <div class="kv"><div class="k">Hàng rào ảo (Geofence)</div><div class="v mono" id="kGeo">-</div></div>
         </div>
         <div class="chips" id="hwChips"></div>
       </section>
@@ -181,6 +184,10 @@
           <button class="btn-amb" onclick="sendCmd('cal_ph=686')">🧪 pH 6.86</button>
           <button class="btn-amb" onclick="sendCmd('cal_ph=918')">🧪 pH 9.18</button>
           <button class="btn-cor" onclick="sendCmd('estop=1')">🛑 E-STOP</button>
+          <button onclick="sendCmd('debris=1')">🪵 Đảo Chiều Gỡ Rác</button>
+          <button onclick="sendCmd('bin_mode=1')">📦 Binary 80B Dual</button>
+          <button class="btn-aqua" onclick="window.UsvCore && window.UsvCore.openPdfReportBrief()">📄 Báo Cáo KHKT (PDF)</button>
+          <button class="btn-mint" onclick="window.UsvCore && window.UsvCore.downloadStratifiedCsv()">📊 Xuất CSV Phân Tầng</button>
         </div>
         <div id="statusMsg" class="mono"></div>
       </section>
@@ -297,6 +304,40 @@
         document.getElementById('kCrc').textContent = (d.crc_ok || 0) + ' / ' + (d.crc_err || 0) + ' / Q:' + (d.queue_len || 0);
         document.getElementById('kWifi').textContent = (d.wifi_buoy_online ? 'ONLINE ' : 'STANDBY ') + d.wifi_buoy_ip + ':' + d.wifi_udp_port;
         document.getElementById('kS3').textContent = Math.round((d.s3_heap || 0) / 1024) + 'KB | 0x' + (d.s3_bflags || 0).toString(16);
+
+        const loraReady = Boolean(d.lora_ready ?? t.lora_ready);
+        const binRx = Number(d.bin_rx ?? t.bin_rx ?? 0);
+        const kBinEl = document.getElementById('kBin');
+        if (kBinEl) {
+          kBinEl.textContent = (loraReady ? 'LORA READY' : 'CHỜ LORA') + ' | BIN:' + binRx;
+          kBinEl.style.color = loraReady ? 'var(--mint)' : 'var(--amb)';
+        }
+
+        const phSlope = d.ph_slope_pct ?? t.ph_slope_pct ?? 100;
+        const thMax = Number(d.thermal_max_c ?? t.thermal_max_c ?? 0);
+        const drAct = Boolean(d.dr_active ?? t.dr_active);
+        const kProEl = document.getElementById('kPro');
+        if (kProEl) {
+          kProEl.textContent = 'pH-Slp ' + phSlope + '% | IR ' + thMax.toFixed(1) + '°C | DR:' + (drAct ? 'ON' : 'OF');
+          kProEl.style.color = (phSlope < 80 || thMax >= 50) ? 'var(--cor)' : 'var(--aqua)';
+        }
+
+        const kGeoEl = document.getElementById('kGeo');
+        if (kGeoEl) {
+          try {
+            const gRes = await window.UsvCore.safeFetchJson('/api/geofence', { credentials: 'same-origin' });
+            const gf = (gRes && gRes.geofence) ? gRes.geofence : {};
+            const modeTxt = String(gf.mode || 'off').toUpperCase();
+            const radTxt = Math.round(Number(gf.radius_m ?? 200)) + 'm';
+            const violated = Boolean(gRes && gRes.violated);
+            kGeoEl.textContent = modeTxt + ' | ' + radTxt + ' | ' + (violated ? 'VƯỢT RÀO!' : 'AN TOÀN');
+            kGeoEl.style.color = violated ? 'var(--cor)' : (modeTxt === 'OFF' ? 'var(--dim)' : 'var(--mint)');
+          } catch (_) {
+            const gfViol = Boolean(d.geofence_violated ?? t.geofence_violated);
+            kGeoEl.textContent = gfViol ? 'VƯỢT RÀO!' : 'STANDBY';
+            kGeoEl.style.color = gfViol ? 'var(--cor)' : 'var(--dim)';
+          }
+        }
 
         const hwm = Number(d.hwm || 0);
         let okCnt = 0;

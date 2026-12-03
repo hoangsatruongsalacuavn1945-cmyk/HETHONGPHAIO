@@ -136,6 +136,12 @@
             <span class="w-2 h-2 rounded-full bg-cyan-400"></span> CHỜ DỮ LIỆU
           </span>
         </p>
+        <div class="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-mono">
+          <span id="proThermalPill" class="px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700">🌡️ IR: --°C</span>
+          <span id="proPhSlopePill" class="px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700">🧪 pH-Slp: --%</span>
+          <span id="proLoraPill" class="px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700">📡 LoRa: --</span>
+          <span id="proGeofencePill" class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">🛡️ Rào: 250m</span>
+        </div>
       </div>
     </div>
 
@@ -220,6 +226,18 @@
       <a href="/cloud" class="px-2.5 py-1.5 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 text-teal-300 border border-teal-400/50 transition flex items-center gap-1" title="Mở Cloud Mobile Dashboard">
         <i data-lucide="cloud" class="w-4 h-4"></i>
         <span class="hidden md:inline">Cloud</span>
+      </a>
+      <a href="/diag" class="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50 transition flex items-center gap-1" title="Mở X-Ray Diag & Sync">
+        <span>🔬</span>
+        <span class="hidden md:inline">Diag</span>
+      </a>
+      <a href="/cockpit" class="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-400/50 transition flex items-center gap-1" title="Mở Buồng Lái 2 Motor">
+        <span>🕹️</span>
+        <span class="hidden md:inline">Cockpit</span>
+      </a>
+      <a href="/api/export/report_brief" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 text-cyan-200 border border-cyan-500/50 transition flex items-center gap-1" title="Xuất Báo Cáo KHKT Brief">
+        <span>📄</span>
+        <span class="hidden xl:inline">Report Brief</span>
       </a>
       <a href="https://docs.google.com/spreadsheets/d/188ibulljtyfxsrM7BwbESRmD0rsrUSVqY60F3cL4FII/edit" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-600/50 transition flex items-center gap-1" title="Mở Sổ Nhật Ký Google Sheets">
         <i data-lucide="table" class="w-4 h-4"></i>
@@ -848,6 +866,20 @@
       telemetry.wqi_grade = norm.qcvn || '--';
       telemetry.source = sourceTag;
 
+      const rawObj = (raw && raw.data && typeof raw.data === 'object')
+        ? raw.data
+        : ((raw && raw.latestTelemetry && typeof raw.latestTelemetry === 'object') ? raw.latestTelemetry : (raw || {}));
+      const thMax = Number(rawObj.thermal_max_c);
+      telemetry.thermal_max_c = Number.isFinite(thMax) ? thMax : null;
+      const phSlp = Number(rawObj.ph_slope_pct);
+      telemetry.ph_slope_pct = Number.isFinite(phSlp) ? phSlp : null;
+      telemetry.lora_ready = (rawObj.lora_ready !== undefined)
+        ? Boolean(rawObj.lora_ready)
+        : (telemetry.rssi_dbm !== null && telemetry.rssi_dbm < 0);
+      telemetry.geofence_violated = (rawObj.geofence_violated !== undefined)
+        ? Boolean(rawObj.geofence_violated)
+        : null;
+
       const trackKey = `${telemetry.seq}|${telemetry.lat}|${telemetry.lng}`;
       if (telemetry.gps_fix && trackKey !== lastTrackKey) {
         lastTrackKey = trackKey;
@@ -1023,7 +1055,54 @@
         userDistanceLine.setLatLngs([[userLocation.lat, userLocation.lng], [telemetry.lat, telemetry.lng]]);
       }
 
-      // Check Geofence breach
+      // Check Geofence breach & PRO status pill badges
+      const isGeoBreach = Boolean(telemetry.geofence_violated) || (telemetry.gps_fix && distHome > geofenceRadius);
+      const proThermalPill = document.getElementById('proThermalPill');
+      if (proThermalPill) {
+        if (telemetry.thermal_max_c !== null) {
+          proThermalPill.textContent = `🌡️ IR: ${telemetry.thermal_max_c.toFixed(1)}°C`;
+          proThermalPill.className = telemetry.thermal_max_c >= 45
+            ? 'px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/50 font-bold'
+            : 'px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/40';
+        } else {
+          proThermalPill.textContent = '🌡️ IR: --°C';
+          proThermalPill.className = 'px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700';
+        }
+      }
+      const proPhSlopePill = document.getElementById('proPhSlopePill');
+      if (proPhSlopePill) {
+        if (telemetry.ph_slope_pct !== null) {
+          proPhSlopePill.textContent = `🧪 pH-Slp: ${Math.round(telemetry.ph_slope_pct)}%`;
+          proPhSlopePill.className = telemetry.ph_slope_pct < 80
+            ? 'px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 font-bold'
+            : 'px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40';
+        } else {
+          proPhSlopePill.textContent = '🧪 pH-Slp: --%';
+          proPhSlopePill.className = 'px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700';
+        }
+      }
+      const proLoraPill = document.getElementById('proLoraPill');
+      if (proLoraPill) {
+        if (activeData) {
+          proLoraPill.textContent = telemetry.lora_ready ? '📡 LoRa: READY' : '📡 LoRa: STANDBY';
+          proLoraPill.className = telemetry.lora_ready
+            ? 'px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
+            : 'px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40';
+        } else {
+          proLoraPill.textContent = '📡 LoRa: --';
+          proLoraPill.className = 'px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-700';
+        }
+      }
+      const proGeofencePill = document.getElementById('proGeofencePill');
+      if (proGeofencePill) {
+        if (isGeoBreach) {
+          proGeofencePill.textContent = `🛡️ VƯỢT RÀO (${distHome}m / ${geofenceRadius}m)`;
+          proGeofencePill.className = 'px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 border border-red-500/60 font-bold animate-pulse';
+        } else {
+          proGeofencePill.textContent = `🛡️ Rào: ${geofenceRadius}m OK`;
+          proGeofencePill.className = 'px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40';
+        }
+      }
       if (geofenceCircle) {
         if (distHome > geofenceRadius) {
           geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444', fillOpacity: 0.18 });

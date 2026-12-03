@@ -353,6 +353,13 @@ extern float phRefVolt7Init;
 extern float phSlopeInit;
 extern float phDriftMv;
 extern bool  phDriftWarning;
+extern float phElectrodeSlopePct;
+extern float phZeroOffsetMv;
+extern float phCalMv401;
+extern float phCalMv686;
+extern float phCalMv918;
+extern float phCalTempC;
+extern bool  ph3PtCalReady;
 extern float lastRawPhVolt;
 extern float batDividerRatio;
 extern float tdsCalibFactor;
@@ -703,6 +710,24 @@ extern uint32_t usvWifiUdpTxCnt;
 extern uint32_t usvHandoverCount;
 extern char usvLastHandoverReason[32];
 extern uint8_t usvI2cFoundMask;
+extern float lakeMaxSafeDepthM;
+extern double shoalLat, shoalLng;
+extern bool drActive;
+extern double drLat, drLng;
+extern unsigned long drLastStepMs;
+extern unsigned long gpsLostForDrMs;
+extern bool hasThermalCam;
+extern uint8_t thermalSensorKind;
+extern float thermalMinC, thermalMaxC, thermalAvgC;
+extern uint8_t thermalHotspotPct;
+extern float thermalGrid8x8[64];
+extern uint8_t usvBinaryTeleMode;
+extern bool reverseDebrisActive;
+extern unsigned long reverseDebrisStartMs;
+extern unsigned long lastLoraProbeMs;
+extern bool proEcoDerateActive;
+extern unsigned long lowBatProEcoStart;
+extern unsigned long lowBatProRthStart;
 #include "failsafe_power.h"
 #include "sensors_water.h"
 #include "winch_ctrl.h"

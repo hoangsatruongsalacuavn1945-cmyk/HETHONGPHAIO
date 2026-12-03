@@ -396,3 +396,16 @@ Gói có dạng `<payload>*XX` (XX = hex). Sai CRC → bỏ gói, tăng `crcErro
 - Bổ sung hệ thống **3× Siêu âm HC-SR04** (`TRIG=35`, `ECHO=36/37/47`), Laser ToF `VL53L0X (0x29)`, cảm biến năng lượng **Solar/Boost `INA219 (0x40/0x41)`**, guard chống trùng chân ADC Solar/Boost với bus I2C, và tùy chọn `-D USE_SAFE_ALT_PINOUT` (GPIO 43/44).
 - Hoàn thiện trọn vẹn lệnh `WinchCmdCode 0..30` trên cả Phao, Trạm bờ, Web UI, và Python bridge (`WINCH_STOP_MANUAL=7`, `CLEAN_SENSOR=19`, `TAKE_SAMPLE=18`, `CALIB_PH_2PT=20`, DP radius `0.5..10m`, `SET_TX_INTERVAL`).
 - Khắc phục xung đột nút `BTN3/BTN4` (GPIO 21/22) với `USE_GCS_LOCAL_SIM4G`, sửa khóa homing tời/giữ động cơ khi heartbeat nhàn rỗi, sửa xung nhả van CO2 độc lập 600 ms, đồng bộ `/api/history` & 3D map WebGL (`web_3d_map.h`), và kiểm tra toàn bộ syntax/build tự động.
+
+---
+
+## 12. Nâng cấp `PRO_UPGRADE_SERIES ("5.2-PRO-ULTIMATE")` trên nền `5.0-SOLAR-SONAR-PRO`
+
+Bản nâng cấp **`5.2-PRO-ULTIMATE`** bổ sung chuỗi tối ưu tác chiến thực địa, truyền thông tốc độ cao và AI thị giác trên nền tảng `5.0-SOLAR-SONAR-PRO`:
+
+- **Trạm Bờ GCS & Giao diện TFT**: **TFT 7-Page PRO HUD** hỗ trợ điều khiển nhanh **20 lệnh** (`SW7` / `/api/cmd?page=0..6`), **Hot-Plug LoRa SX1278** tự phục hồi SPI khi rút/cắm nóng qua kiểm tra `RegVersion 0x42 == 0x12`, và nhật ký lỗi tức thời **4-line GCS Fault Log**.
+- **Giao thức Nhị phân & Lệnh mới**: Gói **86-byte `UsvBinaryTelemetryV5`** (`magic=0xA5, version=0x05`, `< 35 ms` airtime @ `SF7 / 500 kHz`), bổ sung `CMD:40` (**Reverse Debris Clear** — đảo chiều chân vịt gỡ rác không chặn) và `CMD:41` (**Binary Mode** bật/tắt luồng 86B).
+- **Thủy văn, Tự hành & Bảo vệ Năng lượng**: Hiệu chuẩn **pH 3 điểm Lagrange bậc 2 + bù nhiệt Nernst** (`evalPh3PointQuadraticNernst`), **Velocity-Adaptive RTCA**, **Smart Bottom-Finding (`CT1`)** tự nhấc lồng chống lún bùn, **Dead-Reckoning** khi mất GPS, **DP PWM Burst** neo ảo chống trôi, và **4-Tier LiPo Protection** (`1S..4S`).
+- **Camera AI & Nhiệt IR**: **ESP32-CAM** bổ sung endpoint `/thumb` (JPEG nhẹ) + `/thermal` (ma trận nhiệt/JSON); hỗ trợ **Optional I2C Thermal IR** (`AMG8833` tại `0x69` / `0x68` và `MLX90640` tại `0x33` trên bus I2C hoặc `SDA=14/SCL=15` trên CAM).
+- **Web Dashboard, Bảo mật, Self-Healing & Kiểm thử**: Bộ lọc **WebGL Digital CPL Polarizer & Ironbow Thermal Shader** (`public/omni_vision_ai.js`), **Polygon Lawnmower + Geofence**, xác thực **HMAC-32** + điều khiển **Gamepad API**, **Auto-Healer v2.0 SQLite Vault** (`chemstation_auto_healer.py`), nạp đa bo tự động (`python nap_code.py --all`), và bộ **28 Unit Tests** (`tests/test_all_suite.py`).
+- **Hồ sơ kỹ thuật đầy đủ**: Xem [Hồ sơ Thiết kế PRO & 6 Thực nghiệm KHKT](docs/HO_SO_THIET_KE_PRO_VA_6_THUC_NGHIEM_KHKT.md).

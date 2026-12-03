@@ -157,3 +157,12 @@ python tools/khkt_validation_suite.py --self-test
 - **`chemstation_auto_healer.py`**:
   - Kiểm tra đồng thời `/api/health`, tuổi `gcs_server_heartbeat.json` (`> 20s` khi trùng `pid` -> phát hiện deadlock), và giới hạn bộ nhớ RSS (`> 512 MB` -> phát hiện rò rỉ bộ nhớ).
   - **Circuit Breaker**: Tối đa `5` lần khởi động lại trong cửa sổ trượt `300s`; nếu vượt ngưỡng chuyển sang trạng thái `OPEN` với thời gian nghỉ hàm mũ `180s -> 360s -> 600s`, chỉ đóng lại `CLOSED` sau khi server duy trì khỏe mạnh liên tục `>= 120s`.
+
+---
+
+## 6. Nâng cấp `PRO_UPGRADE_SERIES ("5.2-PRO-ULTIMATE")` trên nền `5.0-SOLAR-SONAR-PRO`
+
+- **Truyền thông & Hot-Plug RF**: Gói nhị phân **86-byte `UsvBinaryTelemetryV5`** (`< 35 ms` @ `SF7 / 500 kHz`), lệnh `CMD:40` (**Reverse Debris Clear**) và `CMD:41` (**Binary Mode**), cùng **Hot-Plug LoRa SX1278** tự thăm dò `RegVersion 0x42 == 0x12` để phục hồi nóng bus SPI.
+- **Trạm Bờ & Thủy văn nâng cao**: **TFT 7-Page PRO HUD (20 commands)** kèm **4-line GCS Fault Log**; nội suy **pH 3-Point Lagrange Quadratic + Nernst** (`evalPh3PointQuadraticNernst`), lọc **Velocity-Adaptive RTCA**, **Smart Bottom-Finding (`CT1`)**, **Dead-Reckoning**, **DP PWM Burst**, và **4-Tier LiPo Protection**.
+- **Camera AI, Nhiệt IR & WebGL**: **ESP32-CAM** cung cấp `/thumb` + `/thermal`, hỗ trợ tùy chọn **I2C Thermal IR** (`AMG8833 0x69` / `MLX90640 0x33`), kết hợp **WebGL Digital CPL Polarizer & Ironbow Thermal Shader**, **Polygon Lawnmower + Geofence**, **HMAC-32 + Gamepad API**.
+- **Vận hành & Kiểm chứng**: **Auto-Healer v2.0 SQLite Vault** lưu vết sự cố và phục hồi dịch vụ, **28 Unit Tests** tự động, và tài liệu chi tiết tại [Hồ sơ Thiết kế PRO & 6 Thực nghiệm KHKT](./HO_SO_THIET_KE_PRO_VA_6_THUC_NGHIEM_KHKT.md).

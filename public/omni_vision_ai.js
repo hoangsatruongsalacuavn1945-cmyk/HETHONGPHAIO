@@ -140,6 +140,9 @@
     snapshotPoll: safeGetStorage('usv_cam_snap', '1') === '1',
     aiEnabled: true,
     dehazeEnabled: true,
+    cplEnabled: false,
+    thermalEnabled: false,
+    sarSirenEnabled: false,
     autoDropSar: false,
     flashLedOn: false,
     camUrl: safeGetStorage('usv_cam_url', 'http://192.168.4.20:81/stream'),
@@ -164,6 +167,13 @@
     lastInferMs: 0,
     sarConfirmStreak: 0,
     lastFrameArrivalPerfMs: 0,
+    thermalTimer: null,
+    thermalBusy: false,
+    thermalData: null,
+    lastSarSirenBeepTs: 0,
+    audioCtx: null,
+    glCtxState: null,
+    glLoopRaf: 0,
     e2eSamples: [],
     latencyStats: {
       e2e_last_ms: 0,
@@ -785,6 +795,11 @@
     } else {
       state.sarConfirmStreak = 0;
     }
+    const thHot = state.thermalEnabled && state.thermalData && state.thermalData.hotspot &&
+      state.thermalData.hotspot.temp_c >= 31.5 && state.thermalData.hotspot.temp_c <= 42.0;
+    if (state.sarSirenEnabled && ((state.sarConfirmStreak >= 2 && bestVictim) || thHot)) {
+      playSarDualToneAlarm();
+    }
     if (state.lastFrameArrivalPerfMs > 0) {
       const e2eMs = Math.max(1, Math.round(performance.now() - state.lastFrameArrivalPerfMs));
       state.e2eSamples.push(e2eMs);
@@ -1080,7 +1095,23 @@
       ctx.beginPath(); ctx.ellipse(490, 285, 42, 14, 0.1, 0, Math.PI * 2); ctx.fill();
     }
 
-    runOmniAnalysisOnCanvas(ctx, W, H, 'SIM-' + state.simScene.toUpperCase());
+    if (state.cplEnabled || state.thermalEnabled) {
+      if (!state.frameBufCanvas || state.frameBufCanvas.width !== W || state.frameBufCanvas.height !== H) {
+        state.frameBufCanvas = document.createElement('canvas');
+        state.frameBufCanvas.width = W;
+        state.frameBufCanvas.height = H;
+      }
+      const fCtx = state.frameBufCanvas.getContext('2d', { willReadFrequently: true });
+      fCtx.drawImage(cv, 0, 0, W, H);
+      ctx.clearRect(0, 0, W, H);
+      renderOmniGlOverlay(state.frameBufCanvas, ctx, W, H);
+      runOmniAnalysisOnCanvas(fCtx, W, H, 'SIM-' + state.simScene.toUpperCase(), ctx);
+      drawThermalHotspotReticle(ctx, W, H);
+    } else {
+      const glCv = document.getElementById('omniGlCanvas');
+      if (glCv) glCv.style.display = 'none';
+      runOmniAnalysisOnCanvas(ctx, W, H, 'SIM-' + state.simScene.toUpperCase());
+    }
   }
 
   function deriveStreamUrl(url) {
@@ -1145,6 +1176,10 @@
       vid.srcObject = null;
       vid.style.display = 'none';
       vid.classList.add('hidden');
+    }
+    const glCv = document.getElementById('omniGlCanvas');
+    if (glCv) {
+      glCv.style.display = 'none';
     }
     hideAuthBanner();
     state.snapBusy = false;
@@ -1225,10 +1260,30 @@
         const ctx = cv.getContext('2d');
         if (useRawImg) {
           ctx.clearRect(0, 0, cv.width, cv.height);
+          if (state.thermalEnabled) {
+            renderOmniGlOverlay(null, ctx, cv.width, cv.height);
+            drawThermalHotspotReticle(ctx, cv.width, cv.height);
+          }
           if (st) st.textContent = 'ESP32-CAM Live (Không CORS — hiển thị ảnh trực tiếp): ' + url;
         } else {
-          ctx.drawImage(loader, 0, 0, cv.width, cv.height);
-          runOmniAnalysisOnCanvas(ctx, cv.width, cv.height, 'ESP32-CAM FAST');
+          if (state.cplEnabled || state.thermalEnabled) {
+            if (!state.frameBufCanvas) {
+              state.frameBufCanvas = document.createElement('canvas');
+              state.frameBufCanvas.width = cv.width;
+              state.frameBufCanvas.height = cv.height;
+            }
+            const fCtx = state.frameBufCanvas.getContext('2d', { willReadFrequently: true });
+            fCtx.drawImage(loader, 0, 0, cv.width, cv.height);
+            ctx.clearRect(0, 0, cv.width, cv.height);
+            renderOmniGlOverlay(state.frameBufCanvas, ctx, cv.width, cv.height);
+            runOmniAnalysisOnCanvas(fCtx, cv.width, cv.height, 'ESP32-CAM FAST', ctx);
+            drawThermalHotspotReticle(ctx, cv.width, cv.height);
+          } else {
+            const glCv = document.getElementById('omniGlCanvas');
+            if (glCv) glCv.style.display = 'none';
+            ctx.drawImage(loader, 0, 0, cv.width, cv.height);
+            runOmniAnalysisOnCanvas(ctx, cv.width, cv.height, 'ESP32-CAM FAST');
+          }
         }
       };
       loader.onerror = () => {
@@ -1362,7 +1417,14 @@
           state.lastFrameArrivalPerfMs = performance.now();
           const fCtx = state.frameBufCanvas.getContext('2d', { willReadFrequently: true });
           fCtx.drawImage(pImg, 0, 0, state.frameBufCanvas.width, state.frameBufCanvas.height);
+          if (state.cplEnabled || state.thermalEnabled) {
+            renderOmniGlOverlay(state.frameBufCanvas, oCtx, cv.width, cv.height);
+          } else {
+            const glCv = document.getElementById('omniGlCanvas');
+            if (glCv) glCv.style.display = 'none';
+          }
           runOmniAnalysisOnCanvas(fCtx, state.frameBufCanvas.width, state.frameBufCanvas.height, 'ESP32-CAM LIVE', oCtx);
+          if (state.thermalEnabled) drawThermalHotspotReticle(oCtx, cv.width, cv.height);
         };
         pImg.onerror = () => {
           clearTimeout(watchdogTimer);
@@ -1381,10 +1443,21 @@
           state.lastFrameArrivalPerfMs = performance.now();
           const fCtx = state.frameBufCanvas.getContext('2d', { willReadFrequently: true });
           fCtx.drawImage(img, 0, 0, state.frameBufCanvas.width, state.frameBufCanvas.height);
+          if (state.cplEnabled || state.thermalEnabled) {
+            renderOmniGlOverlay(state.frameBufCanvas, oCtx, cv.width, cv.height);
+          } else {
+            const glCv = document.getElementById('omniGlCanvas');
+            if (glCv) glCv.style.display = 'none';
+          }
           const res = runOmniAnalysisOnCanvas(fCtx, state.frameBufCanvas.width, state.frameBufCanvas.height, 'ESP32-CAM LIVE', oCtx);
+          if (state.thermalEnabled) drawThermalHotspotReticle(oCtx, cv.width, cv.height);
           if (res && res.domain === 'tainted') taintedAiProxy = true;
         } catch (_) {
           taintedAiProxy = true;
+          if (state.thermalEnabled) {
+            renderOmniGlOverlay(null, oCtx, cv.width, cv.height);
+            drawThermalHotspotReticle(oCtx, cv.width, cv.height);
+          }
         }
       }
     }, 150);
@@ -1448,14 +1521,27 @@
       state.lastWebcamAnalysisTs = 0;
       const step = (now) => {
         if (!state.webcamStream || !state.modalOpen || state.sourceMode !== 'webcam') return;
-        if (vid && cv && oCtx && vid.readyState >= 2 && (now - state.lastWebcamAnalysisTs) >= 140) {
+        if (vid && cv && oCtx && vid.readyState >= 2 && (now - state.lastWebcamAnalysisTs) >= 75) {
           state.lastWebcamAnalysisTs = now;
           state.lastFrameArrivalPerfMs = performance.now();
-          if (state.aiEnabled && state.frameBufCanvas) {
+          if (state.frameBufCanvas && (state.aiEnabled || state.cplEnabled || state.thermalEnabled)) {
             const fCtx = state.frameBufCanvas.getContext('2d', { willReadFrequently: true });
             fCtx.drawImage(vid, 0, 0, state.frameBufCanvas.width, state.frameBufCanvas.height);
-            runOmniAnalysisOnCanvas(fCtx, state.frameBufCanvas.width, state.frameBufCanvas.height, 'WEBCAM', oCtx);
+            if (state.cplEnabled || state.thermalEnabled) {
+              renderOmniGlOverlay(state.frameBufCanvas, oCtx, cv.width, cv.height);
+            } else {
+              const glCv = document.getElementById('omniGlCanvas');
+              if (glCv) glCv.style.display = 'none';
+            }
+            if (state.aiEnabled) {
+              runOmniAnalysisOnCanvas(fCtx, state.frameBufCanvas.width, state.frameBufCanvas.height, 'WEBCAM', oCtx);
+            } else {
+              oCtx.clearRect(0, 0, cv.width, cv.height);
+            }
+            if (state.thermalEnabled) drawThermalHotspotReticle(oCtx, cv.width, cv.height);
           } else {
+            const glCv = document.getElementById('omniGlCanvas');
+            if (glCv) glCv.style.display = 'none';
             oCtx.clearRect(0, 0, cv.width, cv.height);
           }
         }
@@ -1582,6 +1668,479 @@
     }
   }
 
+  // =========================================================================
+  // WEBGL DIGITAL POLARIZER (CPL) + FLIR IRONBOW THERMAL SHADER + SAR SIREN
+  // =========================================================================
+  function playSarDualToneAlarm(forceTest = false) {
+    if (!state.sarSirenEnabled && !forceTest) return;
+    const now = Date.now();
+    if (!forceTest && (now - state.lastSarSirenBeepTs) < 2400) return;
+    state.lastSarSirenBeepTs = now;
+    try {
+      const AC = global.AudioContext || global.webkitAudioContext;
+      if (!AC) return;
+      if (!state.audioCtx) state.audioCtx = new AC();
+      if (state.audioCtx.state === 'suspended') state.audioCtx.resume().catch(() => {});
+      const ctx = state.audioCtx;
+      const t0 = ctx.currentTime;
+      const tones = forceTest ? [[980, 0, 0.08], [1320, 0.09, 0.1]] : [[880, 0, 0.18], [1320, 0.2, 0.22], [880, 0.44, 0.18]];
+      tones.forEach(([freq, offset, dur]) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t0 + offset);
+        gain.gain.setValueAtTime(0.001, t0 + offset);
+        gain.gain.exponentialRampToValueAtTime(0.18, t0 + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + offset + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0 + offset);
+        osc.stop(t0 + offset + dur + 0.01);
+      });
+    } catch (_) {}
+  }
+
+  function ironbowColor(tNorm) {
+    const t = Math.max(0, Math.min(1, tNorm));
+    // 6-stop FLIR Ironbow: black -> purple -> red -> orange -> yellow -> white
+    const stops = [
+      [0.00,   8,   6,  18],
+      [0.20,  96,  16, 132],
+      [0.42, 204,  28,  36],
+      [0.64, 245, 118,  14],
+      [0.84, 255, 224,  48],
+      [1.00, 255, 255, 244]
+    ];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const a = stops[i], b = stops[i + 1];
+      if (t >= a[0] && t <= b[0]) {
+        const f = (t - a[0]) / Math.max(1e-5, b[0] - a[0]);
+        return [
+          Math.round(a[1] + (b[1] - a[1]) * f),
+          Math.round(a[2] + (b[2] - a[2]) * f),
+          Math.round(a[3] + (b[3] - a[3]) * f)
+        ];
+      }
+    }
+    return [255, 255, 244];
+  }
+
+  function buildThermalSynthesis() {
+    const tele = (typeof state.callbacks.getTelemetry === 'function') ? (state.callbacks.getTelemetry() || {}) : {};
+    const baseTemp = Number.isFinite(Number(tele.water_temp ?? tele.temp)) ? Number(tele.water_temp ?? tele.temp) : 27.2;
+    const cols = 8, rows = 8;
+    const grid = new Array(64);
+    const res = state.lastResult;
+    const vicObj = res && Array.isArray(res.objects)
+      ? res.objects.find((o) => o.category === 'person' || (o.label || '').toLowerCase().includes('nạn nhân'))
+      : null;
+    const hx = vicObj ? ((vicObj.x + vicObj.w * 0.5) / 640) : (state.simScene === 'sar_flood' ? 0.5 : 0.48);
+    const hy = vicObj ? ((vicObj.y + vicObj.h * 0.5) / 360) : (state.simScene === 'sar_flood' ? 0.6 : 0.64);
+    const peakBoost = (vicObj || state.simScene === 'sar_flood') ? 9.6 : 5.4;
+    let minC = 999, maxC = -999, maxX = 0.5, maxY = 0.5;
+    const phase = performance.now() * 0.0012;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const nx = (c + 0.5) / cols;
+        const ny = (r + 0.5) / rows;
+        const d2 = (nx - hx) * (nx - hx) + (ny - hy) * (ny - hy);
+        const val = baseTemp + peakBoost * Math.exp(-d2 / 0.045) + Math.sin(phase + r * 0.7 + c * 0.5) * 0.45;
+        const tv = +val.toFixed(1);
+        grid[r * cols + c] = tv;
+        if (tv < minC) minC = tv;
+        if (tv > maxC) { maxC = tv; maxX = nx; maxY = ny; }
+      }
+    }
+    return {
+      source: 'SIM-IR',
+      cols,
+      rows,
+      grid,
+      min_c: +minC.toFixed(1),
+      max_c: +maxC.toFixed(1),
+      hotspot: { x: maxX, y: maxY, temp_c: +maxC.toFixed(1) }
+    };
+  }
+
+  function parseThermalPayload(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    let flat = [];
+    let cols = Number(raw.cols || raw.width || 8);
+    let rows = Number(raw.rows || raw.height || 8);
+    const srcGrid = raw.grid || raw.matrix || raw.cells || raw.data;
+    if (Array.isArray(srcGrid) && srcGrid.length > 0) {
+      if (Array.isArray(srcGrid[0])) {
+        rows = srcGrid.length;
+        cols = srcGrid[0].length || 8;
+        for (const row of srcGrid) {
+          for (const v of row) flat.push(Number(v) || 0);
+        }
+      } else {
+        flat = srcGrid.map((v) => Number(v) || 0);
+        if (flat.length === 64) { cols = 8; rows = 8; }
+      }
+    }
+    if (flat.length < 4) return null;
+    let minC = Number.isFinite(Number(raw.min_c ?? raw.temp_min)) ? Number(raw.min_c ?? raw.temp_min) : Math.min(...flat);
+    let maxC = Number.isFinite(Number(raw.max_c ?? raw.temp_max)) ? Number(raw.max_c ?? raw.temp_max) : Math.max(...flat);
+    let maxIdx = 0;
+    for (let i = 1; i < flat.length; i++) {
+      if (flat[i] > flat[maxIdx]) maxIdx = i;
+    }
+    const hsX = (raw.hotspot && Number.isFinite(Number(raw.hotspot.x)))
+      ? Number(raw.hotspot.x)
+      : (((maxIdx % cols) + 0.5) / cols);
+    const hsY = (raw.hotspot && Number.isFinite(Number(raw.hotspot.y)))
+      ? Number(raw.hotspot.y)
+      : ((Math.floor(maxIdx / cols) + 0.5) / rows);
+    const hsT = (raw.hotspot && Number.isFinite(Number(raw.hotspot.temp_c)))
+      ? Number(raw.hotspot.temp_c)
+      : maxC;
+    return {
+      source: raw.sensor || 'AMG8833',
+      cols,
+      rows,
+      grid: flat,
+      min_c: +minC.toFixed(1),
+      max_c: +maxC.toFixed(1),
+      hotspot: { x: hsX, y: hsY, temp_c: +hsT.toFixed(1) }
+    };
+  }
+
+  async function pollThermalFrame() {
+    if (!state.thermalEnabled || !state.modalOpen || state.thermalBusy) return;
+    state.thermalBusy = true;
+    try {
+      let parsed = null;
+      if (isLocalGcsHost()) {
+        try {
+          const res = await fetchWithTimeout('/api/thermal', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: buildAuthHeaders()
+          }, 1600);
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && ct.includes('application/json')) {
+            const json = await res.json().catch(() => null);
+            parsed = parseThermalPayload(json);
+          }
+        } catch (_) {}
+      }
+      state.thermalData = parsed || buildThermalSynthesis();
+      updateThermalBadge();
+      if (state.sarSirenEnabled && state.thermalData.hotspot &&
+          state.thermalData.hotspot.temp_c >= 31.5 && state.thermalData.hotspot.temp_c <= 42.0) {
+        playSarDualToneAlarm();
+      }
+    } finally {
+      state.thermalBusy = false;
+    }
+  }
+
+  function updateThermalBadge() {
+    const badge = document.getElementById('omniThermalBadge');
+    if (!badge) return;
+    if (!state.thermalEnabled) {
+      badge.style.display = 'none';
+      return;
+    }
+    badge.style.display = 'inline-block';
+    const td = state.thermalData;
+    if (td) {
+      const hot = td.hotspot && td.hotspot.temp_c >= 31.5 && td.hotspot.temp_c <= 42.0;
+      badge.textContent = `IR ${td.source}: Max ${td.max_c.toFixed(1)}°C | Min ${td.min_c.toFixed(1)}°C${hot ? ' 🔥HOTSPOT' : ''}`;
+      badge.style.borderColor = hot ? '#ef4444' : '#f97316';
+      badge.style.color = hot ? '#fca5a5' : '#fdba74';
+    } else {
+      badge.textContent = 'IR: Đang đọc cảm biến...';
+    }
+  }
+
+  function startThermalPolling() {
+    stopThermalPolling();
+    pollThermalFrame();
+    state.thermalTimer = setInterval(pollThermalFrame, 600);
+  }
+
+  function stopThermalPolling() {
+    if (state.thermalTimer) {
+      clearInterval(state.thermalTimer);
+      state.thermalTimer = null;
+    }
+    state.thermalBusy = false;
+    updateThermalBadge();
+  }
+
+  function drawThermalHotspotReticle(oCtx, W, H) {
+    if (!state.thermalEnabled || !oCtx || !state.thermalData) return;
+    const td = state.thermalData;
+    const hs = td.hotspot;
+    if (!hs) return;
+    const px = Math.max(24, Math.min(W - 24, hs.x * W));
+    const py = Math.max(24, Math.min(H - 24, hs.y * H));
+    const isVictimRange = hs.temp_c >= 31.5 && hs.temp_c <= 42.0;
+    oCtx.save();
+    oCtx.strokeStyle = isVictimRange ? '#ff3b30' : '#fb923c';
+    oCtx.lineWidth = 2;
+    oCtx.beginPath();
+    oCtx.arc(px, py, 18, 0, Math.PI * 2);
+    oCtx.moveTo(px - 26, py); oCtx.lineTo(px - 10, py);
+    oCtx.moveTo(px + 10, py); oCtx.lineTo(px + 26, py);
+    oCtx.moveTo(px, py - 26); oCtx.lineTo(px, py - 10);
+    oCtx.moveTo(px, py + 10); oCtx.lineTo(px, py + 26);
+    oCtx.stroke();
+
+    const lbl = `${isVictimRange ? '🔥 HOTSPOT ' : '🌡️ MAX '}${hs.temp_c.toFixed(1)}°C`;
+    oCtx.font = 'bold 11px monospace';
+    const tw = oCtx.measureText(lbl).width + 10;
+    const lx = Math.min(W - tw - 6, Math.max(6, px - tw * 0.5));
+    const ly = py > 42 ? py - 34 : py + 24;
+    oCtx.fillStyle = isVictimRange ? 'rgba(127, 29, 29, 0.88)' : 'rgba(15, 23, 42, 0.85)';
+    oCtx.fillRect(lx, ly, tw, 18);
+    oCtx.fillStyle = isVictimRange ? '#fef08a' : '#fdba74';
+    oCtx.fillText(lbl, lx + 5, ly + 13);
+    oCtx.restore();
+  }
+
+  function initOmniGlShader(glCanvas) {
+    if (state.glCtxState && state.glCtxState.canvas === glCanvas && !state.glCtxState.gl.isContextLost()) {
+      return state.glCtxState;
+    }
+    const gl = glCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: false }) ||
+               glCanvas.getContext('experimental-webgl', { alpha: true, premultipliedAlpha: false });
+    if (!gl) return null;
+
+    const vsSrc = `
+      attribute vec2 a_pos;
+      varying vec2 v_uv;
+      void main() {
+        v_uv = vec2(a_pos.x * 0.5 + 0.5, 1.0 - (a_pos.y * 0.5 + 0.5));
+        gl_Position = vec4(a_pos, 0.0, 1.0);
+      }
+    `;
+    const fsSrc = `
+      precision mediump float;
+      uniform sampler2D u_tex;
+      uniform sampler2D u_thermalTex;
+      uniform float u_hasSource;
+      uniform float u_cplEnabled;
+      uniform float u_thermalEnabled;
+      varying vec2 v_uv;
+
+      vec3 ironbow(float t) {
+        float x = clamp(t, 0.0, 1.0);
+        vec3 c0 = vec3(0.03, 0.02, 0.07);
+        vec3 c1 = vec3(0.38, 0.06, 0.52);
+        vec3 c2 = vec3(0.80, 0.11, 0.14);
+        vec3 c3 = vec3(0.96, 0.46, 0.05);
+        vec3 c4 = vec3(1.00, 0.88, 0.19);
+        vec3 c5 = vec3(1.00, 1.00, 0.96);
+        if (x < 0.20) return mix(c0, c1, x / 0.20);
+        if (x < 0.42) return mix(c1, c2, (x - 0.20) / 0.22);
+        if (x < 0.64) return mix(c2, c3, (x - 0.42) / 0.22);
+        if (x < 0.84) return mix(c3, c4, (x - 0.64) / 0.20);
+        return mix(c4, c5, (x - 0.84) / 0.16);
+      }
+
+      void main() {
+        vec4 baseCol = u_hasSource > 0.5 ? texture2D(u_tex, v_uv) : vec4(0.0, 0.0, 0.0, 0.0);
+        vec3 rgb = baseCol.rgb;
+        float outAlpha = u_hasSource > 0.5 ? 1.0 : 0.0;
+
+        if (u_hasSource > 0.5 && u_cplEnabled > 0.5) {
+          float cmax = max(rgb.r, max(rgb.g, rgb.b));
+          float cmin = min(rgb.r, min(rgb.g, rgb.b));
+          float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+          float sat = (cmax - cmin) / max(cmax, 0.001);
+          float glareMask = smoothstep(0.66, 0.93, luma) * (1.0 - smoothstep(0.08, 0.36, sat));
+          rgb -= glareMask * vec3(0.34, 0.30, 0.23);
+          rgb = clamp((rgb - 0.5) * 1.28 + 0.5, 0.0, 1.0);
+          float newLuma = dot(rgb, vec3(0.299, 0.587, 0.114));
+          rgb = clamp(mix(vec3(newLuma), rgb, 1.18), 0.0, 1.0);
+        }
+
+        if (u_thermalEnabled > 0.5) {
+          float tNorm = texture2D(u_thermalTex, v_uv).r;
+          vec3 irCol = ironbow(tNorm);
+          if (u_hasSource > 0.5) {
+            rgb = mix(rgb, irCol, 0.56);
+          } else {
+            rgb = irCol;
+            outAlpha = 0.58;
+          }
+        }
+        gl_FragColor = vec4(rgb, outAlpha);
+      }
+    `;
+
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    };
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) return null;
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+    const makeTex = () => {
+      const tx = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tx);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      return tx;
+    };
+
+    state.glCtxState = {
+      canvas: glCanvas,
+      gl,
+      prog,
+      vbo,
+      videoTex: makeTex(),
+      thermalTex: makeTex(),
+      aPos: gl.getAttribLocation(prog, 'a_pos'),
+      uTex: gl.getUniformLocation(prog, 'u_tex'),
+      uThermalTex: gl.getUniformLocation(prog, 'u_thermalTex'),
+      uHasSource: gl.getUniformLocation(prog, 'u_hasSource'),
+      uCplEnabled: gl.getUniformLocation(prog, 'u_cplEnabled'),
+      uThermalEnabled: gl.getUniformLocation(prog, 'u_thermalEnabled')
+    };
+    return state.glCtxState;
+  }
+
+  function renderOmniGl2dFallback(glCanvas, sourceCanvas, W, H) {
+    const gctx = glCanvas.getContext('2d', { willReadFrequently: true });
+    if (!gctx) return;
+    gctx.clearRect(0, 0, W, H);
+    if (sourceCanvas) {
+      gctx.drawImage(sourceCanvas, 0, 0, W, H);
+      if (state.cplEnabled) {
+        try {
+          const img = gctx.getImageData(0, 0, W, H);
+          const d = img.data;
+          for (let i = 0; i < d.length; i += 4) {
+            const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+            const cmax = Math.max(r, g, b), cmin = Math.min(r, g, b);
+            const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            const sat = (cmax - cmin) / Math.max(cmax, 0.001);
+            const gMask = Math.max(0, Math.min(1, (luma - 0.66) / 0.27)) * (1 - Math.max(0, Math.min(1, (sat - 0.08) / 0.28)));
+            const rr = Math.max(0, Math.min(1, ((r - gMask * 0.34) - 0.5) * 1.28 + 0.5));
+            const gg = Math.max(0, Math.min(1, ((g - gMask * 0.30) - 0.5) * 1.28 + 0.5));
+            const bb = Math.max(0, Math.min(1, ((b - gMask * 0.23) - 0.5) * 1.28 + 0.5));
+            d[i] = Math.round(rr * 255);
+            d[i + 1] = Math.round(gg * 255);
+            d[i + 2] = Math.round(bb * 255);
+          }
+          gctx.putImageData(img, 0, 0);
+        } catch (_) {}
+      }
+    }
+    if (state.thermalEnabled && state.thermalData) {
+      const td = state.thermalData;
+      const tCanvas = document.createElement('canvas');
+      tCanvas.width = td.cols;
+      tCanvas.height = td.rows;
+      const tctx = tCanvas.getContext('2d');
+      const tImg = tctx.createImageData(td.cols, td.rows);
+      const span = Math.max(0.5, td.max_c - td.min_c);
+      for (let i = 0; i < td.grid.length; i++) {
+        const [ir, ig, ib] = ironbowColor((td.grid[i] - td.min_c) / span);
+        tImg.data[i * 4] = ir;
+        tImg.data[i * 4 + 1] = ig;
+        tImg.data[i * 4 + 2] = ib;
+        tImg.data[i * 4 + 3] = 255;
+      }
+      tctx.putImageData(tImg, 0, 0);
+      gctx.save();
+      gctx.globalAlpha = 0.56;
+      gctx.imageSmoothingEnabled = true;
+      gctx.drawImage(tCanvas, 0, 0, W, H);
+      gctx.restore();
+    }
+  }
+
+  function renderOmniGlOverlay(sourceCanvas, _overlayDrawCtx, W, H) {
+    const glCanvas = document.getElementById('omniGlCanvas');
+    if (!glCanvas) return;
+    if (!state.cplEnabled && !state.thermalEnabled) {
+      glCanvas.style.display = 'none';
+      return;
+    }
+    glCanvas.style.display = 'block';
+    glCanvas.classList.remove('hidden');
+    if (glCanvas.width !== W || glCanvas.height !== H) {
+      glCanvas.width = W;
+      glCanvas.height = H;
+    }
+    if (state.thermalEnabled && !state.thermalData) {
+      state.thermalData = buildThermalSynthesis();
+      updateThermalBadge();
+    }
+
+    const gs = initOmniGlShader(glCanvas);
+    if (!gs) {
+      renderOmniGl2dFallback(glCanvas, sourceCanvas, W, H);
+      return;
+    }
+    const { gl, prog } = gs;
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(prog);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, gs.vbo);
+    gl.enableVertexAttribArray(gs.aPos);
+    gl.vertexAttribPointer(gs.aPos, 2, gl.FLOAT, false, 0, 0);
+
+    let hasSrc = false;
+    if (sourceCanvas) {
+      try {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, gs.videoTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
+        hasSrc = true;
+      } catch (_) {
+        hasSrc = false;
+      }
+    }
+
+    const td = state.thermalData || buildThermalSynthesis();
+    const span = Math.max(0.5, td.max_c - td.min_c);
+    const thRgba = new Uint8Array(td.cols * td.rows * 4);
+    for (let i = 0; i < td.cols * td.rows; i++) {
+      const norm = Math.max(0, Math.min(255, Math.round(((td.grid[i] - td.min_c) / span) * 255)));
+      thRgba[i * 4] = norm;
+      thRgba[i * 4 + 1] = norm;
+      thRgba[i * 4 + 2] = norm;
+      thRgba[i * 4 + 3] = 255;
+    }
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, gs.thermalTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, td.cols, td.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, thRgba);
+
+    gl.uniform1i(gs.uTex, 0);
+    gl.uniform1i(gs.uThermalTex, 1);
+    gl.uniform1f(gs.uHasSource, hasSrc ? 1.0 : 0.0);
+    gl.uniform1f(gs.uCplEnabled, state.cplEnabled ? 1.0 : 0.0);
+    gl.uniform1f(gs.uThermalEnabled, state.thermalEnabled ? 1.0 : 0.0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
   function ensureModalInjected() {
     if (document.getElementById('omniVisionModal')) return;
     const html = `
@@ -1626,7 +2185,8 @@
     <div style="position:relative;border-radius:12px;overflow:hidden;background:#020617;border:1px solid #1e293b;height:330px;display:flex;align-items:center;justify-content:center;margin-bottom:8px">
       <img id="omniCamRawImg" alt="ESP32-CAM Live" class="hidden" style="display:none;width:100%;height:100%;object-fit:contain;z-index:1">
       <video id="omniCamVideo" autoplay playsinline muted class="hidden" style="display:none;width:100%;height:100%;object-fit:contain;z-index:1"></video>
-      <canvas id="omniVisionCanvas" width="640" height="360" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:2;background:transparent"></canvas>
+      <canvas id="omniGlCanvas" width="640" height="360" style="display:none;position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:2;background:transparent"></canvas>
+      <canvas id="omniVisionCanvas" width="640" height="360" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:3;background:transparent"></canvas>
       <div id="omniAuthOverlay" style="display:none;position:absolute;inset:0;z-index:4;background:rgba(2,6,23,0.92);flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:18px;text-align:center">
         <div id="omniAuthOverlayTitle" style="font-size:13px;font-weight:700;color:#fbbf24">🔒 HỖ TRỢ KẾT NỐI CAMERA &amp; GCS</div>
         <div id="omniAuthOverlayMsg" style="font-size:11px;color:#cbd5e1;max-width:460px;line-height:1.5">Cần xác thực Token GCS hoặc chọn nguồn Camera khác.</div>
@@ -1648,6 +2208,7 @@
 
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
       <span id="omniAiSummaryBadge" style="padding:4px 10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-weight:700">SẴN SÀNG QUÉT</span>
+      <span id="omniThermalBadge" style="display:none;padding:3px 9px;border-radius:8px;border:1px solid #f97316;background:#1e110a;color:#fdba74;font-weight:700;font-size:11px">IR: --</span>
       <span id="omniSeaState" style="color:#38bdf8;font-size:11px">--</span>
       <span id="omniCamStatus" style="color:#94a3b8;font-size:11px">--</span>
     </div>
@@ -1656,6 +2217,9 @@
 
     <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:space-between">
       <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" id="omniBtnCpl" style="background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer">🕶️ Lọc Phân Cực CPL</button>
+        <button type="button" id="omniBtnThermal" style="background:#1e293b;color:#fb923c;border:1px solid #334155;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer">🌡️ Cam Nhiệt IR</button>
+        <button type="button" id="omniBtnSarSiren" style="background:#1e293b;color:#fde047;border:1px solid #334155;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer">🔊 Còi SAR</button>
         <button type="button" id="omniBtnFast30" style="background:#10b981;color:#022c22;border:none;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer">⚡ 30FPS</button>
         <button type="button" id="omniBtnMid25" style="background:#0284c7;color:#fff;border:none;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer">🎬 25FPS HD</button>
         <button type="button" id="omniBtnVgaHq" style="background:#334155;color:#fff;border:none;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer">🔍 VGA Nét</button>
@@ -1750,6 +2314,48 @@
     const chkAutoSar = document.getElementById('omniChkAutoSar');
     chkAutoSar.onchange = () => { state.autoDropSar = chkAutoSar.checked; };
 
+    const btnCpl = document.getElementById('omniBtnCpl');
+    if (btnCpl) {
+      btnCpl.onclick = () => {
+        state.cplEnabled = !state.cplEnabled;
+        btnCpl.style.background = state.cplEnabled ? '#0369a1' : '#1e293b';
+        btnCpl.style.color = state.cplEnabled ? '#ffffff' : '#38bdf8';
+        btnCpl.style.borderColor = state.cplEnabled ? '#38bdf8' : '#334155';
+        notifyToast(state.cplEnabled ? '🕶️ Đã bật Lọc Phân Cực CPL khử lóa sóng nước' : '🕶️ Đã tắt Lọc Phân Cực CPL', 'info');
+      };
+    }
+    const btnThermal = document.getElementById('omniBtnThermal');
+    if (btnThermal) {
+      btnThermal.onclick = () => {
+        state.thermalEnabled = !state.thermalEnabled;
+        btnThermal.style.background = state.thermalEnabled ? '#c2410c' : '#1e293b';
+        btnThermal.style.color = state.thermalEnabled ? '#ffffff' : '#fb923c';
+        btnThermal.style.borderColor = state.thermalEnabled ? '#fb923c' : '#334155';
+        if (state.thermalEnabled) {
+          startThermalPolling();
+          notifyToast('🌡️ Đã bật Camera Nhiệt IR (Ironbow LUT)', 'info');
+        } else {
+          stopThermalPolling();
+          notifyToast('🌡️ Đã tắt Camera Nhiệt IR', 'info');
+        }
+      };
+    }
+    const btnSarSiren = document.getElementById('omniBtnSarSiren');
+    if (btnSarSiren) {
+      btnSarSiren.onclick = () => {
+        state.sarSirenEnabled = !state.sarSirenEnabled;
+        btnSarSiren.style.background = state.sarSirenEnabled ? '#b91c1c' : '#1e293b';
+        btnSarSiren.style.color = state.sarSirenEnabled ? '#fef08a' : '#fde047';
+        btnSarSiren.style.borderColor = state.sarSirenEnabled ? '#f87171' : '#334155';
+        if (state.sarSirenEnabled) {
+          playSarDualToneAlarm(true);
+          notifyToast('🔊 Đã bật Còi SAR tự động khi phát hiện nạn nhân / hotspot nhiệt', 'warning');
+        } else {
+          notifyToast('🔇 Đã tắt Còi SAR', 'info');
+        }
+      };
+    }
+
     document.getElementById('omniBtnFast30').onclick = () => sendCamHardwareCtrl('speed_preset', 0);
     document.getElementById('omniBtnMid25').onclick  = () => sendCamHardwareCtrl('speed_preset', 1);
     document.getElementById('omniBtnVgaHq').onclick  = () => sendCamHardwareCtrl('speed_preset', 2);
@@ -1793,10 +2399,12 @@
     } else if (state.sourceMode === 'idle') {
       toggleSimulation(true);
     }
+    if (state.thermalEnabled) startThermalPolling();
   }
 
   function closeModal() {
     state.modalOpen = false;
+    stopThermalPolling();
     stopAllStreams();
     state.sourceMode = 'idle';
     const img = document.getElementById('omniCamRawImg');

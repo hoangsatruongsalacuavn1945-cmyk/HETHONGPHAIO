@@ -13,6 +13,7 @@
 // Đo Pin Chính Xác + L298N Joystick Vô Cấp + Chẩn Đoán Linh Kiện Thực 100% (Không Báo Ảo)
 // =========================================================================
 #define FW_VERSION                "5.0-SOLAR-SONAR-PRO"
+#define PRO_UPGRADE_SERIES        "5.2-PRO-ULTIMATE"
 #define PROTOCOL_VERSION          3
 
 // Số trường telemetry LoRa (USV:...) — dùng chung cho Phao, Trạm bờ và Python bridge (38 cơ bản + 7 chẩn đoán bo mạch = 45)
@@ -29,6 +30,9 @@
 #define BAT_CELL_TIER2_RTH_V      3.26f   // Tier 2: Tự hành quay về Home GPS trước khi cạn pin (3S ~ 9.78V)
 #define BAT_CELL_TIER3_CUTOFF_V   3.15f   // Tier 3: Cắt khẩn cấp động cơ & tời, giữ nguồn 3.3V cho LoRa/GPS (3S ~ 9.45V)
 #define BAT_CELL_CRITICAL_V       3.10f   // Tier 4: Ngưỡng Deep Sleep tự ngắt toàn bộ mạch (3S ~ 9.30V)
+#define BAT_PRO_T1_FULL_CELL_V    3.80f   // PRO Tier 1 (11.4V 3S): 100% công suất định mức
+#define BAT_PRO_T2_ECO_CELL_V     3.70f   // PRO Tier 2 (11.1V 3S): Giảm 30% công suất đẩy & tắt bớt LED
+#define BAT_PRO_T3_RTH_CELL_V     3.50f   // PRO Tier 3 (10.5V 3S): Hủy nhiệm vụ lưới & thu tời CT2 quay về RTH
 #define BAT_CELL_SOLAR_WAKE_V     3.35f   // Ngưỡng cell tối thiểu mới cho phép thức dậy sau Deep Sleep khi sạc Solar
 #define BAT_TIER2_RTH_HOLD_MS     4000UL  // Duy trì điện áp thấp 4s mới kích hoạt RTH (tránh sụt áp tức thời do đề pa)
 #define BAT_TIER3_CUTOFF_HOLD_MS  2000UL  // Duy trì 2s để cắt toàn bộ tải động lực
@@ -175,7 +179,9 @@ enum WinchCmdCode : int {
   WINCH_CMD_WP_ABORT           = 36, // Hủy nhiệm vụ khảo sát lưới Lawnmower Waypoint hiện tại
   WINCH_CMD_LORA_PROFILE       = 37, // Đổi cấu hình sóng LoRa (m=0:SF7/500kHz Turbo, 1:SF7/250kHz, 2:SF8/125kHz, 3:SF9, 4:SF10)
   WINCH_CMD_SIM4G_TURBO        = 38, // Bật/Tắt tăng tốc song song SIM 4G LTE Turbo (m=1: Bật, 0: Tắt)
-  WINCH_CMD_WIFI_LINK_MODE     = 39  // Chế độ Tri-Link (m=0: Auto Wi-Fi/LoRa/4G, 1: Ưu tiên Wi-Fi, 2: Chỉ LoRa/4G)
+  WINCH_CMD_WIFI_LINK_MODE     = 39, // Chế độ Tri-Link (m=0: Auto Wi-Fi/LoRa/4G, 1: Ưu tiên Wi-Fi, 2: Chỉ LoRa/4G)
+  WINCH_CMD_REVERSE_DEBRIS     = 40, // Đảo chiều chân vịt gỡ rác/rong rêu không chặn (Non-blocking FSM)
+  WINCH_CMD_BINARY_TELE_MODE   = 41  // Giao thức LoRa nhị phân <90B (m=0: CSV, 1: Song song Dual, 2: Binary ưu tiên)
 };
 
 enum ActiveLinkTier : uint8_t {
@@ -278,6 +284,9 @@ enum SystemFlags2 : uint16_t {
 #define INA219_SOLAR_I2C_ADDR 0x40 // Cảm biến áp/dòng/công suất Pin Mặt Trời INA219
 #define INA219_BOOST_I2C_ADDR 0x41 // Cảm biến áp/dòng đầu ra Mạch Tăng Áp INA219
 #define ADS1115_I2C_ADDR      0x48 // Bộ chuyển đổi ADC 16-bit I2C ADS1115 (chống phi tuyến & cách ly vòng đất)
+#define AMG8833_I2C_ADDR      0x69 // Camera nhiệt IR Array 8x8 Grid-EYE AMG8833 (mặc định)
+#define AMG8833_ALT_I2C_ADDR  0x68 // Camera nhiệt AMG8833 địa chỉ phụ (nếu AD0=GND & không trùng MPU6050)
+#define MLX90640_I2C_ADDR     0x33 // Camera nhiệt IR Array 32x24 MLX90640 (tùy chọn I2C)
 
 
 // Bitmask 14 linh kiện phần cứng độc lập trên Phao ESP32-S3 (Tuyệt đối không gộp ảo!)
@@ -877,6 +886,57 @@ struct RtcaSensorGuard {
     return median;
   }
 
+  // Lọc RTCA thích nghi theo vận tốc thực tế: khi phao đứng yên giảm alpha để cân chỉnh kỹ hơn; khi đang chạy tăng ngưỡng chống sóng
+  float pushAndEvaluateAdaptive(float rawVal, float instDeltaThresh, float cumThresh,
+                                  float speedKmh, int absMotorPwm, uint8_t minStreak = 3) {
+    if (isnan(rawVal) || isinf(rawVal)) return baselineEma;
+    ring[writeIdx] = rawVal;
+    writeIdx = (uint8_t)((writeIdx + 1) % 5);
+    if (count < 5) count++;
+
+    float sorted[5];
+    for (uint8_t i = 0; i < count; i++) sorted[i] = ring[i];
+    for (uint8_t i = 1; i < count; i++) {
+      float k = sorted[i];
+      int j = (int)i - 1;
+      while (j >= 0 && sorted[j] > k) {
+        sorted[j + 1] = sorted[j];
+        j--;
+      }
+      sorted[j + 1] = k;
+    }
+    float median = sorted[count / 2];
+
+    if (!baseInit) {
+      baselineEma = median;
+      baseInit = true;
+      cumScore = 0.0f;
+      streak = 0;
+      confirmed = false;
+      return median;
+    }
+
+    bool stationary = (speedKmh < 0.35f && absMotorPwm < 20);
+    float alpha = stationary ? 0.22f : 0.06f;
+    float effDelta = stationary ? instDeltaThresh : (instDeltaThresh * 1.25f);
+    float diff = fabsf(median - baselineEma);
+    if (diff >= effDelta) {
+      streak = (uint8_t)min<int>(255, (int)streak + 1);
+      cumScore += diff;
+      if (streak >= minStreak && cumScore >= cumThresh) {
+        confirmed = true;
+      }
+    } else {
+      baselineEma = baselineEma * (1.0f - alpha) + median * alpha;
+      cumScore = max(0.0f, cumScore * 0.45f - 0.1f);
+      if (streak > 0) streak--;
+      if (streak == 0 && cumScore < (cumThresh * 0.3f)) {
+        confirmed = false;
+      }
+    }
+    return median;
+  }
+
   void reset() {
     count = 0;
     writeIdx = 0;
@@ -939,3 +999,157 @@ struct CoulombCounter {
     estRemainMin = constrain((int)(((remainingMah / 1000.0f) / max(0.15f, avgLoadAmp)) * 60.0f + 0.5f), 0, 1440);
   }
 };
+
+// =========================================================================
+// 6. HIỆU CHUẨN PH ĐA ĐIỂM BẬC HAI + BÙ NERNST + CHẨN ĐOÁN LÃO HÓA ĐIỆN CỰC
+// =========================================================================
+inline float calcNernstSlopeMvPerPh(float tempC) {
+  float t = isfinite(tempC) ? constrain(tempC, 0.0f, 60.0f) : 25.0f;
+  return 59.16f * ((t + 273.15f) / 298.15f);
+}
+
+inline float evalPh3PointQuadraticNernst(float mv, float v401, float v686, float v918,
+                                         float tempC, float calTempC = 25.0f) {
+  if (!isfinite(mv)) return 7.0f;
+  // Bù nhiệt độ theo phương trình Nernst quanh điểm đẳng thế v686 (~pH 6.86)
+  float tNow = (isfinite(tempC) && tempC > 0.1f && tempC < 60.0f) ? tempC : calTempC;
+  float nernstRatio = calcNernstSlopeMvPerPh(calTempC) / max(40.0f, calcNernstSlopeMvPerPh(tNow));
+  float mvComp = v686 + (mv - v686) * nernstRatio;
+
+  bool monotonicDec = (v401 > v686 + 25.0f) && (v686 > v918 + 25.0f);
+  bool monotonicInc = (v401 + 25.0f < v686) && (v686 + 25.0f < v918);
+  if (!monotonicDec && !monotonicInc) {
+    float slope = -59.16f;
+    return constrain(6.86f + (mvComp - v686) / slope, 0.0f, 14.0f);
+  }
+
+  // Nội suy Lagrange bậc 2 qua 3 điểm (v401, 4.01), (v686, 6.86), (v918, 9.18)
+  float d01 = (v401 - v686) * (v401 - v918);
+  float d12 = (v686 - v401) * (v686 - v918);
+  float d20 = (v918 - v401) * (v918 - v686);
+  if (fabsf(d01) < 1e-3f || fabsf(d12) < 1e-3f || fabsf(d20) < 1e-3f) {
+    return 6.86f;
+  }
+  float l0 = ((mvComp - v686) * (mvComp - v918)) / d01;
+  float l1 = ((mvComp - v401) * (mvComp - v918)) / d12;
+  float l2 = ((mvComp - v401) * (mvComp - v686)) / d20;
+  float phVal = 4.01f * l0 + 6.86f * l1 + 9.18f * l2;
+  return constrain(phVal, 0.0f, 14.0f);
+}
+
+struct PhElectrodeHealth {
+  float slopePct;
+  float zeroOffsetMv;
+  bool  agingWarn;
+};
+
+inline PhElectrodeHealth diagnosePhElectrode(float v401, float v686, float v918, float tempC = 25.0f) {
+  float ideal = calcNernstSlopeMvPerPh(tempC);
+  float spanMv = fabsf(v401 - v918);
+  float obsSlope = spanMv / 5.17f; // 9.18 - 4.01 = 5.17 pH units
+  float slopePct = constrain((obsSlope / max(40.0f, ideal)) * 100.0f, 0.0f, 130.0f);
+  float offsetMv = v686 - 2500.0f; // Điểm trung tính chuẩn ~2500mV trên module PH-4502C
+  bool warn = (slopePct < 85.0f || fabsf(offsetMv) > 55.0f);
+  return { slopePct, offsetMv, warn };
+}
+
+// =========================================================================
+// 7. PHÁT HIỆN ĐẢO TẦNG NHIỆT & THIẾU OXY ĐÁY (STRATIFICATION ANOMALY)
+// =========================================================================
+struct StratificationDiag {
+  bool  valid;
+  bool  thermalInversion;
+  bool  benthicHypoxia;
+  float deltaTempBotSurf;
+  float deltaPhBotSurf;
+};
+
+inline StratificationDiag evaluateStratificationProfile(const WaterLayerSample &surf,
+                                                        const WaterLayerSample &mid,
+                                                        const WaterLayerSample &bot) {
+  (void)mid;
+  StratificationDiag out = {false, false, false, 0.0f, 0.0f};
+  if (!surf.valid || !bot.valid) return out;
+  out.valid = true;
+  out.deltaTempBotSurf = bot.temp - surf.temp;
+  out.deltaPhBotSurf   = bot.ph - surf.ph;
+  // Đảo tầng nhiệt (đáy ấm hơn mặt >1.5°C) hoặc chênh nhiệt độ tầng cực đoan (>4.5°C)
+  out.thermalInversion = (out.deltaTempBotSurf > 1.5f) || (fabsf(out.deltaTempBotSurf) > 4.5f);
+  out.benthicHypoxia   = (bot.doMgL > 0.1f && bot.doMgL < 4.0f);
+  return out;
+}
+
+// =========================================================================
+// 8. GÓI TIN NHỊ PHÂN LORA SIÊU TINH GỌN < 90 BYTE (BINARY TELEMETRY V5 - 86B)
+// =========================================================================
+#define BINARY_TELE_MAGIC   0xA5
+#define BINARY_TELE_VERSION 0x05
+
+#pragma pack(push, 1)
+struct UsvBinaryTelemetryV5 {
+  uint8_t  magic;         // 0xA5
+  uint8_t  version;       // 0x05
+  uint32_t seq;
+  int32_t  lat1e5;        // lat * 100000
+  int32_t  lng1e5;        // lng * 100000
+  uint16_t ph_x100;
+  uint16_t tds_ppm;
+  uint16_t ntu_x10;
+  int16_t  temp_x10;
+  int16_t  amp_x100;
+  uint16_t bat_x100;
+  uint16_t do_x100;
+  int16_t  roll_x10;
+  int16_t  pitch_x10;
+  uint16_t hdg_x10;
+  uint16_t depth_cm;
+  int16_t  mpuT_x10;
+  uint16_t ec_uScm;
+  int16_t  s3ChipT_x10;
+  uint16_t spd_x100;
+  int16_t  alt_x10;
+  uint16_t homed_x10;
+  uint16_t tgtHdg_x10;
+  uint16_t dist_cm;
+  uint16_t distL_cm;
+  uint16_t distR_cm;
+  uint16_t solv_x100;
+  uint16_t bstv_x100;
+  int16_t  solw_x10;
+  uint16_t hw_mask;
+  uint16_t flags2;
+  uint16_t s3_bflags;
+  uint16_t bat_mv;
+  uint8_t  stage;
+  uint8_t  alerts;
+  uint8_t  wqi;
+  uint8_t  sats;
+  uint8_t  pwrst;
+  uint8_t  adcFault;
+  uint8_t  ct_bits;       // bit0=ct1, bit1=ct2, bit2=drActive, bit3=hasThermal
+  uint8_t  s3_heap_kb;
+  uint8_t  phSlopePct;    // 0..130% sức khỏe điện cực pH
+  int16_t  thermalMax_x10;// Nhiệt độ đỉnh từ Camera nhiệt AMG8833/OV2640 (°C * 10)
+  uint32_t hmac32;        // HMAC-32 trên các byte [0..offsetof(hmac32)-1]
+  uint8_t  crc8;          // Keyed CRC-8 trên [0..sizeof-2]
+};
+#pragma pack(pop)
+
+static_assert(sizeof(UsvBinaryTelemetryV5) == 86, "UsvBinaryTelemetryV5 must be exact 86 bytes (< 90B)");
+
+inline void signBinaryTelemetryV5(UsvBinaryTelemetryV5 &pkt) {
+  pkt.magic   = BINARY_TELE_MAGIC;
+  pkt.version = BINARY_TELE_VERSION;
+  const uint8_t* raw = (const uint8_t*)&pkt;
+  pkt.hmac32 = chemHmac32((const char*)raw, offsetof(UsvBinaryTelemetryV5, hmac32));
+  pkt.crc8   = calcKeyedCRC8((const char*)raw, sizeof(UsvBinaryTelemetryV5) - 1);
+}
+
+inline bool verifyBinaryTelemetryV5(const UsvBinaryTelemetryV5 &pkt) {
+  if (pkt.magic != BINARY_TELE_MAGIC || pkt.version != BINARY_TELE_VERSION) return false;
+  const uint8_t* raw = (const uint8_t*)&pkt;
+  uint8_t expCrc = calcKeyedCRC8((const char*)raw, sizeof(UsvBinaryTelemetryV5) - 1);
+  if (expCrc != pkt.crc8) return false;
+  uint32_t expMac = chemHmac32((const char*)raw, offsetof(UsvBinaryTelemetryV5, hmac32));
+  return expMac == pkt.hmac32;
+}

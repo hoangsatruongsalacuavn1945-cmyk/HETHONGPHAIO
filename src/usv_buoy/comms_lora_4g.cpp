@@ -258,6 +258,28 @@ bool sendLoRaPacketSafe(const char* payload) {
   return true;
 }
 
+static bool sendLoRaRawBytesSafe(const uint8_t* data, size_t len) {
+  if (!loraReady || !data || len == 0 || len > LORA_PACKET_MAX_LEN) return false;
+  if (loraTxState == LORA_TX_IN_FLIGHT) return false;
+  if (sx1278ReadReg(0x12) & 0x40) return false;
+  if (isLoraChannelBusy()) {
+    loraLbtDeferCnt++;
+    return false;
+  }
+  if (!LoRa.beginPacket()) {
+    loraTxFailCnt++;
+    LoRa.receive();
+    return false;
+  }
+  LoRa.write(data, len);
+  sx1278WriteReg(0x12, 0x08);
+  LoRa.endPacket(true);
+  loraTxTimeoutMs = getLoraProfileDef(currentLoraProfile).txDoneTimeoutMs;
+  loraTxStartMs   = millis();
+  loraTxState     = LORA_TX_IN_FLIGHT;
+  return true;
+}
+
 void printLoraDiagnostics() {
   uint8_t ver  = sx1278ReadReg(0x42);
   uint8_t op   = sx1278ReadReg(0x01);
@@ -751,8 +773,13 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
       phRefVolt7 = lastRawPhVolt;
       phRefNeutralVal = targetPh;
       phCalibOffset = 0.0f;
+      phCalMv686 = lastRawPhVolt * 1000.0f;
+      phCalTempC = ds18b20Valid ? valTemp : 25.0f;
       nvsPrefs.putFloat("ph_v7", phRefVolt7);
       nvsPrefs.putFloat("ph_nval", phRefNeutralVal);
+      nvsPrefs.putFloat("ph_mv686", phCalMv686);
+      nvsPrefs.putFloat("ph_cal_t", phCalTempC);
+      if (phCalMv401 > 100.0f && phCalMv686 > 100.0f && phCalMv918 > 100.0f) ph3PtCalReady = true;
       if (phRefVolt7Init <= 0.1f) {
         phRefVolt7Init = phRefVolt7;
         nvsPrefs.putFloat("ph_v7_0", phRefVolt7Init);
@@ -771,7 +798,12 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
       float dPh = fabsf(phRefNeutralVal - targetPh);
       if (lastRawPhVolt > phRefVolt7 + 0.05f && dPh > 0.5f) {
         phSlopeVPerUnit = constrain((lastRawPhVolt - phRefVolt7) / dPh, 0.10f, 0.30f);
+        phCalMv401 = lastRawPhVolt * 1000.0f;
+        phCalTempC = ds18b20Valid ? valTemp : 25.0f;
         nvsPrefs.putFloat("ph_slp", phSlopeVPerUnit);
+        nvsPrefs.putFloat("ph_mv401", phCalMv401);
+        nvsPrefs.putFloat("ph_cal_t", phCalTempC);
+        if (phCalMv401 > 100.0f && phCalMv686 > 100.0f && phCalMv918 > 100.0f) ph3PtCalReady = true;
         if (phSlopeInit <= 0.05f) {
           phSlopeInit = phSlopeVPerUnit;
           nvsPrefs.putFloat("ph_slp_0", phSlopeInit);
@@ -792,7 +824,12 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
       float dPh = fabsf(targetPh - phRefNeutralVal);
       if (phRefVolt7 > lastRawPhVolt + 0.05f && dPh > 0.5f) {
         phSlopeAlk = constrain((phRefVolt7 - lastRawPhVolt) / dPh, 0.10f, 0.30f);
+        phCalMv918 = lastRawPhVolt * 1000.0f;
+        phCalTempC = ds18b20Valid ? valTemp : 25.0f;
         nvsPrefs.putFloat("ph_slp_a", phSlopeAlk);
+        nvsPrefs.putFloat("ph_mv918", phCalMv918);
+        nvsPrefs.putFloat("ph_cal_t", phCalTempC);
+        if (phCalMv401 > 100.0f && phCalMv686 > 100.0f && phCalMv918 > 100.0f) ph3PtCalReady = true;
         reqSaveNvsCalib = true;
         Serial.printf("[USV-CAL] Da hieu chuan pH kiem %.2f: AlkSlope=%.4f V/pH\n", targetPh, phSlopeAlk);
       } else {
@@ -956,6 +993,17 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
   } else if (w == WINCH_CMD_CAL_MAG_SPIN) {
     startCompassSpinCalib(12000UL);
     triggerSirenPattern(SIREN_PAT_ACK, 0, true);
+    w = 0;
+    applyMotion = false;
+  } else if (w == WINCH_CMD_REVERSE_DEBRIS) {
+    startReverseDebrisClear();
+    w = 0;
+    applyMotion = false;
+  } else if (w == WINCH_CMD_BINARY_TELE_MODE) {
+    usvBinaryTeleMode = (uint8_t)constrain(m, 0, 2);
+    triggerSirenPattern(SIREN_PAT_ACK, 0, true);
+    Serial.printf("[USV-LORA] Che do Telemetry: %u (0=CSV, 1=Dual CSV+Binary, 2=Binary 86B)\n",
+                  (unsigned int)usvBinaryTeleMode);
     w = 0;
     applyMotion = false;
   }
@@ -1130,8 +1178,134 @@ static size_t buildUsvTelemetryPacket(char* txBuf, size_t bufSize) {
   return (size_t)(len + 3);
 }
 
+bool sendBinaryTelemetryFrame() {
+  if (!loraReady) return false;
+  usvTxSeq++;
+
+  float ph, tds, ntu, temp, amp, bat, roll, pitch, hdg, doVal, mpuT, ecVal, depthM;
+  float solV, bstV, solW, sAmp, s3ChipT, thermMaxC, slopePct;
+  float distF, distL, distR;
+  uint8_t pwrSt;
+  double lat, lng;
+  uint8_t alerts;
+  uint16_t f2, hwMask;
+  int wqi;
+
+  portENTER_CRITICAL(&dataMux);
+  ph        = valPH;
+  tds       = valTDS;
+  ntu       = valNTU;
+  temp      = valTemp;
+  amp       = valAmp;
+  bat       = valVolt3S;
+  roll      = valRoll;
+  pitch     = valPitch;
+  hdg       = valHeading;
+  lat       = gpsLat;
+  lng       = gpsLng;
+  doVal     = valDO;
+  hwMask    = hwHealthMask;
+  alerts    = systemAlertFlags;
+  f2        = flags2;
+  wqi       = valWQI;
+  mpuT      = valMpuTemp;
+  ecVal     = valEC;
+  depthM    = winchDepthM;
+  s3ChipT   = valS3ChipTemp;
+  distF     = distFrontValid ? valDistFrontCm : 0.0f;
+  distL     = distLeftValid  ? valDistLeftCm  : 0.0f;
+  distR     = distRightValid ? valDistRightCm : 0.0f;
+  solV      = valSolarVolt;
+  bstV      = valBoostVolt;
+  solW      = valSolarWatt;
+  sAmp      = valSignedAmp;
+  pwrSt     = powerSystemState;
+  thermMaxC = thermalMaxC;
+  slopePct  = phElectrodeSlopePct;
+  portEXIT_CRITICAL(&dataMux);
+
+  uint16_t bFlags = (wifiOtaActive ? USV_BFLAG_WIFI_OTA_ON : 0U) |
+                    (obstacleAvoidEnabled ? USV_BFLAG_OBS_AVOID : 0U) |
+                    (solarEcoMode ? USV_BFLAG_SOLAR_ECO : 0U) |
+                    (leakAlertActive ? USV_BFLAG_LEAK_ALERT : 0U) |
+                    (camCutoffActive ? USV_BFLAG_CAM_CUTOFF : 0U) |
+                    (gridMissionActive ? USV_BFLAG_GRID_ACTIVE : 0U) |
+                    (hasBlackboxRecords() ? USV_BFLAG_BLACKBOX_PENDING : 0U) |
+                    (hasADS1115 ? USV_BFLAG_ADS1115_ACTIVE : 0U) |
+                    ((uint16_t)constrain(abs(curMotor), 0, 255) << 8);
+
+  uint8_t ctBits = (mudBottomLatched ? 0x01U : 0x00U) |
+                   ((digitalRead(PIN_CT2_TOP_HOME) == LOW || depthM <= 0.02f) ? 0x02U : 0x00U) |
+                   (drActive ? 0x04U : 0x00U) |
+                   (hasThermalCam ? 0x08U : 0x00U);
+
+  UsvBinaryTelemetryV5 pkt;
+  memset(&pkt, 0, sizeof(pkt));
+  pkt.seq            = usvTxSeq;
+  pkt.lat1e5         = (int32_t)llround(lat * 100000.0);
+  pkt.lng1e5         = (int32_t)llround(lng * 100000.0);
+  pkt.ph_x100        = (uint16_t)constrain((int)lroundf(ph * 100.0f), 0, 1400);
+  pkt.tds_ppm        = (uint16_t)constrain((int)lroundf(tds), 0, 65535);
+  pkt.ntu_x10        = (uint16_t)constrain((int)lroundf(ntu * 10.0f), 0, 65535);
+  pkt.temp_x10       = (int16_t)constrain((int)lroundf(temp * 10.0f), -400, 1200);
+  pkt.amp_x100       = (int16_t)constrain((int)lroundf(((sAmp != 0.0f) ? sAmp : amp) * 100.0f), -32000, 32000);
+  pkt.bat_x100       = (uint16_t)constrain((int)lroundf(bat * 100.0f), 0, 6000);
+  pkt.do_x100        = (uint16_t)constrain((int)lroundf(doVal * 100.0f), 0, 3000);
+  pkt.roll_x10       = (int16_t)constrain((int)lroundf(roll * 10.0f), -1800, 1800);
+  pkt.pitch_x10      = (int16_t)constrain((int)lroundf(pitch * 10.0f), -1800, 1800);
+  pkt.hdg_x10        = (uint16_t)constrain((int)lroundf(hdg * 10.0f), 0, 3600);
+  pkt.depth_cm       = (uint16_t)constrain((int)lroundf(depthM * 100.0f), 0, 10000);
+  pkt.mpuT_x10       = (int16_t)constrain((int)lroundf(mpuT * 10.0f), -400, 1200);
+  pkt.ec_uScm        = (uint16_t)constrain((int)lroundf(ecVal), 0, 65535);
+  pkt.s3ChipT_x10    = (int16_t)constrain((int)lroundf(s3ChipT * 10.0f), -400, 1500);
+  pkt.spd_x100       = (uint16_t)constrain((int)lroundf(gpsSpeedKmph * 100.0f), 0, 65535);
+  pkt.alt_x10        = (int16_t)constrain((int)lroundf(gpsAltM * 10.0f), -5000, 30000);
+  pkt.homed_x10      = (uint16_t)constrain((int)lroundf(homeDistanceM * 10.0f), 0, 65535);
+  pkt.tgtHdg_x10     = (uint16_t)constrain((int)lroundf(targetHeadingDeg * 10.0f), 0, 3600);
+  pkt.dist_cm        = (uint16_t)constrain((int)lroundf(distF), 0, 65535);
+  pkt.distL_cm       = (uint16_t)constrain((int)lroundf(distL), 0, 65535);
+  pkt.distR_cm       = (uint16_t)constrain((int)lroundf(distR), 0, 65535);
+  pkt.solv_x100      = (uint16_t)constrain((int)lroundf(solV * 100.0f), 0, 65535);
+  pkt.bstv_x100      = (uint16_t)constrain((int)lroundf(bstV * 100.0f), 0, 65535);
+  pkt.solw_x10       = (int16_t)constrain((int)lroundf(solW * 10.0f), -32000, 32000);
+  pkt.hw_mask        = hwMask;
+  pkt.flags2         = f2;
+  pkt.s3_bflags      = bFlags;
+  pkt.bat_mv         = diagBAT.mv;
+  pkt.stage          = (uint8_t)autoStage;
+  pkt.alerts         = alerts;
+  pkt.wqi            = (uint8_t)constrain(wqi, 0, 100);
+  pkt.sats           = gpsSats;
+  pkt.pwrst          = pwrSt;
+  pkt.adcFault       = (uint8_t)(adcFaultMask & 0xFFU);
+  pkt.ct_bits        = ctBits;
+  pkt.s3_heap_kb     = (uint8_t)constrain((int)(ESP.getFreeHeap() / 1024UL), 0, 255);
+  pkt.phSlopePct     = (uint8_t)constrain((int)lroundf(slopePct), 0, 130);
+  pkt.thermalMax_x10 = (int16_t)constrain((int)lroundf(thermMaxC * 10.0f), -400, 3000);
+
+  signBinaryTelemetryV5(pkt);
+  bool txOk = sendLoRaRawBytesSafe((const uint8_t*)&pkt, sizeof(pkt));
+  if (txOk) lastLoraTx = millis();
+  triggerLedFlash(0, 0, 50, 70);
+  Serial.printf("[USV-TX-BIN #%lu | 86B | WQI:%d | TX:%s]\n",
+                (unsigned long)usvTxSeq, wqi, txOk ? "QUEUED" : "DEFER");
+  return txOk;
+}
+
 void sendLoRaTelemetry() {
   if (!loraReady) return;
+  if (usvBinaryTeleMode == 2) {
+    sendBinaryTelemetryFrame();
+    return;
+  }
+  if (usvBinaryTeleMode == 1) {
+    static bool binInterleave = false;
+    binInterleave = !binInterleave;
+    if (binInterleave) {
+      sendBinaryTelemetryFrame();
+      return;
+    }
+  }
   char txBuf[LORA_PACKET_MAX_LEN];
   if (buildUsvTelemetryPacket(txBuf, sizeof(txBuf)) == 0) return;
 
@@ -1148,8 +1322,24 @@ void sendLoRaTelemetry() {
 
 void checkAndRecoverLoRa() {
   if (isLoraTxBusy()) return;
-  if (millis() - lastLoraHealthMs < 3000) return;
-  lastLoraHealthMs = millis();
+  unsigned long nowMs = millis();
+
+  // Hot-Plug LoRa: khi !loraReady, moi 8000ms kiem tra non-blocking RegVersion (0x42 == 0x12)
+  if (!loraReady) {
+    if (nowMs - lastLoraProbeMs >= 8000UL) {
+      lastLoraProbeMs = nowMs;
+      pinMode(LORA_NSS_PIN, OUTPUT);
+      digitalWrite(LORA_NSS_PIN, HIGH);
+      if (sx1278ReadReg(0x42) == 0x12) {
+        Serial.println(F("[USV-LORA-HOTPLUG] Phat hien SX1278 (0x12) moi cam -> Tu dong khoi tao LoRa!"));
+        initLoRaRadio(true);
+      }
+    }
+    return;
+  }
+
+  if (nowMs - lastLoraHealthMs < 3000) return;
+  lastLoraHealthMs = nowMs;
 
   uint8_t ver    = sx1278ReadReg(0x42);
   uint8_t opMode = sx1278ReadReg(0x01);
@@ -1171,6 +1361,7 @@ void checkAndRecoverLoRa() {
     }
     loraReady = false;
     loraTxFailCnt = 0;
+    lastLoraProbeMs = nowMs;
   }
 
   if (!loraReady) {
@@ -1191,7 +1382,6 @@ void checkAndRecoverLoRa() {
   }
 
   static unsigned long lastAutoDiagMs = 0;
-  unsigned long nowMs = millis();
   if (((nowMs < 60000UL || !loraReady) && (nowMs - lastAutoDiagMs >= 10000UL))) {
     lastAutoDiagMs = nowMs;
     printLoraDiagnostics();
@@ -2459,7 +2649,9 @@ void setupUsvWebRoutes() {
     char ssidEsc[80], reasonEsc[48];
     chemJsonEscapeInto(ssidEsc, sizeof(ssidEsc), usvStaSsid);
     chemJsonEscapeInto(reasonEsc, sizeof(reasonEsc), usvLastHandoverReason);
-    char json[1280];
+    float slopePctSnap = phElectrodeSlopePct;
+    float thermMaxSnap = thermalMaxC;
+    char json[1536];
     snprintf(
       json, sizeof(json),
       "{\"ok\":true,\"active_link\":\"%s\",\"trilink_mode\":%u,\"handover_cnt\":%lu,\"last_handover\":\"%s\","
@@ -2468,6 +2660,7 @@ void setupUsvWebRoutes() {
       "\"sim4g_online\":%s,\"sim4g_net\":%s,\"sim4g_turbo\":%s,\"sim4g_ok\":%lu,\"sim4g_fail\":%lu,\"sim4g_http\":%d,"
       "\"hw_mask\":%u,\"i2c_mask\":%u,\"adc_mv\":[%u,%u,%u,%u,%u],\"adc_fault\":%u,\"ads1115\":%d,"
       "\"ph_slope_acid\":%.4f,\"ph_slope_alk\":%.4f,\"ph_drift_mv\":%.1f,\"ph_drift_warn\":%s,\"rtca_anom\":%d,"
+      "\"phSlopePct\":%.1f,\"lakeMaxSafeDepthM\":%.2f,\"drActive\":%s,\"thermalMaxC\":%.1f,\"loraReady\":%s,\"binMode\":%u,"
       "\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.0f,\"temp\":%.1f,\"do\":%.2f,\"wqi\":%d,"
       "\"bat\":%.2f,\"soc_pct\":%d,\"mah_rem\":%.1f,\"min_rem\":%d,\"solar_v\":%.1f,\"solar_w\":%.1f,\"boost_v\":%.1f,\"power_state\":%u,"
       "\"leak\":%d,\"mot_l\":%d,\"mot_r\":%d,\"lidar_cm\":%.1f,\"dist_f\":%.1f,\"dist_l\":%.1f,\"dist_r\":%.1f,"
@@ -2483,6 +2676,7 @@ void setupUsvWebRoutes() {
       (unsigned int)diagPH.mv, (unsigned int)diagTDS.mv, (unsigned int)diagNTU.mv, (unsigned int)diagACS.mv, (unsigned int)diagBAT.mv,
       (unsigned int)adfM, hasADS1115 ? 1 : 0,
       slpAcid, slpAlk, driftMv, phDriftWarning ? "true" : "false", rtcaWaterAnomaly ? 1 : 0,
+      slopePctSnap, lakeMaxSafeDepthM, drActive ? "true" : "false", thermMaxSnap, loraReady ? "true" : "false", (unsigned int)usvBinaryTeleMode,
       ph, tds, ntu, temp, doVal, wqi,
       bat, coulombState.socPct, coulombState.remainingMah, coulombState.estRemainMin, solV, solW, bstV, (unsigned int)powerSystemState,
       leakAlertActive ? 1 : 0, curMotorL, curMotorR, lidarCm, dF, dL, dR,
@@ -2490,6 +2684,38 @@ void setupUsvWebRoutes() {
       chipT, (unsigned long)getCpuFrequencyMhz(), (unsigned long)(millis() / 1000UL),
       hasBlackboxRecords() ? "true" : "false"
     );
+    usvWebServer.send(200, "application/json", json);
+  });
+
+  usvWebServer.on("/api/thermal", HTTP_GET, []() {
+    float tMin = 0.0f, tMax = 0.0f, tAvg = 0.0f;
+    uint8_t hpPct = 0, kind = 0;
+    bool hasT = false;
+    float gridSnap[64] = {0};
+    portENTER_CRITICAL(&dataMux);
+    hasT  = hasThermalCam;
+    kind  = thermalSensorKind;
+    tMin  = thermalMinC;
+    tMax  = thermalMaxC;
+    tAvg  = thermalAvgC;
+    hpPct = thermalHotspotPct;
+    memcpy(gridSnap, thermalGrid8x8, sizeof(gridSnap));
+    portEXIT_CRITICAL(&dataMux);
+
+    const char* sName = (kind == 1) ? "AMG8833" : ((kind == 2) ? "MLX90640" : "NONE");
+    char json[896];
+    int pos = snprintf(
+      json, sizeof(json),
+      "{\"ok\":true,\"has_thermal\":%s,\"sensor\":\"%s\",\"rows\":8,\"cols\":8,"
+      "\"min_c\":%.2f,\"max_c\":%.2f,\"avg_c\":%.2f,\"hotspot_pct\":%u,\"grid\":[",
+      hasT ? "true" : "false", sName, tMin, tMax, tAvg, (unsigned int)hpPct
+    );
+    for (int i = 0; i < 64 && pos > 0 && pos + 16 < (int)sizeof(json); i++) {
+      pos += snprintf(json + pos, sizeof(json) - (size_t)pos, "%s%.2f", (i > 0) ? "," : "", gridSnap[i]);
+    }
+    if (pos > 0 && pos + 3 < (int)sizeof(json)) {
+      snprintf(json + pos, sizeof(json) - (size_t)pos, "]}");
+    }
     usvWebServer.send(200, "application/json", json);
   });
 

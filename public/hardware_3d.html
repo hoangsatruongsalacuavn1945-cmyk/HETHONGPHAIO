@@ -651,10 +651,10 @@
         registerPart('lora_ra02', {
           name: 'Module LoRa Ra-02 + Ăng-ten Mái Cao 433 MHz [Khu RF Trái]',
           category: 'existing',
-          pins: 'NSS=15, SCK=11, MISO=13, MOSI=14, RST=21, DIO0=-1 (SPI Polling)',
+          pins: 'NSS=15, SCK=11, MISO=13, MOSI=14, RST=21, DIO0=-1 (SPI Polling • Hot-Plug RegVersion 0x42)',
           power: '3.3V sạch (tối đa +20 dBm PA_BOOST)',
-          desc: 'Module đặt tại dải RF sạch bên trái tách xa dòng xung động cơ; ăng-ten roi đưa lên đỉnh trụ sau-trái vượt cao hơn tấm pin mặt trời để phát sóng 360° không bị khung nhôm che chắn.',
-          note: 'Cáp đồng trục mảnh nối từ cổng SMA trong hộp ra trụ mái sau-trái.'
+          desc: 'Module đặt tại dải RF sạch bên trái tách xa dòng xung động cơ; hỗ trợ Hot-Plug tự dò RegVersion 0x42 (chỉ bật LoRa khi cắm module) và truyền khung nhị phân 86-byte UsvBinaryTelemetryV5 (<35ms, CRC8 + HMAC32). Ăng-ten roi đưa lên đỉnh trụ sau-trái vượt cao hơn tấm pin mặt trời để phát sóng 360°.',
+          note: 'Cáp đồng trục mảnh nối từ cổng SMA trong hộp ra trụ mái sau-trái; tương thích song song gói USV: text & BIN: 86B.'
         }, g, [-1.40, 1.25, -1.65], [2.6, 2.2, 2.6], [-0.9, 1.0, -0.3]);
       }
 
@@ -1153,9 +1153,33 @@
           category: 'existing',
           pins: 'XCLK=0, SIOD=26, SIOC=27, Flash=GPIO 4, cắt nguồn PIN_CAM_PWR_EN',
           power: '5V / 2A riêng + tụ 1000µF chống Brownout',
-          desc: 'Nâng lên độ cao thoáng ngay trục giữa mũi và nghiêng nhẹ xuống mặt nước để tránh nước bắn vào ống kính, cho góc nhìn đối xứng phục vụ OmniVision AI nhận diện người gặp nạn.',
-          note: 'Tự ngắt nguồn qua MOSFET ở dải sau-trái khi pin xuống dưới 30% SOC.'
+          desc: 'Nâng lên độ cao thoáng ngay trục giữa mũi và nghiêng nhẹ xuống mặt nước để tránh nước bắn vào ống kính. Hỗ trợ endpoint /thumb (snapshot tiết kiệm băng thông), /thermal (overlay bản đồ nhiệt), và bộ lọc WebGL Digital CPL Polarizer khử lóa mặt nước cho OmniVision AI SAR.',
+          note: 'Tự ngắt nguồn qua MOSFET ở dải sau-trái khi pin xuống dưới 30% SOC; đồng trục với Camera Nhiệt IR để hòa trộn ảnh radiometric.'
         }, g, [0.0, 1.78, -3.20], [2.6, 1.8, 2.6], [0, 0.6, -0.7]);
+      }
+
+      // --- [NEW] Thermal IR Array Camera AMG8833 / MLX90640 (Bow Sensor Mast alongside ESP32-CAM) ---
+      {
+        const g = new THREE.Group();
+        addBox(g, 0.56, 0.05, 0.06, metalDark, 0.28, 1.62, -3.18); // Side cantilever bracket off bow sensor mast
+        const irHead = new THREE.Group();
+        irHead.position.set(0.52, 1.80, -3.20);
+        irHead.rotation.x = 0.16; // Co-aligned downward tilt with OV2640
+        addBox(irHead, 0.34, 0.30, 0.26, mat(0x0f172a, 0.32, 0.65), 0, 0, 0); // Dark anodized aluminum housing
+        addBox(irHead, 0.36, 0.04, 0.28, mat(0xf97316, 0.35, 0.45, { emissive: 0xea580c, emissiveIntensity: 0.28 }), 0, 0.16, 0); // Thermal accent bezel top
+        addCyl(irHead, 0.115, 0.12, 0.08, mat(0xf97316, 0.3, 0.55), 0, 0, -0.14, Math.PI / 2, 0, 0); // Outer thermal bezel ring
+        addCyl(irHead, 0.085, 0.085, 0.10, mat(0xd97706, 0.12, 0.92, { emissive: 0x92400e, emissiveIntensity: 0.22 }), 0, 0, -0.155, Math.PI / 2, 0, 0); // Golden Germanium IR lens aperture
+        addBox(irHead, 0.05, 0.05, 0.03, mat(0x22d3ee, 0.2, 0.2, { emissive: 0x06b6d4, emissiveIntensity: 0.6 }), 0.11, 0.09, -0.13); // Status LED
+        g.add(irHead);
+        scene.add(g);
+        registerPart('thermal_ir_cam', {
+          name: 'Camera Nhiệt IR Array AMG8833 / MLX90640 [Trục Mũi]',
+          category: 'new',
+          pins: 'I2C Bus chung ESP32-S3: SDA=GPIO 4, SCL=GPIO 5 • Auto-detect 0x69 (AMG8833 8×8) / 0x33 (MLX90640 32×24)',
+          power: '3.3V sạch (cảm biến IR thụ động 8–14 µm LWIR)',
+          desc: 'Gắn đồng trục ngay bên cạnh ESP32-CAM trên cột mũi để thực hiện hòa trộn ảnh nhiệt-quang học (OV2640 Radiometric Fusion). Tự động nhận diện địa chỉ I2C 0x69 hoặc 0x33, phát hiện thân nhiệt nạn nhân ban đêm / sương mù và điểm nóng động cơ, đồng bộ qua /thermal và trường thermal_max_c trong gói 86B.',
+          note: 'Vỏ nhôm anodized đen kết hợp thấu kính Germanium mạ vàng chống ăn mòn hơi nước mặn.'
+        }, g, [0.52, 1.80, -3.20], [2.4, 1.7, 2.5], [0.45, 0.6, -0.7]);
       }
 
       // --- [EXISTING] Tactical 120dB Siren (Front-Right Bow) + CO2 Rescue Buoy (Outer Right Wing) ---

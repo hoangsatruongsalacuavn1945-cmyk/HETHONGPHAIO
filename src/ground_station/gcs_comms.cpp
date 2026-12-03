@@ -232,8 +232,28 @@ void selectTFT() {
   digitalWrite(LORA_NSS_PIN, HIGH);
 }
 
-void selectLoRa() {
+void deselectTFT() {
   digitalWrite(TFT_CS_PIN, HIGH);
+}
+
+void selectLoRa() {
+  deselectTFT();
+}
+
+void gcsPushLog(const char* fmt, ...) {
+  if (!fmt) return;
+  char line[42];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  line[sizeof(line) - 1] = '\0';
+  portENTER_CRITICAL(&gcsDataMux);
+  for (int i = 0; i < 3; i++) {
+    memcpy(gcsSysLog[i], gcsSysLog[i + 1], sizeof(gcsSysLog[0]));
+  }
+  copyStringSafe(gcsSysLog[3], sizeof(gcsSysLog[3]), line);
+  portEXIT_CRITICAL(&gcsDataMux);
 }
 
 uint8_t sx1278ReadRegGCS(uint8_t addr) {
@@ -313,6 +333,7 @@ bool initGcsLoRa(bool isRecovery) {
     sx1278WriteRegGCS(0x12, 0xFF); // Xóa sạch cờ IRQ cũ
     LoRa.receive();                // Đưa thẳng vào chế độ thu liên tục MODE_RX_CONTINUOUS
     loraHardwareOk = true;
+    gcsLoraReady   = true;
     LoraProfileDef lpCur = getLoraProfileDef(gcsLoraProfile);
     if (isRecovery) {
       loraRecoveryCnt++;
@@ -326,7 +347,9 @@ bool initGcsLoRa(bool isRecovery) {
   }
 
   loraHardwareOk = false;
+  gcsLoraReady   = false;
   if (isRecovery) loraRecoveryCnt++;
+  else gcsPushLog("LoRa: CHO CAM MODULE (433MHz)");
   Serial.println(F("[GCS-ERR] Khong tim thay module LoRa tren Tram Bo (RegVersion != 0x12)!"));
   return false;
 }
@@ -384,10 +407,30 @@ bool sendGcsLoRaPacketSafe(const char* pkt) {
 void checkAndRecoverGcsLoRa() {
   static unsigned long recoverBackoffMs = 3000UL;
   static unsigned long nextRecoverMs    = 0;
+  static unsigned long lastHotplugProbeMs = 0;
   unsigned long now = millis();
+
+  if (!gcsLoraReady) {
+    if (now - lastHotplugProbeMs < 8000UL) return;
+    lastHotplugProbeMs = now;
+    deselectTFT(); // Giu TFT CS=5 HIGH truoc khi tham do SX1278 tren VSPI
+    uint8_t ver = sx1278ReadRegGCS(0x42);
+    if (ver == 0x12) {
+      if (initGcsLoRa(true)) {
+        gcsLoraReady = true;
+        recoverBackoffMs = 3000UL;
+        nextRecoverMs    = 0;
+        gcsPushLog("LoRa HotPlug: DA NHAN SX1278!");
+        showGcsToast("LORA HOTPLUG: DA NHAN SX1278!", C_MINT, 2500);
+      }
+    }
+    return;
+  }
+
   if (now - lastLoRaHealthMs < 3000UL) return;
   lastLoRaHealthMs = now;
 
+  deselectTFT();
   uint8_t ver    = sx1278ReadRegGCS(0x42);
   uint8_t opMode = sx1278ReadRegGCS(0x01);
   uint8_t syncW  = sx1278ReadRegGCS(0x39);
@@ -400,6 +443,9 @@ void checkAndRecoverGcsLoRa() {
       recoverBackoffMs = 3000UL;
       nextRecoverMs    = 0;
     } else {
+      gcsLoraReady = false;
+      lastHotplugProbeMs = now;
+      gcsPushLog("LoRa: MAT MODULE (CHO CAM)");
       nextRecoverMs    = now + recoverBackoffMs;
       recoverBackoffMs = min(30000UL, recoverBackoffMs * 2UL);
     }
@@ -1843,6 +1889,7 @@ void executeGcsMenuItem(int idx) {
       autoModeRequested = false;
       queueSpecialCmd("CMD:0,90,8");
       showGcsToast("E-STOP PHANH KHAN CAP!", C_CORAL, 2500);
+      gcsPushLog("E-STOP PHANH KHAN CAP!");
       Serial.println(F("[GCS-MENU] E-STOP PHANH KHAN CAP (CMD:0,90,8)"));
       break;
     }
@@ -1856,8 +1903,7 @@ void executeGcsMenuItem(int idx) {
       Serial.printf("[GCS-MENU] SIM 4G Turbo -> %s (%s)\n", gcsSim4gTurboRequested ? "BAT" : "TAT", c);
       break;
     }
-    case 17: // Toggle Tri-Link Auto vs LoRa Only
-    default: {
+    case 17: { // Toggle Tri-Link Auto vs LoRa Only
       gcsTriLinkMode = (gcsTriLinkMode == TRILINK_LORA_ONLY) ? TRILINK_AUTO : TRILINK_LORA_ONLY;
       char c[28];
       snprintf(c, sizeof(c), "CMD:%d,90,%d", (int)gcsTriLinkMode, (int)WINCH_CMD_WIFI_LINK_MODE);
@@ -1865,6 +1911,28 @@ void executeGcsMenuItem(int idx) {
       showGcsToast((gcsTriLinkMode == TRILINK_AUTO) ? "TRI-LINK: AUTO WIFI/RF/4G" : "TRI-LINK: CHI LORA/4G",
                    (gcsTriLinkMode == TRILINK_AUTO) ? C_MINT : C_AMBER);
       Serial.printf("[GCS-MENU] Tri-Link Mode -> %d (%s)\n", (int)gcsTriLinkMode, c);
+      break;
+    }
+    case 18: { // 19. Go Rac Chan Vit (WINCH_CMD_REVERSE_DEBRIS = 40)
+      char c[28];
+      snprintf(c, sizeof(c), "CMD:0,90,%d", (int)WINCH_CMD_REVERSE_DEBRIS);
+      queueSpecialCmd(c);
+      showGcsToast("MENU: GO RAC CHAN VIT!", C_AMBER);
+      gcsPushLog("MENU: Go rac chan vit (CMD40)");
+      Serial.printf("[GCS-MENU] Go rac chan vit (%s)\n", c);
+      break;
+    }
+    case 19:
+    default: { // 20. LoRa Binary 80B (WINCH_CMD_BINARY_TELE_MODE = 41)
+      gcsBinTeleModeReq = (uint8_t)((gcsBinTeleModeReq + 1) % 3);
+      char c[28];
+      snprintf(c, sizeof(c), "CMD:%u,90,%d", (unsigned int)gcsBinTeleModeReq, (int)WINCH_CMD_BINARY_TELE_MODE);
+      queueSpecialCmd(c);
+      static const char* BIN_NAMES[3] = {"CSV", "DUAL", "BIN86"};
+      snprintf(msg, sizeof(msg), "MENU: LORA %s (M%u)", BIN_NAMES[gcsBinTeleModeReq], (unsigned int)gcsBinTeleModeReq);
+      showGcsToast(msg, C_AQUA);
+      gcsPushLog("MENU: LoRa mode -> %s", BIN_NAMES[gcsBinTeleModeReq]);
+      Serial.printf("[GCS-MENU] %s (%s)\n", msg, c);
       break;
     }
   }

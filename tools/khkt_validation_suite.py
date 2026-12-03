@@ -620,6 +620,110 @@ def export_plots(results: dict, plot_dir: str) -> list:
     return exported
 
 
+def calc_mean_median_sd(values: list) -> dict:
+    """Compute sample count, mean, median, standard deviation, min, and max."""
+    clean = [v for v in (_to_float(x) for x in (values or [])) if v is not None]
+    if not clean:
+        return {"count": 0, "mean": 0.0, "median": 0.0, "sd": 0.0, "min": 0.0, "max": 0.0}
+    mean_v, sd_v = _mean_std(clean)
+    return {
+        "count": len(clean),
+        "mean": round(mean_v, 4),
+        "median": round(_percentile(clean, 50.0), 4),
+        "sd": round(sd_v, 4),
+        "min": round(min(clean), 4),
+        "max": round(max(clean), 4),
+    }
+
+
+def calc_r2_and_rmse(y_true: list, y_pred: list) -> dict:
+    """Compute coefficient of determination (R^2), RMSE, and MAE between paired arrays."""
+    yt = []
+    yp = []
+    for a, b in zip(y_true or [], y_pred or []):
+        fa = _to_float(a)
+        fb = _to_float(b)
+        if fa is not None and fb is not None:
+            yt.append(fa)
+            yp.append(fb)
+    n = len(yt)
+    if n == 0:
+        return {"n": 0, "r2": 0.0, "rmse": 0.0, "mae": 0.0}
+    errs = [a - b for a, b in zip(yt, yp)]
+    ss_res = sum(e * e for e in errs)
+    mean_y = sum(yt) / n
+    ss_tot = sum((a - mean_y) ** 2 for a in yt)
+    r2 = (1.0 - (ss_res / ss_tot)) if ss_tot > 1e-12 else (1.0 if ss_res <= 1e-12 else 0.0)
+    rmse = math.sqrt(ss_res / n)
+    mae = sum(abs(e) for e in errs) / n
+    return {
+        "n": n,
+        "r2": round(r2, 4),
+        "rmse": round(rmse, 4),
+        "mae": round(mae, 4),
+    }
+
+
+def build_tn1_tn6_benchmark_plan() -> list:
+    """Return structured TN1..TN6 field validation experiment plan aligned with CSV templates."""
+    return [
+        {
+            "id": "TN1",
+            "title": "Kiểm chứng Virtual DO (Định luật Henry bù độ mặn & độ đục)",
+            "suite": "virtual_do",
+            "template": "01_virtual_do_validation.csv",
+            "metrics": ["r2", "rmse", "mae", "bias"],
+            "acceptance_criteria": "R^2 >= 0.90, RMSE <= 0.60 mg/L so với máy đo DO quang học",
+            "sample_size_target": 30,
+        },
+        {
+            "id": "TN2",
+            "title": "Đánh giá thuật toán RTCA loại xung bọt khí & nhiễu cảm biến",
+            "suite": "rtca",
+            "template": "02_rtca_raw_labeled.csv",
+            "metrics": ["f1", "precision", "recall", "fpr"],
+            "acceptance_criteria": "FPR <= 2.0%, F1 >= 0.90 trên tập bọt khí/bất thường",
+            "sample_size_target": 120,
+        },
+        {
+            "id": "TN3",
+            "title": "Đo giảm nhiễu Ground-Loop khi cách ly TDS MUX & ADS1115",
+            "suite": "ground_loop",
+            "template": "03_ground_loop_3modes.csv",
+            "metrics": ["drift_reduction_pct", "tds_off_mean", "tds_mux_ads1115_mean"],
+            "acceptance_criteria": "Giảm trôi pH >= 85% so với kích thích TDS liên tục",
+            "sample_size_target": 60,
+        },
+        {
+            "id": "TN4",
+            "title": "Khảo sát cự ly RF LoRa ADR & thời gian chuyển mạch Tri-Link sang 4G",
+            "suite": "lora_rf",
+            "template": "04_lora_rf_distance.csv",
+            "metrics": ["pdr_pct", "mean_rssi_dbm", "mean_snr_db", "switch_delay_stats"],
+            "acceptance_criteria": "PDR >= 90% tại 500m, độ trễ chuyển mạch LoRa->4G < 6000 ms",
+            "sample_size_target": 10,
+        },
+        {
+            "id": "TN5",
+            "title": "Đánh giá nhận diện nạn nhân SAR Omni-Vision (Day/Glare/Turbid)",
+            "suite": "vision",
+            "template": "05_water_vision_eval.csv",
+            "metrics": ["precision", "recall", "f1", "e2e_avg_ms", "e2e_max_ms"],
+            "acceptance_criteria": "F1 >= 0.85, độ trễ suy luận E2E trung bình <= 180 ms",
+            "sample_size_target": 50,
+        },
+        {
+            "id": "TN6",
+            "title": "Cân bằng năng lượng INA219 Pin 3S + Sạc Solar MPPT",
+            "suite": "energy",
+            "template": "06_ina219_energy_profile.csv",
+            "metrics": ["avg_system_w", "autonomy_hours", "solar_assisted_hours"],
+            "acceptance_criteria": "Thời gian tự hành >= 6.0 giờ, Solar kéo dài >= 25% thời lượng",
+            "sample_size_target": 18,
+        },
+    ]
+
+
 def run_self_test() -> bool:
     """Run deterministic synthetic sanity checks across all 6 analyzers."""
     print("[SYNTHETIC SELF-TEST — NOT FIELD DATA] Running KHKT validation suite checks...")
