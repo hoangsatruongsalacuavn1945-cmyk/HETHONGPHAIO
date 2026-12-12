@@ -23,6 +23,20 @@ BINARY_TELE_MAGIC = 0xA5
 BINARY_TELE_VERSION = 0x05
 BINARY_TELE_FMT = "<BBIiiHHHhhHHhhHHhHhHhHHHHHHHhHHHHBBBBBBBBBhIB"
 BINARY_TELE_STRUCT = struct.Struct(BINARY_TELE_FMT)
+WINCH_CMD_MAX = 42
+
+CAM_TFT_W = 108
+CAM_TFT_H = 72
+CAM_TFT_HDR_MAGIC = b"CAM5"
+CAM_TFT_HDR_STRUCT = struct.Struct("<4s11BB")
+CAM_AI_LABELS = {
+    0: "NUOC SACH",
+    1: "TAO NO HOA",
+    2: "DUC BUN",
+    3: "VANG DAU/RAC",
+    4: "THIEU SANG",
+    5: "NGUOI (SAR)",
+}
 
 FIELDS = [
     "ph", "tds", "ntu", "temp", "amp", "bat", "roll", "ct1", "ct2", "pitch",
@@ -36,7 +50,7 @@ FIELDS = [
 HW_NAMES = [
     "DS18B20", "pH", "TDS", "NTU", "ACS712", "Pin3S",
     "MPU6050", "GY271", "LoRa", "SIM4G", "GPS",
-    "Sonar", "Solar", "Boost",
+    "Sonar", "Solar", "Boost", "DHT11", "LiDAR",
 ]
 
 FLAG2_TEXT = [
@@ -389,7 +403,7 @@ def evaluate_qcvn_status(ph: float, tds: float, ntu: float, temp: float, do_val:
 
 
 def hw_summary(mask):
-    """Decode 14-bit hardware health bitmask."""
+    """Decode 16-bit hardware health bitmask."""
     if mask is None:
         return "HW: ?", 0, []
     ok = [HW_NAMES[i] for i in range(len(HW_NAMES)) if mask & (1 << i)]
@@ -466,28 +480,53 @@ def load_or_create_local_admin_token(cfg_path: str) -> str:
         return token
 
 
+_csv_rotate_lock = threading.Lock()
+
+
 def rotate_csv_if_needed(csv_path: str, max_bytes: int = 10 * 1024 * 1024, backups: int = 3):
-    """Rotate CSV file when it exceeds max_bytes."""
+    """Rotate CSV file when it exceeds max_bytes, resilient to Windows concurrent file locks."""
     if not csv_path or not os.path.exists(csv_path):
         return
-    try:
-        if os.path.getsize(csv_path) < max_bytes:
-            return
-        for idx in range(backups, 0, -1):
-            src = f"{csv_path}.{idx - 1}" if idx > 1 else csv_path
-            dst = f"{csv_path}.{idx}"
-            if os.path.exists(src):
-                if os.path.exists(dst):
+    with _csv_rotate_lock:
+        try:
+            if not os.path.exists(csv_path) or os.path.getsize(csv_path) < max_bytes:
+                return
+            for idx in range(backups, 0, -1):
+                src = f"{csv_path}.{idx - 1}" if idx > 1 else csv_path
+                dst = f"{csv_path}.{idx}"
+                if not os.path.exists(src):
+                    continue
+                replaced = False
+                for attempt in range(3):
                     try:
-                        os.remove(dst)
+                        os.replace(src, dst)
+                        replaced = True
+                        break
+                    except OSError:
+                        if os.path.exists(dst):
+                            try:
+                                os.remove(dst)
+                            except OSError:
+                                pass
+                        if attempt < 2:
+                            time.sleep(0.02)
+                if not replaced and idx == 1:
+                    fallback_dst = f"{csv_path}.{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}.bak"
+                    try:
+                        os.replace(src, fallback_dst)
                     except OSError:
                         pass
-                try:
-                    os.replace(src, dst)
-                except OSError:
-                    pass
-    except OSError:
-        pass
+        except OSError:
+            pass
+
+
+def sanitize_csv_cell(val):
+    """Neutralize spreadsheet formula injection characters (=, +, -, @, tab, CR, LF) in strings."""
+    if isinstance(val, str) and val:
+        stripped = val.lstrip(" \t\r\n")
+        if val[0] in ("=", "+", "-", "@", "\t", "\r", "\n") or (stripped and stripped[0] in ("=", "+", "-", "@")):
+            return "'" + val
+    return val
 
 
 def build_csv_row_from_dict(d: dict, src: str = "") -> list:
@@ -519,6 +558,15 @@ def build_csv_row_from_dict(d: dict, src: str = "") -> list:
     qcvn = evaluate_qcvn_status(ph, tds, ntu, temp, do_v, adf)
     now_str = d.get("time") or dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     dist_val = safe_float(d.get("dist"), -1.0)
+    if dist_val < 0.0:
+        pos_dists = [
+            v for v in (
+                safe_float(d.get("dist_f"), -1.0),
+                safe_float(d.get("dist_l", d.get("distL")), -1.0),
+                safe_float(d.get("dist_r", d.get("distR")), -1.0),
+            ) if v > 0.0
+        ]
+        dist_val = min(pos_dists) if pos_dists else -1.0
     solv = safe_float(d.get("solv"), 0.0)
     bstv = safe_float(d.get("bstv"), 0.0)
     solw = safe_float(d.get("solw"), 0.0)
@@ -552,8 +600,8 @@ def build_csv_row_from_dict(d: dict, src: str = "") -> list:
         f"HW: {ok_cnt}/{len(HW_NAMES)}",
         wqi,
         qcvn,
-        nguon,
-        d.get("fw") or FW_VERSION,
+        sanitize_csv_cell(nguon),
+        sanitize_csv_cell(d.get("fw") or FW_VERSION),
         f"{dist_val:.1f}",
         f"{solv:.2f}",
         f"{bstv:.2f}",
@@ -894,4 +942,74 @@ def diagnose_ph_electrode_health(v401_mv: float, v686_mv: float, v918_mv: float,
         "zero_offset_mv": round(zero_offset_mv, 2),
         "aging_warn": aging_warn,
         "status": "AGING_WARN" if aging_warn else "HEALTHY",
+    }
+
+
+def pack_cam_tft_hdr(
+    w: int = CAM_TFT_W,
+    h: int = CAM_TFT_H,
+    algae_pct: int = 0,
+    mud_pct: int = 0,
+    oil_pct: int = 0,
+    debris_pct: int = 0,
+    bright_pct: int = 0,
+    ai_class: int = 0,
+    flash_duty: int = 0,
+    fps_x10: int = 0,
+    flags: int = 0,
+) -> bytes:
+    """Pack 16-byte CamTftFrameHdr with magic 'CAM5' and keyed CRC-8."""
+    raw = bytearray(CAM_TFT_HDR_STRUCT.pack(
+        CAM_TFT_HDR_MAGIC,
+        safe_int(w, CAM_TFT_W, 0, 255),
+        safe_int(h, CAM_TFT_H, 0, 255),
+        safe_int(algae_pct, 0, 0, 100),
+        safe_int(mud_pct, 0, 0, 100),
+        safe_int(oil_pct, 0, 0, 100),
+        safe_int(debris_pct, 0, 0, 100),
+        safe_int(bright_pct, 0, 0, 100),
+        safe_int(ai_class, 0, 0, 255),
+        safe_int(flash_duty, 0, 0, 255),
+        safe_int(fps_x10, 0, 0, 255),
+        safe_int(flags, 0, 0, 255),
+        0,
+    ))
+    raw[15] = calc_keyed_crc8_bytes(bytes(raw[:15]))
+    return bytes(raw)
+
+
+def unpack_cam_tft_hdr(raw: bytes) -> dict | None:
+    """Validate and unpack 16-byte CamTftFrameHdr ('CAM5' magic + keyed CRC-8)."""
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        return None
+    buf = bytes(raw)
+    if len(buf) != CAM_TFT_HDR_STRUCT.size:
+        return None
+    if buf[:4] != CAM_TFT_HDR_MAGIC:
+        return None
+    if calc_keyed_crc8_bytes(buf[:15]) != buf[15]:
+        return None
+    (
+        magic, w, h, algae_pct, mud_pct, oil_pct, debris_pct,
+        bright_pct, ai_class, flash_duty, fps_x10, flags, crc8,
+    ) = CAM_TFT_HDR_STRUCT.unpack(buf)
+    return {
+        "magic": magic.decode("ascii", errors="replace"),
+        "w": int(w),
+        "h": int(h),
+        "algae_pct": int(algae_pct),
+        "mud_pct": int(mud_pct),
+        "oil_pct": int(oil_pct),
+        "debris_pct": int(debris_pct),
+        "bright_pct": int(bright_pct),
+        "ai_class": int(ai_class),
+        "label": CAM_AI_LABELS.get(int(ai_class), "NUOC SACH"),
+        "flash_duty": int(flash_duty),
+        "fps_x10": int(fps_x10),
+        "flags": int(flags),
+        "underwater": bool(flags & 0x01),
+        "auto_flash": bool(flags & 0x02),
+        "anomaly": bool(flags & 0x04),
+        "person_detected": bool(flags & 0x08) or (int(ai_class) == 5),
+        "crc8": int(crc8),
     }

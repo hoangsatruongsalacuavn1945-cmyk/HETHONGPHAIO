@@ -148,7 +148,9 @@
     camUrl: safeGetStorage('usv_cam_url', 'http://192.168.4.20:81/stream'),
     snapTimer: null,
     snapBusy: false,
+    snapPausedMode: null,
     simTimer: null,
+    simPaused: false,
     webcamStream: null,
     webcamRaf: 0,
     cocoModel: null,
@@ -169,6 +171,7 @@
     lastFrameArrivalPerfMs: 0,
     thermalTimer: null,
     thermalBusy: false,
+    thermalPaused: false,
     thermalData: null,
     lastSarSirenBeepTs: 0,
     audioCtx: null,
@@ -1194,6 +1197,7 @@
     cv.classList.remove('hidden');
     let failSeq = 0;
     let noCorsFallback = false;
+    let cloudProbeAttempted = false;
     const snapSrc = () => {
       if (useProxy && state.proxySupported !== false) {
         return '/api/cam_proxy?url=' + encodeURIComponent(url) + '&_t=' + Date.now();
@@ -1220,14 +1224,25 @@
           ' ESP32-CAM (' + url + ') — kiểm tra Wi-Fi & nguồn';
       }
       if (failSeq >= 2) {
+        if (!cloudProbeAttempted && isLocalGcsHost()) {
+          cloudProbeAttempted = true;
+          fetchWithTimeout('/api/cam/status', { credentials: 'same-origin' }, 1500)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((info) => {
+              if (info && info.online && state.modalOpen && state.sourceMode === 'esp32') {
+                startCloudPushFeed();
+              }
+            })
+            .catch(() => {});
+        }
         showAuthBanner(
-          'Không thể tải hình từ ESP32-CAM (' + url + '). Hãy kiểm tra nguồn/Wi-Fi ESP32-CAM, nhấn Thử lại, hoặc chọn Cam Laptop/USB / Mô phỏng AI.',
+          'Không thể tải hình từ ESP32-CAM (' + url + '). Hãy kiểm tra nguồn/Wi-Fi ESP32-CAM, nhấn Thử lại, hoặc chọn ☁️ Cam Server Push / Cam Laptop / Mô phỏng AI.',
           '📡 KHÔNG KẾT NỐI ĐƯỢC ESP32-CAM'
         );
       }
     };
     const pullFrame = () => {
-      if (!state.modalOpen || state.sourceMode !== 'esp32') return;
+      if (!state.modalOpen || state.sourceMode !== 'esp32' || document.hidden) return;
       if (state.snapBusy) return;
       state.snapBusy = true;
       const useRawImg = noCorsFallback;
@@ -1301,6 +1316,100 @@
     state.snapTimer = setInterval(pullFrame, state.snapshotPoll ? 220 : 120);
   }
 
+  async function startCloudPushFeed() {
+    stopAllStreams();
+    state.sourceMode = 'cloud_cam';
+    const cv = document.getElementById('omniVisionCanvas');
+    const st = document.getElementById('omniCamStatus');
+    if (!cv) return;
+    cv.classList.remove('hidden');
+    cv.style.display = 'block';
+    ensureCocoSsdLoaded();
+    if (st) st.textContent = 'Đang kiểm tra khung hình ESP32-CAM Push (/api/cam/latest.jpg)...';
+
+    const pullCloudFrame = () => {
+      if (!state.modalOpen || state.sourceMode !== 'cloud_cam' || document.hidden) return;
+      if (state.snapBusy) return;
+      state.snapBusy = true;
+      const loader = new Image();
+      state.activeSnapLoader = loader;
+      loader.crossOrigin = 'anonymous';
+      const wd = setTimeout(() => {
+        loader.onload = null;
+        loader.onerror = null;
+        loader.src = '';
+        if (state.activeSnapLoader === loader) state.activeSnapLoader = null;
+        state.snapBusy = false;
+      }, 2400);
+      loader.onload = () => {
+        clearTimeout(wd);
+        state.snapBusy = false;
+        if (state.activeSnapLoader === loader) state.activeSnapLoader = null;
+        if (!state.modalOpen || state.sourceMode !== 'cloud_cam') return;
+        state.lastFrameArrivalPerfMs = performance.now();
+        hideAuthBanner();
+        const ctx = cv.getContext('2d');
+        if (state.cplEnabled || state.thermalEnabled) {
+          if (!state.frameBufCanvas) {
+            state.frameBufCanvas = document.createElement('canvas');
+            state.frameBufCanvas.width = cv.width;
+            state.frameBufCanvas.height = cv.height;
+          }
+          const fCtx = state.frameBufCanvas.getContext('2d', { willReadFrequently: true });
+          fCtx.drawImage(loader, 0, 0, cv.width, cv.height);
+          ctx.clearRect(0, 0, cv.width, cv.height);
+          renderOmniGlOverlay(state.frameBufCanvas, ctx, cv.width, cv.height);
+          runOmniAnalysisOnCanvas(fCtx, cv.width, cv.height, 'ESP32-CAM CLOUD PUSH', ctx);
+          drawThermalHotspotReticle(ctx, cv.width, cv.height);
+        } else {
+          const glCv = document.getElementById('omniGlCanvas');
+          if (glCv) glCv.style.display = 'none';
+          ctx.drawImage(loader, 0, 0, cv.width, cv.height);
+          runOmniAnalysisOnCanvas(ctx, cv.width, cv.height, 'ESP32-CAM CLOUD PUSH');
+        }
+        if (st) st.textContent = 'ESP32-CAM Cloud Push LIVE (/api/cam/latest.jpg — cập nhật tự động)';
+      };
+      loader.onerror = () => {
+        clearTimeout(wd);
+        loader.onload = null;
+        loader.onerror = null;
+        if (state.activeSnapLoader === loader) state.activeSnapLoader = null;
+        state.snapBusy = false;
+        if (st && state.sourceMode === 'cloud_cam') {
+          st.textContent = 'Chờ ESP32-CAM đẩy ảnh lên /api/cam_upload (hiện chưa có khung hình mới)...';
+        }
+      };
+      loader.src = '/api/cam/latest.jpg?_t=' + Date.now();
+    };
+    pullCloudFrame();
+    state.snapTimer = setInterval(pullCloudFrame, 900);
+  }
+
+  function renderStandbyCanvas(title, subtitle) {
+    const img = document.getElementById('omniCamRawImg');
+    const cv = document.getElementById('omniVisionCanvas');
+    const glCv = document.getElementById('omniGlCanvas');
+    if (img) { img.style.display = 'none'; img.classList.add('hidden'); }
+    if (glCv) glCv.style.display = 'none';
+    if (!cv) return;
+    cv.style.display = 'block';
+    cv.classList.remove('hidden');
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.strokeStyle = 'rgba(56,189,248,0.25)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(12, 12, cv.width - 24, cv.height - 24);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 18px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText(title || 'CHỜ NGUỒN CAMERA ESP32-CAM', cv.width / 2, cv.height / 2 - 14);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '13px ui-sans-serif, system-ui, sans-serif';
+    ctx.fillText(subtitle || 'Chọn ☁️ Cam Server Push, Cam Laptop hoặc bấm 🎭 Mô Phỏng AI', cv.width / 2, cv.height / 2 + 16);
+  }
+
   async function applyEsp32CamUrl(url) {
     stopAllStreams();
     state.sourceMode = url ? 'esp32' : 'idle';
@@ -1308,17 +1417,22 @@
     const cv = document.getElementById('omniVisionCanvas');
     const st = document.getElementById('omniCamStatus');
     if (!url || !img || !cv) {
-      if (cv) { cv.style.display = 'block'; cv.classList.remove('hidden'); drawSimFrame(); }
-      if (st) st.textContent = 'Chưa đặt URL ESP32-CAM — chọn Cam Laptop hoặc Mô phỏng AI Đa Môi Trường';
+      renderStandbyCanvas('CHƯA CẤU HÌNH ESP32-CAM', 'Chọn ☁️ Cam Server Push, Cam Laptop hoặc bấm 🎭 Mô Phỏng AI');
+      if (st) st.textContent = 'Chưa đặt URL ESP32-CAM — chọn nguồn Camera hoặc bật Mô phỏng AI thủ công';
       return;
     }
 
     // Mixed Content guard on HTTPS non-local hosts (e.g. Firebase Hosting)
     const isHttpsNonLocal = Boolean(global.location && global.location.protocol === 'https:' && !isLocalGcsHost());
     if (isHttpsNonLocal && /^http:\/\//i.test(url)) {
-      if (st) st.textContent = 'Trang HTTPS Cloud không thể tải trực tiếp Camera HTTP nội bộ (' + url + '). Chuyển sang Mô phỏng AI hoặc dùng Webcam!';
-      notifyToast('Mixed Content: Mở qua Trạm Bờ GCS (http://localhost:8080) để xem ESP32-CAM LAN, hoặc dùng Webcam/Mô phỏng.', 'warning');
-      toggleSimulation(true);
+      state.sourceMode = 'idle';
+      renderStandbyCanvas('MIXED CONTENT: CAMERA HTTP NỘI BỘ', 'Mở qua Trạm Bờ GCS nội bộ, hoặc chọn Cam Laptop / 🎭 Mô Phỏng AI');
+      if (st) st.textContent = 'Trang HTTPS Cloud không thể tải trực tiếp Camera HTTP nội bộ (' + url + '). Hãy chọn Webcam hoặc bấm Mô phỏng AI.';
+      notifyToast('Mixed Content: Mở qua Trạm Bờ GCS (http://localhost:8080) để xem ESP32-CAM LAN, hoặc chọn Webcam / Mô phỏng AI.', 'warning');
+      showAuthBanner(
+        'Trang HTTPS Cloud không thể tải trực tiếp Camera HTTP nội bộ (' + url + '). Hãy mở qua Trạm Bờ GCS nội bộ hoặc chọn Cam Laptop / 🎭 Mô Phỏng AI.',
+        '🔒 CHỜ CHỌN NGUỒN CAMERA'
+      );
       return;
     }
 
@@ -1577,7 +1691,34 @@
   }
 
   async function sendCamHardwareCtrl(varName, val) {
+    const isDirectEspGcsAp = /^192\.168\.4\./.test(global.location.hostname || '') || (global.location.hostname || '').endsWith('.local');
     const base = deriveCamBaseUrl(state.camUrl);
+
+    if (isLocalGcsHost() && !isDirectEspGcsAp) {
+      try {
+        const res = await fetchWithTimeout('/api/cam_control', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ var: varName, val })
+        }, 3500);
+        if (res.status === 401 || res.status === 403) {
+          notifyToast('ESP32-CAM yêu cầu Token quản trị (X-GCS-Token) để chỉnh Flash/Chế độ.', 'warn');
+          return;
+        }
+        const j = await res.json().catch(() => ({}));
+        if (res.ok && j.ok !== false) {
+          notifyToast(`ESP32-CAM: ${varName}=${val}`, 'success');
+          return;
+        }
+        notifyToast(`ESP32-CAM ${varName}=${val}: ${j.err || ('HTTP ' + res.status)}`, 'warn');
+        return;
+      } catch (_) {
+        notifyToast('Không gửi được lệnh /api/cam_control tới Trạm Bờ GCS', 'warn');
+        return;
+      }
+    }
+
     if (!base) {
       notifyToast('Hãy nhập URL ESP32-CAM trước!', 'warn');
       return;
@@ -1621,6 +1762,10 @@
         body: JSON.stringify({ conf, lat, lng, drop: 1 })
       }, 3500);
       const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.status === 401 || res.status === 403) {
+        notifyToast(`Lỗi ${res.status}: Thiếu hoặc sai X-GCS-Token để nạp lưới khảo sát!`, 'error');
+        return false;
+      }
       if (res.ok && !ct.includes('text/html')) {
         notifyToast(fromAuto ? 'AI AUTO-SAR: Đã bung phao cứu sinh!' : 'Đã phát lệnh Cứu Hộ SOS + Bung Phao CO2!', 'success');
       } else {
@@ -1902,9 +2047,28 @@
     oCtx.restore();
   }
 
+  function disposeOmniGlResources() {
+    const gs = state.glCtxState;
+    if (gs && gs.gl && !gs.gl.isContextLost()) {
+      const g = gs.gl;
+      if (gs.videoTex) g.deleteTexture(gs.videoTex);
+      if (gs.thermalTex) g.deleteTexture(gs.thermalTex);
+      if (gs.vbo) g.deleteBuffer(gs.vbo);
+      if (gs.prog) g.deleteProgram(gs.prog);
+    }
+    state.glCtxState = null;
+  }
+
   function initOmniGlShader(glCanvas) {
     if (state.glCtxState && state.glCtxState.canvas === glCanvas && !state.glCtxState.gl.isContextLost()) {
       return state.glCtxState;
+    }
+    if (!glCanvas._omniGlLostBound) {
+      glCanvas._omniGlLostBound = true;
+      glCanvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        state.glCtxState = null;
+      }, false);
     }
     const gl = glCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: false }) ||
                glCanvas.getContext('experimental-webgl', { alpha: true, premultipliedAlpha: false });
@@ -1985,12 +2149,26 @@
     };
     const vs = compile(gl.VERTEX_SHADER, vsSrc);
     const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
-    if (!vs || !fs) return null;
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return null;
+    }
     const prog = gl.createProgram();
+    if (!prog) {
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return null;
+    }
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      return null;
+    }
 
     const vbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
@@ -2052,9 +2230,12 @@
     }
     if (state.thermalEnabled && state.thermalData) {
       const td = state.thermalData;
-      const tCanvas = document.createElement('canvas');
-      tCanvas.width = td.cols;
-      tCanvas.height = td.rows;
+      if (!state.thermal2dCanvas || state.thermal2dCanvas.width !== td.cols || state.thermal2dCanvas.height !== td.rows) {
+        state.thermal2dCanvas = document.createElement('canvas');
+        state.thermal2dCanvas.width = td.cols;
+        state.thermal2dCanvas.height = td.rows;
+      }
+      const tCanvas = state.thermal2dCanvas;
       const tctx = tCanvas.getContext('2d');
       const tImg = tctx.createImageData(td.cols, td.rows);
       const span = Math.max(0.5, td.max_c - td.min_c);
@@ -2158,6 +2339,7 @@
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
       <input id="omniCamUrlInp" type="url" placeholder="http://192.168.4.20:81/stream" style="flex:1;min-width:210px;padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#020617;color:#7dd3fc">
       <button type="button" id="omniBtnSaveUrl" style="background:#059669;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer">Lưu &amp; Xem ESP32-CAM</button>
+      <button type="button" id="omniBtnCloudCam" style="background:#0284c7;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer">☁️ Cam Server Push</button>
       <button type="button" id="omniBtnWebcam" style="background:#4f46e5;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer">📹 Cam Laptop/USB</button>
       <button type="button" id="omniBtnSim" style="background:#d97706;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer">🧪 Mô Phỏng AI</button>
     </div>
@@ -2274,6 +2456,7 @@
       await applyEsp32CamUrl(url);
       notifyToast(url ? 'Đã lưu URL ESP32-CAM' : 'Đã xóa URL Camera', 'success');
     };
+    document.getElementById('omniBtnCloudCam').onclick = () => startCloudPushFeed();
     document.getElementById('omniBtnWebcam').onclick = () => toggleWebcam(false);
     document.getElementById('omniBtnSim').onclick = () => toggleSimulation(false);
     document.getElementById('omniBtnPng').onclick = downloadCapturePng;
@@ -2376,28 +2559,33 @@
     ensureModalInjected();
     state.modalOpen = true;
     document.getElementById('omniVisionModal').style.display = 'block';
+    let cloudCamOnline = false;
     if (isLocalGcsHost()) {
-      try {
-        const res = await fetchWithTimeout('/api/cam_config', { credentials: 'same-origin', headers: buildAuthHeaders() }, 3500);
-        if (!state.modalOpen) return;
-        if (res.ok) {
-          const j = await res.json();
-          if (!state.modalOpen) return;
-          const srvUrl = (j && j.config && (j.config.stream_url || j.config.snapshot_url)) || (j && j.url) || '';
-          if (srvUrl) {
-            state.camUrl = String(srvUrl);
-            safeSetStorage('usv_cam_url', state.camUrl);
-          }
+      const [statusRes, cfgRes] = await Promise.all([
+        fetchWithTimeout('/api/cam/status', { credentials: 'same-origin' }, 2000).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetchWithTimeout('/api/cam_config', { credentials: 'same-origin', headers: buildAuthHeaders() }, 3000).then(r => r.ok ? r.json() : null).catch(() => null)
+      ]);
+      if (!state.modalOpen) return;
+      if (statusRes && statusRes.online) cloudCamOnline = true;
+      if (cfgRes) {
+        const srvUrl = (cfgRes.config && (cfgRes.config.stream_url || cfgRes.config.snapshot_url)) || cfgRes.url || '';
+        if (srvUrl) {
+          state.camUrl = String(srvUrl);
+          safeSetStorage('usv_cam_url', state.camUrl);
         }
-      } catch (_) {}
+      }
     }
     if (!state.modalOpen) return;
     const inp = document.getElementById('omniCamUrlInp');
     if (inp) inp.value = state.camUrl;
-    if (state.camUrl && state.sourceMode === 'idle') {
+    if (cloudCamOnline && state.sourceMode === 'idle') {
+      await startCloudPushFeed();
+    } else if (state.camUrl && state.sourceMode === 'idle') {
       await applyEsp32CamUrl(state.camUrl);
     } else if (state.sourceMode === 'idle') {
-      toggleSimulation(true);
+      renderStandbyCanvas('CHẾ ĐỘ CHỜ NGOẠI TUYẾN', 'Chọn ☁️ Cam Server Push, Cam Laptop hoặc bấm 🎭 Mô Phỏng AI');
+      const st = document.getElementById('omniCamStatus');
+      if (st) st.textContent = 'Chờ cấu hình Camera — Chọn nguồn trực tiếp hoặc bấm 🎭 Mô Phỏng AI để chạy thử nghiệm.';
     }
     if (state.thermalEnabled) startThermalPolling();
   }
@@ -2428,9 +2616,16 @@
     lastObstacleSnapMs = now;
     try {
       const snapUrl = state.camUrl ? deriveSnapshotUrl(state.camUrl) : '';
-      const fetchUrl = isLocalGcsHost()
-        ? '/api/cam_proxy'
-        : (snapUrl ? `${snapUrl}${snapUrl.includes('?') ? '&' : '?'}t=${now}` : '');
+      let fetchUrl = '';
+      if (isLocalGcsHost()) {
+        const hasTok = Boolean(buildAuthHeaders()['X-GCS-Token']);
+        const isAuthed = hasTok || (global.UsvCore && typeof global.UsvCore.checkGcsAuthStatus === 'function'
+          ? await global.UsvCore.checkGcsAuthStatus()
+          : false);
+        if (isAuthed) fetchUrl = '/api/cam_proxy';
+      } else if (snapUrl) {
+        fetchUrl = `${snapUrl}${snapUrl.includes('?') ? '&' : '?'}t=${now}`;
+      }
       if (fetchUrl) {
         const res = await fetchWithTimeout(fetchUrl, { credentials: 'same-origin', headers: buildAuthHeaders() }, 3500);
         if (res.ok) {
@@ -2491,6 +2686,10 @@
         body: JSON.stringify({ waypoints: wps, start: true })
       }, 3500);
       const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.status === 401 || res.status === 403) {
+        notifyToast(`Lỗi ${res.status}: Thiếu hoặc sai X-GCS-Token để nạp lưới khảo sát!`, 'error');
+        return false;
+      }
       if (res.ok && !ct.includes('text/html')) {
         const data = ct.includes('application/json') ? await res.json().catch(() => null) : null;
         const sentCount = (data && Number.isFinite(Number(data.count))) ? Number(data.count) : wps.length;
@@ -2500,6 +2699,61 @@
     } catch (_) {}
     notifyToast('Chỉ gửi lưới trực tiếp qua Trạm Bờ GCS Web Server (localhost:8080 hoặc 192.168.4.1)', 'warning');
     return false;
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (state.snapTimer) {
+          clearInterval(state.snapTimer);
+          state.snapTimer = null;
+          state.snapPausedMode = state.sourceMode;
+        }
+        if (state.simTimer) {
+          clearInterval(state.simTimer);
+          state.simTimer = null;
+          state.simPaused = true;
+        }
+        if (state.thermalTimer) {
+          clearInterval(state.thermalTimer);
+          state.thermalTimer = null;
+          state.thermalPaused = true;
+        }
+      } else if (state.modalOpen) {
+        if (state.thermalPaused && state.thermalEnabled) {
+          state.thermalPaused = false;
+          startThermalPolling();
+        }
+        if (state.simPaused && state.sourceMode === 'sim') {
+          state.simPaused = false;
+          state.simTimer = setInterval(drawSimFrame, 110);
+        }
+        if (state.snapPausedMode) {
+          const modeToResume = state.snapPausedMode;
+          state.snapPausedMode = null;
+          if (modeToResume === 'cloud_cam' && state.sourceMode === 'cloud_cam') {
+            startCloudPushFeed();
+          } else if (modeToResume === 'esp32' && state.sourceMode === 'esp32' && state.camUrl) {
+            applyEsp32CamUrl(state.camUrl);
+          }
+        }
+      }
+    });
+  }
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('pagehide', () => {
+      stopThermalPolling();
+      stopAllStreams();
+      disposeOmniGlResources();
+      if (state.audioCtx && typeof state.audioCtx.close === 'function') {
+        try { state.audioCtx.close(); } catch (_) {}
+        state.audioCtx = null;
+      }
+      if (state.lastObstacleSnap && state.lastObstacleSnap.url) {
+        try { URL.revokeObjectURL(state.lastObstacleSnap.url); } catch (_) {}
+        state.lastObstacleSnap = null;
+      }
+    });
   }
 
   global.OmniVisionAI = {

@@ -49,10 +49,9 @@
 | :--- | :--- | :---: | :--- | :--- |
 | **Màn hình TFT & LoRa SPI** | `TFT_CS_PIN` | `5` | SPI | Chọn chip màn hình màu 240×320 (bảng màu BGR565) |
 | | `LORA_NSS_PIN` / `RST` / `DIO0` | `15` / `16` / `17` | SPI + IRQ | Thu/phát LoRa 433 MHz Ra-02 đồng bộ với Phao |
-| **Joystick Analog Vô cấp** | `JOY1_VRY_PIN` / `JOY1_VRX_PIN` | `34` / `35` | ADC1 | Trục Tiến/Lùi (`-255..+255`) và Bẻ lái (`45°..135°`) |
-| | `JOY2_VRY_PIN` / `JOY1_SW_PIN` | `36` / `39` | ADC1 / INPUT | Tời phụ & nút nhấn đổi cấp số ECO/CRUISE/TURBO |
-| **7 Công tắc Gạt/Nhấn Cơ bản** | `SW1..SW7` | `32, 33, 25, 26, 27, 14, 13` | INPUT_PULLUP | Tiến, Lùi, Trái, Phải, Hạ tời, Thu Home, Đổi 7 trang TFT / Auto 3 tầng |
-| **4 Nút Tính năng Thông minh** | `BTN1..BTN4` | `0, 12, 21, 22` | INPUT_PULLUP | Neo ảo/Lưu Home (`0`), RTH/Khóa hướng (`12`), Auto 3 tầng/Cấp số (`21`), Né vật cản/Tare/Eco (`22`) |
+| **Joystick Analog Vô cấp** | `JOY1_VRY_PIN` / `JOY1_VRX_PIN` | `34` / `35` | ADC1 | Trục Tiến/Lùi (`-255..+255`) và Bẻ lái (`45°..135°`), hoặc đổi PWM LiDAR Trang 8 |
+| | `JOY2_VRY_PIN` / `JOY1_SW_PIN` | `36` / **`27`** | ADC1 / INPUT_PULLUP | Tời phụ & nút nhấn giữa đổi cấp số ECO/CRUISE/TURBO, thực thi Menu Trang 7, Flash Trang 8 |
+| **4 Nút Tính năng (`GCS_COMPACT_4BTN_MODE`)** | `BTN1..BTN4` | **`32, 33, 25, 26`** | INPUT_PULLUP | `BTN1` Đổi 8 trang TFT/OK (`32`), `BTN2` Auto 3 tầng/Home (`33`), `BTN3` RTH/Neo ảo (`25`), `BTN4` **E-STOP khẩn cấp tức thì `CMD:0,90,8`** (`26`) |
 
 ### 2.3. Nút Camera AI — AI-Thinker ESP32-CAM OV2640 (`src/esp32_cam/main.cpp`)
 
@@ -345,12 +344,12 @@ $$R^2 = 1 - \frac{\sum_{i=1}^N (y_i - \hat{y}_i)^2}{\sum_{i=1}^N (\hat{y}_i - \b
 ---
 
 ### Thực nghiệm 6 (`TN6`): Xác thực Bảo mật Gói lệnh HMAC-32 + Anti-Replay & Hoạt động Web Offline/PWA
-- **Mục tiêu:** Chứng minh hệ thống chống giả mạo và chống phát lại (Replay Attack) trên kênh điều khiển không dây bằng chữ ký số **HMAC-SHA256-32 + Keyed CRC-8** chạy thuần JavaScript trên HTTP cục bộ (`http://192.168.4.1`), đồng thời kiểm chứng khả năng vận hành ngoại tuyến qua Service Worker (`aqua-sentinel-v7`).
+- **Mục tiêu:** Chứng minh hệ thống chống giả mạo và chống phát lại (Replay Attack) trên kênh điều khiển không dây bằng chữ ký số **HMAC-SHA256-32 + Keyed CRC-8** chạy thuần JavaScript trên HTTP cục bộ (`http://192.168.4.1`), đồng thời kiểm chứng khả năng vận hành ngoại tuyến qua Service Worker (`aqua-sentinel-v11`).
 - **Cấu hình phần cứng sẵn có:** Phao USV-01 + Trạm bờ GCS + Trình duyệt mở `/`, `/cockpit`, `/3d` ở chế độ không có Internet (kết nối trực tiếp AP `ChemStation-AI-GCS`).
 - **Quy trình từng bước:**
   1. Gửi 20 lệnh chuẩn qua bảng điều khiển HMAC-32 (`CMD:0,90,40`, `CMD:0,90,16`, `CMD:2,90,41`); kiểm tra khớp 100% giữa mã `~seq:8HEX*CRC8` sinh bởi `UsvCore.signCommandHmac32` và hàm `chemVerifyAndStripRfPacket()` trên ESP32-S3.
   2. Chủ động phát lại (Replay) một gói lệnh có `seq <= lastValidSeq` hoặc sửa 1 bit payload / sai khóa `CHEM_HMAC_KEY`; kiểm tra bộ đếm `rfAuthFailCount` tăng và phao từ chối thực thi 100%.
-  3. Ngắt toàn bộ kết nối Internet trên máy tính/điện thoại, tải lại `/` và `/cockpit` để xác nhận Service Worker `aqua-sentinel-v7` phục vụ giao diện, bản đồ, WebGL 3D, WebGL CPL và xuất **PDF Brief / Stratified CSV** hoạt động bình thường.
+  3. Ngắt toàn bộ kết nối Internet trên máy tính/điện thoại, tải lại `/` và `/cockpit` để xác nhận Service Worker `aqua-sentinel-v11` phục vụ giao diện, bản đồ, WebGL 3D, WebGL CPL và xuất **PDF Brief / Stratified CSV** hoạt động bình thường.
 - **Bảng mẫu ghi nhận số liệu `TN6`:**
 
 | Kịch bản kiểm thử | Số gói thử ($N$) | Số gói được chấp nhận | Số gói bị chặn | `rfAuthFailCount` | Kết luận bảo mật / Offline |

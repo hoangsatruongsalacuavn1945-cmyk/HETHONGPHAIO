@@ -56,6 +56,7 @@ from usv_protocol import (
     safe_int,
     to_float,
     to_int,
+    unpack_binary_telemetry_v5,
     verify_crc8,
 )
 
@@ -142,9 +143,13 @@ def detect_ports(preferred=None):
         return []
 
     def rank(p):
-        desc = f"{p.description or ''} {p.manufacturer or ''}".lower()
+        desc = f"{p.description or ''} {p.manufacturer or ''} {p.hwid or ''}".lower()
+        if any(k in desc for k in ("1a86:7523", "10c4:ea60", "cp210", "ch340", "ch341", "ch343", "ch910", "ftdi")):
+            return (0, p.device)
+        if "303a:1001" in desc or "usb jtag" in desc:
+            return (2, p.device)
         is_usb = any(k in desc for k in PORT_HINTS)
-        return (0 if is_usb else 1, p.device)
+        return (1 if is_usb else 3, p.device)
 
     return [p.device for p in sorted(filtered, key=rank)]
 
@@ -154,12 +159,60 @@ def detect_ports(preferred=None):
 # ===========================================================================
 USV_RE = re.compile(r"USV:([^*\r\n]+)(?:\*([0-9A-Fa-f]{2}))?")
 PRF_RE = re.compile(r"PRF:([^*\r\n]+)(?:\*([0-9A-Fa-f]{2}))?")
+ENV_RE = re.compile(r"ENV:([^*\r\n]+)(?:\*([0-9A-Fa-f]{2}))?")
+BIN_RE = re.compile(r"BIN:([0-9A-Fa-f]{172})\b")
 RSSI_RE = re.compile(r"RSSI:\s*(-?\d+)")
 SNR_RE = re.compile(r"SNR:\s*(-?\d+(?:\.\d+)?)")
 
 
 def verify_crc(payload, crc_hex, prefix="USV:"):
     return verify_crc8(payload, crc_hex, prefix=prefix)
+
+
+def parse_env(payload):
+    parts = [p.strip() for p in payload.split(",")]
+    if len(parts) < 5:
+        return None
+    if len(parts) >= 13:
+        eflags = to_int(parts[12], 0)
+        dht_ok = bool(eflags & 0x01)
+        sr04_ok = bool(eflags & 0x02)
+        lidar_ok = bool(eflags & 0x08) or to_float(parts[6], 0.0) > 0.2
+        return {
+            "air_temp": to_float(parts[0], 0.0) if dht_ok else 0.0,
+            "air_hum": to_float(parts[1], 0.0) if dht_ok else 0.0,
+            "dew_point": to_float(parts[2], 0.0) if dht_ok else 0.0,
+            "hcsr04_cm": to_float(parts[3], -1.0) if sr04_ok else -1.0,
+            "sonar_f_cm": to_float(parts[4], -1.0),
+            "lidar_cm": to_float(parts[5], -1.0) if lidar_ok else -1.0,
+            "lidar_hz": to_float(parts[6], 0.0) if lidar_ok else 0.0,
+            "ads_mask": to_int(parts[7], 0),
+            "lidar_pwm": to_int(parts[13], 180) if len(parts) >= 14 and parts[13] != "" else 180,
+        }
+    return {
+        "air_temp": to_float(parts[0], 0.0),
+        "air_hum": to_float(parts[1], 0.0),
+        "dew_point": to_float(parts[2], 0.0),
+        "hcsr04_cm": to_float(parts[3], -1.0),
+        "lidar_cm": to_float(parts[4], -1.0),
+        "lidar_hz": to_float(parts[5], 0.0) if len(parts) > 5 else 0.0,
+    }
+
+
+def parse_bin_hex(hex_str):
+    try:
+        raw = bytes.fromhex(hex_str.strip())
+        data = unpack_binary_telemetry_v5(raw)
+    except ValueError:
+        return None
+    if not data:
+        return None
+    if safe_int(data.get("wqi"), 0) <= 0 and (safe_int(data.get("hw"), 0) & 0x01 or safe_float(data.get("ph"), 0.0) > 0.1):
+        do_v = safe_float(data.get("do"), 0.0)
+        if do_v <= 0.0:
+            do_v = estimate_virtual_do(data.get("temp", 25.0), data.get("tds", 0.0), data.get("ph", 7.0), data.get("ntu", 0.0))
+        data["wqi"] = calc_wqi(data.get("ph", 7.0), do_v, data.get("tds", 0.0), data.get("ntu", 0.0), data.get("temp", 25.0))
+    return data
 
 
 def parse_usv(payload):
@@ -182,6 +235,17 @@ def parse_usv(payload):
             data[name] = to_float(raw, 0.0)
 
     data["field_count"] = len(parts)
+    if len(parts) > 45:
+        data["ph_slope_pct"] = to_int(parts[45], 100)
+    if len(parts) > 46:
+        data["thermal_max_c"] = to_float(parts[46], 0.0)
+    if len(parts) > 47:
+        data["ct_bits"] = to_int(parts[47], 0)
+    if safe_int(data.get("wqi"), 0) <= 0 and ((safe_int(data.get("hw"), 0) & 0x01) or data.get("ph", 0.0) > 0.1):
+        do_v = data.get("do", 0.0)
+        if do_v <= 0.0:
+            do_v = estimate_virtual_do(data.get("temp", 25.0), data.get("tds", 0.0), data.get("ph", 7.0), data.get("ntu", 0.0))
+        data["wqi"] = calc_wqi(data.get("ph", 7.0), do_v, data.get("tds", 0.0), data.get("ntu", 0.0), data.get("temp", 25.0))
     return data
 
 
@@ -344,7 +408,8 @@ class Uploader:
 
     def post_json(self, payload_dict):
         """Gửi JSON POST trực tiếp tới Apps Script Web App. Hỗ trợ batch và retry queue."""
-        if not self.url or "YOUR_SCRIPT_ID" in self.url:
+        clean_url = str(self.url or "").strip()
+        if not clean_url or "YOUR_SCRIPT_ID" in clean_url or not clean_url.startswith("https://") or "\r" in clean_url or "\n" in clean_url:
             return False
         body_payload = dict(payload_dict)
         api_token = _get_gsheet_api_token()
@@ -381,13 +446,14 @@ class Uploader:
         return False
 
     def flush_retry_queue(self):
-        """Xả các gói tin cũ trong hàng đợi Retry (tách riêng mode=profile và mode=batch)."""
+        """Xả tối đa 3 gói tin cũ mỗi lượt trong hàng đợi Retry (timeout <=6s, tách mode=profile và mode=batch)."""
         if not self.retry_queue or not self.url:
             return
         items = []
-        while self.retry_queue and len(items) < 30:
+        while self.retry_queue and len(items) < 3:
             items.append(self.retry_queue.popleft())
 
+        flush_timeout = min(self.timeout, 6)
         api_token = _get_gsheet_api_token()
         profile_items = [it for it in items if isinstance(it, dict) and it.get("mode") == "profile"]
         tele_batch = [it for it in items if not (isinstance(it, dict) and it.get("mode") == "profile")]
@@ -407,7 +473,7 @@ class Uploader:
                     },
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with urllib.request.urlopen(req, timeout=flush_timeout) as resp:
                     body = resp.read(200).decode("utf-8", "ignore")
                     if not (resp.status == 200 and body.strip().startswith("OK")):
                         requeue_items.append(prof_item)
@@ -429,7 +495,7 @@ class Uploader:
                     },
                     method="POST"
                 )
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with urllib.request.urlopen(req, timeout=flush_timeout) as resp:
                     body = resp.read(200).decode("utf-8", "ignore")
                     if resp.status == 200 and "OK_BATCH" in body:
                         log.info("Đã xả thành công %d gói tin trong hàng đợi Retry lên Google Sheets!", len(tele_batch))
@@ -478,6 +544,30 @@ class Uploader:
 # ===========================================================================
 # SERIAL LINK
 # ===========================================================================
+def _is_local_gcs_alive():
+    """Return True if local gcs_web_server.py is reachable on 127.0.0.1:8080/api/health."""
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8080/api/health")
+        with urllib.request.urlopen(req, timeout=0.35) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _get_gcs_diag_serial_port():
+    """Query local gcs_web_server.py /api/diag for its currently active serial_port."""
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8080/api/diag")
+        with urllib.request.urlopen(req, timeout=0.4) as resp:
+            if resp.status == 200:
+                diag = json.loads(resp.read().decode("utf-8", "ignore"))
+                if isinstance(diag, dict):
+                    return str(diag.get("serial_port") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
 class SerialLink:
     def __init__(self, ports, baud, read_timeout=1.0, explicit_port=False):
         self.ports = ports
@@ -493,17 +583,15 @@ class SerialLink:
 
     def open(self):
         # Ưu tiên kiểm tra xem gcs_web_server.py đã mở cổng GCS chưa (tránh mở nhầm cổng Phao)
-        try:
-            req = urllib.request.Request(
-                "http://127.0.0.1:8080/api/raw_line?since=0",
-                headers={"X-GCS-Token": GCS_ADMIN_TOKEN},
-            )
-            with urllib.request.urlopen(req, timeout=0.35) as resp:
-                if resp.status == 200:
+        candidate_ports = list(self.ports) if self.explicit_port else detect_ports()
+        if _is_local_gcs_alive():
+            if not self.explicit_port:
+                return False
+            diag_port = _get_gcs_diag_serial_port()
+            if diag_port and diag_port.upper() != "AUTO":
+                candidate_ports = [p for p in candidate_ports if p.upper() != diag_port.upper()]
+                if not candidate_ports:
                     return False
-        except Exception:
-            pass
-        candidate_ports = self.ports if self.explicit_port else detect_ports()
         for port in candidate_ports:
             try:
                 ser = serial.Serial()
@@ -556,10 +644,12 @@ class SerialLink:
             if not opened:
                 # Nếu cổng COM đang được giữ bởi gcs_web_server.py, đọc chia sẻ qua HTTP /api/raw_line
                 try:
+                    global GCS_ADMIN_TOKEN
                     url = f"http://127.0.0.1:8080/api/raw_line?since={self._http_since}"
                     req = urllib.request.Request(url, headers={"X-GCS-Token": GCS_ADMIN_TOKEN})
                     with urllib.request.urlopen(req, timeout=0.6) as resp:
                         data = json.loads(resp.read().decode("utf-8", "ignore"))
+                        self.backoff = 1.0
                         max_id = safe_int(data.get("max_id"), 0)
                         if max_id < self._http_since:
                             self._http_since = 0
@@ -574,6 +664,11 @@ class SerialLink:
                     if self._http_queue:
                         return self._http_queue.popleft()
                     time.sleep(0.25)
+                    return ""
+                except urllib.error.HTTPError as http_exc:
+                    if http_exc.code == 401:
+                        GCS_ADMIN_TOKEN = load_or_create_local_admin_token(GCS_CFG_PATH)
+                    time.sleep(1.0)
                     return ""
                 except Exception:
                     log.warning("Không tìm thấy cổng Serial (hoặc đang bận). Thử lại sau %.0fs...", self.backoff)
@@ -597,7 +692,7 @@ class SerialLink:
 
 DEFAULT_DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK_URL", "")
 
-def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
+def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK, spreadsheet_id=DEFAULT_SPREADSHEET_ID):
     if not webhook_url or not (
         webhook_url.startswith("https://discord.com/api/webhooks/")
         or webhook_url.startswith("https://discordapp.com/api/webhooks/")
@@ -691,7 +786,7 @@ def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
                 },
                 {
                     "name": "🔗 TRUY CẬP TRỰC TIẾP",
-                    "value": f"[🌐 **Xem Bản Đồ 3D WebGL Lòng Hồ**](http://192.168.4.1/3d)\n[📊 **Mở Bảng Tính Google Sheets**](https://docs.google.com/spreadsheets/d/{DEFAULT_SPREADSHEET_ID}/edit)",
+                    "value": f"[🌐 **Xem Bản Đồ 3D WebGL Lòng Hồ**](http://192.168.4.1/3d)\n[📊 **Mở Bảng Tính Google Sheets**](https://docs.google.com/spreadsheets/d/{spreadsheet_id or DEFAULT_SPREADSHEET_ID}/edit)",
                     "inline": True
                 }
             ],
@@ -715,7 +810,7 @@ def send_discord_report(data, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
         return False
 
 
-def send_discord_profile_report(prf, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK):
+def send_discord_profile_report(prf, src="LoRa", webhook_url=DEFAULT_DISCORD_WEBHOOK, spreadsheet_id=DEFAULT_SPREADSHEET_ID):
     if not webhook_url or not (
         webhook_url.startswith("https://discord.com/api/webhooks/")
         or webhook_url.startswith("https://discordapp.com/api/webhooks/")
@@ -747,7 +842,7 @@ def send_discord_profile_report(prf, src="LoRa", webhook_url=DEFAULT_DISCORD_WEB
                 },
                 {
                     "name": "🌐 TRỰC QUAN HÓA 3D & DỮ LIỆU ĐÁM MÂY",
-                    "value": f"[🌐 **Xem Mô Hình 3D Lòng Hồ WebGL**](http://192.168.4.1/3d)\n[📊 **Mở Bảng Tính Profile_3Tang**](https://docs.google.com/spreadsheets/d/{DEFAULT_SPREADSHEET_ID}/edit#gid=Profile_3Tang)",
+                    "value": f"[🌐 **Xem Mô Hình 3D Lòng Hồ WebGL**](http://192.168.4.1/3d)\n[📊 **Mở Bảng Tính Profile_3Tang**](https://docs.google.com/spreadsheets/d/{spreadsheet_id or DEFAULT_SPREADSHEET_ID}/edit#gid=Profile_3Tang)",
                     "inline": False
                 }
             ],
@@ -832,10 +927,15 @@ def main(argv=None):
 
     ports = detect_ports(args.port)
     if not ports:
-        log.error("Không tìm thấy cổng Serial. Dùng --list-ports để kiểm tra.")
-        return 2
+        if _is_local_gcs_alive():
+            log.info("Không tìm thấy cổng COM cục bộ, dùng luồng chia sẻ HTTP từ GCS Server (:8080).")
+        elif args.once:
+            log.error("Không tìm thấy cổng Serial. Dùng --list-ports để kiểm tra.")
+            return 2
+        else:
+            log.warning("Chưa tìm thấy cổng Serial hoặc GCS Server (:8080). Sẽ tự động thử lại...")
 
-    log.info("ChemStation AI Bridge v%s | Cổng: %s", FW_VERSION, ", ".join(ports))
+    log.info("ChemStation AI Bridge v%s | Cổng: %s", FW_VERSION, ", ".join(ports) if ports else "SHARED-HTTP")
     if args.url:
         log.info("Google Apps Script: %s", args.url)
     else:
@@ -850,6 +950,7 @@ def main(argv=None):
     last_discord_ts = 0.0
     last_rssi = None
     last_snr = None
+    latest_env = {}
     start_time = time.time()
 
     try:
@@ -871,6 +972,15 @@ def main(argv=None):
             if sm:
                 last_snr = to_float(sm.group(1), last_snr)
 
+            em = ENV_RE.search(line)
+            if em:
+                e_pay, e_crc = em.group(1), em.group(2)
+                if args.no_crc or not e_crc or verify_crc(e_pay, e_crc, prefix="ENV:"):
+                    env_d = parse_env(e_pay)
+                    if env_d:
+                        latest_env = env_d
+
+            data = None
             m = USV_RE.search(line)
             if m:
                 payload, crc_hex = m.group(1), m.group(2)
@@ -884,6 +994,18 @@ def main(argv=None):
                 if data is None:
                     log.warning("Gói USV thiếu trường (%d < 24)", len(payload.split(",")))
                     continue
+            else:
+                bm = BIN_RE.search(line)
+                if bm:
+                    data = parse_bin_hex(bm.group(1))
+                    if data is None:
+                        log.warning("Gói BIN V5 lỗi CRC8/HMAC -> bỏ gói.")
+                        continue
+
+            if data is not None:
+                if latest_env:
+                    for ek, ev in latest_env.items():
+                        data.setdefault(ek, ev)
 
                 src = f"ESP32-Live ({link.port or '?'})"
                 if last_rssi is not None:
@@ -931,7 +1053,7 @@ def main(argv=None):
                         last_seq = seq
                         last_seq_ts = now
                         if not args.no_discord and args.discord_webhook and (now - last_discord_ts >= args.discord_interval or args.once):
-                            if send_discord_report(data, src, args.discord_webhook):
+                            if send_discord_report(data, src, args.discord_webhook, args.spreadsheet):
                                 log.info("Da gui bao cao USV goi #%s ve Discord!", seq)
                             last_discord_ts = now
 
@@ -961,7 +1083,7 @@ def main(argv=None):
                 else:
                     log.info("Đã nhận bảng 3 tầng (chưa cấu hình --url Web App).")
                 if not args.no_discord and args.discord_webhook:
-                    send_discord_profile_report(prf, src, args.discord_webhook)
+                    send_discord_profile_report(prf, src, args.discord_webhook, args.spreadsheet)
                     log.info("Đã gửi Báo Cáo Khảo Sát 3 Tầng lên Discord Webhook!")
 
     except KeyboardInterrupt:

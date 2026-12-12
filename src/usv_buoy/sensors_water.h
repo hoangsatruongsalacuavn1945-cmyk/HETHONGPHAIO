@@ -5,6 +5,7 @@ void updateAS5600();
 void updateWinchDepthEstimate();
 unsigned long getVoltageCompensatedDuration(unsigned long nominalMs);
 void initSonarEchoInterrupts();
+void recoverSonarChannelsOnCore1();
 void IRAM_ATTR isrDistEchoFront();
 void IRAM_ATTR isrDistEchoLeft();
 void IRAM_ATTR isrDistEchoRight();

@@ -20,9 +20,9 @@ Google Sheets qua Wi-Fi hoặc SIM 4G.
 | Autopilot | PID giữ hướng la bàn, Neo Ảo `VIRTUAL_ANCHOR` (Dynamic Positioning 0.5–10 m), `GOTO_HOME` FSM 6 bước theo GPS (Median-3 + EMA + HDOP), `STOP_ALL`, `SET_HEADING` |
 | GPS & IMU | NEO-6M (vệ tinh, tốc độ, độ cao, HDOP, khoảng cách Home) + MPU6050 & La bàn GY-271 (Hiệu chuẩn Hard-Iron/Soft-Iron 3D) |
 | Liên lạc | LoRa Ra-02 433 MHz (CRC-8 có khóa, RSSI & SNR, gói 45 trường < 250 B, chu kỳ cấu hình 500–5000 ms), dự phòng 4G SSL/TLS (`AT+HTTPSSL=1`), RTH sau 25 s mất sóng |
-| Bản đồ 3D | Không gian 3D WebGL (`/3d`) hiển thị trực tiếp cột nước 3 tầng, địa hình lòng hồ, thanh trượt lịch sử (`Time Slider /api/history`), bản đồ vệ tinh (`/map`), tách biệt hoàn toàn chế độ Demo |
+| Bản đồ 3D | Không gian 3D WebGL (`/3d`) hiển thị trực tiếp cột nước 3 tầng, địa hình lòng hồ, thanh trượt lịch sử (`Time Slider /api/history`), bản đồ vệ tinh (`/map`), bản đồ 3D LiDAR SLAM & Ô nhiễm (`/lidar3d`), tách biệt hoàn toàn chế độ Demo |
 | Bảo mật & Cloud | Xác thực Quản trị (`X-GCS-Token` / `/api/login`), OTA kiểm tra Magic Byte `0xE9` + MD5 + Rollback, xoay vòng tự động `gsheets_offline.csv` (5 MB) & `gsheets_bridge.log` (2 MB), hàng đợi Retry bền vững `gsheets_retry_queue.json`, AI cố vấn thủy văn |
-| Chẩn đoán | Bitmask **14 linh kiện** (`HW_TOTAL_COMPONENTS = 14`), phát hiện ADC vượt dải & mV thô 5 kênh, nhiệt độ chip S3/GCS, Free Heap S3, log Serial |
+| Chẩn đoán & AI | Bitmask **16 linh kiện** (`HW_TOTAL_COMPONENTS = 16`, gồm DHT11 & LiDAR 360°), ADS1115 16-bit (`0x48`), phát hiện ADC vượt dải & mV thô 5 kênh, nhiệt độ chip S3/GCS, Free Heap S3, Edge Vision AI (`/ai`, `/tft565`) |
 
 ---
 
@@ -59,19 +59,20 @@ Google Sheets qua Wi-Fi hoặc SIM 4G.
 | DS18B20 | 6 | 1-Wire, trở 4.7k lên 3.3 V |
 | pH | 7 | ADC1 (Po) |
 | ACS712 | 8 | ADC1 |
-| I2C SDA / SCL | 1 / 2 | MPU6050 `0x68`, GY-271 `0x0D`, VL53L0X `0x29`, INA219 Solar/Boost `0x40`/`0x41`, *(tùy chọn MS5837 `0x76`, AS5600 `0x36`)* |
-| 3× Siêu âm HC-SR04 (TRIG / ECHO) | 35 / 36, 37, 47 | Dùng chung `TRIG=35`; ECHO Trước=36, Trái=37, Phải=47 qua cầu phân áp 10k/20k |
+| I2C SDA / SCL | 1 / 2 | MPU6050 `0x68`, GY-271 `0x0D`, **ADS1115 16-bit `0x48`**, VL53L0X `0x29`, INA219 Solar/Boost `0x40`/`0x41`, *(tùy chọn MS5837 `0x76`, AS5600 `0x36`)* |
+| Siêu âm JSN / HC-SR04 #2 | 35 / 36, 44 | Dùng chung `TRIG=35`; JSN-SR04T Trước `ECHO=36`, **HC-SR04 #2 Sau `ECHO=44`** qua cầu phân áp 10k/20k |
+| Radar LiDAR 360° YDS2MD-3-1 | 37 / 47 | **UART0 RX=37** (115200/230400 baud), **PWM Motor=47** (`CMD:*,90,42` & `POST /api/lidar_pwm`) |
+| DHT11 Không khí / Khoang | 48 | Cảm biến nhiệt ẩm không khí & cảnh báo ngưng tụ khoang (`GPIO 48`) |
 | CT1 chống chùng bùn | 38 | NO → GND |
 | CT2 Home | 39 | NO → GND |
 | LoRa NSS / SCK / MISO / MOSI | 15 / 11 / 13 / 14 | Ra-02 433 MHz |
-| LoRa RST / DIO0 | 21 / -1 | Đọc IRQ qua SPI, nhường GPIO 47 cho Sonar Phải |
+| LoRa RST / DIO0 | 21 / -1 | Đọc IRQ qua SPI, nhường GPIO 47 cho LiDAR PWM |
 | Servo tời | 9 | MG996R 360° |
 | Servo bánh lái | 10 | MG90S |
-| CO2 Solenoid / Còi cứu hộ | 45 / 46 | Có thể dời sang 43 / 44 với `-D USE_SAFE_ALT_PINOUT` (tránh USB 19/20 & Sonar 35/36) |
+| CO2 Solenoid / Còi cứu hộ | 45 / 46 | Có thể dời sang 43 / 44 với `-D USE_SAFE_ALT_PINOUT` (tránh USB 19/20) |
 | L298N ENA / IN1 / IN2 | 16 / 40 / 12 | PWM LEDC ch 4 |
 | SIM4G TX2 / RX2 | 41 / 42 | Chéo TX↔RX với module |
 | GPS TX1 / RX1 | 17 / 18 | Chéo với NEO-6M |
-| LED RGB WS2812 | 48 | Báo trạng thái |
 
 > **Ghi chú Solar/Boost ADC:** Nếu bật `-D ENABLE_SOLAR_BOOST_ADC`, bắt buộc khai báo `PIN_SOLAR_ADC` và `PIN_BOOST_ADC` sang chân ADC trống khác `GPIO 1/2` (firmware có `#error` bảo vệ bus I2C).
 
@@ -82,10 +83,10 @@ Google Sheets qua Wi-Fi hoặc SIM 4G.
 | TFT CS / DC / RST | 5 / 2 / 4 | |
 | TFT MOSI / MISO / SCLK | 23 / 19 / 18 | VSPI chung |
 | LoRa NSS / RST / DIO0 | 15 / 16 / 17 | |
-| Joystick 1 VRY / VRX / SW | 34 / 35 / 39 | `GPIO 39 (VN)` cần trở kéo lên ngoài 10kΩ |
+| Joystick 1 VRY / VRX / SW | 34 / 35 / **27** (hoặc 39) | Chế độ mặc định `GCS_COMPACT_4BTN_MODE`: **JOY1_SW = GPIO 27** (nhấn nút Joystick); bản cũ dùng `GPIO 39` (cần trở kéo ngoài 10kΩ) |
 | Joystick 2 VRY (tời) | 36 | `VP` |
-| SW1…SW7 | 32, 33, 25, 26, 27, 14, 13 | Nối GND (`INPUT_PULLUP`) |
-| BTN1 / BTN2 / BTN3 / BTN4 | 0 / 12 / 21 / 22 | `BTN3/BTN4` chỉ hoạt động khi `USE_GCS_LOCAL_SIM4G == 0` |
+| 4 Nút cứng (`GCS_COMPACT_4BTN_MODE`) | **32, 33, 25, 26** | `BTN1..4` = GPIO `32, 33, 25, 26` (`INPUT_PULLUP`) điều hướng **8 trang TFT & 24 mục Menu**; bản đầy đủ dùng SW1..SW7 `32, 33, 25, 26, 27, 14, 13` |
+| BTN1 / BTN2 / BTN3 / BTN4 (Legacy) | 0 / 12 / 21 / 22 | `BTN3/BTN4` chỉ hoạt động khi `USE_GCS_LOCAL_SIM4G == 0` |
 | SIM4G RX2 / TX2 *(Tùy chọn)* | 21 / 22 | Chỉ dùng khi đặt `USE_GCS_LOCAL_SIM4G == 1` |
 
 ---
@@ -164,7 +165,10 @@ bấm **BẮT ĐẦU NẠP**. Không tắt nguồn trong lúc nạp.
 | `/api/survey_grid` | POST | Nạp danh sách tọa độ lưới Lawnmower (`WP_CLEAR`, `WP_ADD`, `WP_START`) |
 | `/api/cmd?wp_abort=1` | GET | Hủy nhiệm vụ khảo sát lưới Lawnmower Grid hiện tại |
 | `/api/vision_report` & `/api/sar_victim` | GET/POST | Báo cáo vật thể AI 4 miền & phát tín hiệu cứu hộ nạn nhân SAR |
-| `/api/cmd?page=0..2` | GET | Đổi trang TFT |
+| `/api/cam_upload` & `/api/cam/latest.jpg` | POST/GET | ESP32-CAM đẩy khung hình JPEG + Edge Vision AI (`/ai`, `/tft565`) lên GCS & trả khung hình mới nhất |
+| `/api/cam_control` | POST | Proxy điều khiển ESP32-CAM (`led`, `auto_flash`, `underwater`, `speed_preset`, `ai_snap`) có xác thực `X-GCS-Token` |
+| `/api/lidar_pwm` | POST/GET | Điều chỉnh tốc độ quay động cơ Radar LiDAR 360° (`0..255`, mặc định `180`, gửi `CMD:*,90,42`, yêu cầu `X-GCS-Token` cho `POST`) |
+| `/api/cmd?page=0..7` | GET | Đổi trang TFT (8 trang HUD) |
 | `/api/cmd?gear=0..2` | GET | ECO / CRUISE / TURBO |
 | `/api/cmd?caljoy=1` | GET | Hiệu chuẩn tâm joystick |
 | `/api/cmd?cbat=<V>` | GET | Hiệu chuẩn pin từ xa |
@@ -265,7 +269,7 @@ USV:ph,tds,ntu,temp,amp,bat,roll,ct1,ct2,pitch,hdg,lat,lng,stage,alerts,seq,do,h
 | 7–10 | roll, ct1, ct2, pitch | IMU + công tắc hành trình |
 | 11–13 | hdg, lat, lng | La bàn + GPS |
 | 14–16 | stage, alerts, seq | Trạng thái auto, cờ cảnh báo, số gói |
-| 17–19 | do, hw, wqi | DO ước lượng, bitmask **14 linh kiện**, VN-WQI |
+| 17–19 | do, hw, wqi | DO ước lượng, bitmask **16 linh kiện**, VN-WQI |
 | 20–23 | mpuT, ec, depth, adcFault | Nhiệt MPU, EC, độ sâu tời, ADC vượt dải |
 | 24 | s3ChipT | Nhiệt chip ESP32-S3 |
 | 25–28 | sats, gpsSpeed, gpsAlt, homeDist | GPS mở rộng |
@@ -313,6 +317,8 @@ PRF:ph1,tds1,ntu1,t1,do1;ph2,tds2,ntu2,t2,do2;ph3,tds3,ntu3,t3,do3*XX
 | 31 / 32 / 33 | Chọn góc đặt la bàn dọc (`0..4`, `10`=đảo cực) / Chuẩn Bắc 0° / Quét 360° tự bù sắt cứng & chiều CW/CCW |
 | 34 / 35 / 36 | Phát còi kịch bản (`0..11`, `98/99`=Stealth) / Chỉnh công suất LoRa (`10..20 dBm`) / Hủy lưới (`WP_ABORT`) |
 | 37 | Đổi hồ sơ LoRa 2 chiều (`0`=SF7/500kHz Turbo mặc định, `1`=SF7/250kHz, `2`=SF8/125kHz, `3`=SF9, `4`=SF10) |
+| 40 / 41 | Đảo chiều chân vịt gỡ rác (`CMD:0,90,40`) / Bật-tắt Binary Mode 86B (`CMD:*,90,41`) |
+| 42 | Chỉnh tốc độ motor Radar LiDAR 360° PWM `0..255` (`CMD:<pwm>,90,42`) |
 
 Lệnh khác: `GURL:<url>` (đồng bộ URL), `CBAT:<volt>` (hiệu chuẩn pin).
 
@@ -325,11 +331,11 @@ for each byte b: crc ^= b; 8 lần: crc = (crc & 0x80) ? (crc<<1)^0x31 : crc<<1;
 
 Gói có dạng `<payload>*XX` (XX = hex). Sai CRC → bỏ gói, tăng `crcErrorCnt`.
 
-### 8.5 Bitmask phần cứng (14 bit)
+### 8.5 Bitmask phần cứng (16 bit)
 
-| Bit | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Linh kiện | DS18B20 | pH | TDS | NTU | ACS712 | Pin | MPU6050 | GY271 | LoRa | SIM4G | GPS | Sonar/ToF | Solar | Boost |
+| Bit | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Linh kiện | DS18B20 | pH | TDS | NTU | ACS712 | Pin | MPU6050 | GY271 | LoRa | SIM4G | GPS | Sonar/ToF | Solar | Boost | DHT11 | LiDAR 360° |
 
 ### 8.6 `flags2` (16-bit)
 
@@ -403,9 +409,11 @@ Gói có dạng `<payload>*XX` (XX = hex). Sai CRC → bỏ gói, tăng `crcErro
 
 Bản nâng cấp **`5.2-PRO-ULTIMATE`** bổ sung chuỗi tối ưu tác chiến thực địa, truyền thông tốc độ cao và AI thị giác trên nền tảng `5.0-SOLAR-SONAR-PRO`:
 
-- **Trạm Bờ GCS & Giao diện TFT**: **TFT 7-Page PRO HUD** hỗ trợ điều khiển nhanh **20 lệnh** (`SW7` / `/api/cmd?page=0..6`), **Hot-Plug LoRa SX1278** tự phục hồi SPI khi rút/cắm nóng qua kiểm tra `RegVersion 0x42 == 0x12`, và nhật ký lỗi tức thời **4-line GCS Fault Log**.
-- **Giao thức Nhị phân & Lệnh mới**: Gói **86-byte `UsvBinaryTelemetryV5`** (`magic=0xA5, version=0x05`, `< 35 ms` airtime @ `SF7 / 500 kHz`), bổ sung `CMD:40` (**Reverse Debris Clear** — đảo chiều chân vịt gỡ rác không chặn) và `CMD:41` (**Binary Mode** bật/tắt luồng 86B).
+- **Trạm Bờ GCS & Giao diện TFT**: **TFT 8-Page PRO HUD** (`0..7`, gồm trang **P8 Cam AI / `8:CM`**) & **24 mục Menu** hỗ trợ chế độ 4 nút gọn `GCS_COMPACT_4BTN_MODE` (`BTN1..4 = 32,33,25,26`, `JOY1_SW = 27`), **Hot-Plug LoRa SX1278** tự phục hồi SPI khi rút/cắm nóng qua kiểm tra `RegVersion 0x42 == 0x12`, và nhật ký lỗi tức thời **4-line GCS Fault Log**.
+- **Giao thức Nhị phân & Lệnh mới**: Gói **86-byte `UsvBinaryTelemetryV5`** (`magic=0xA5, version=0x05`, `< 35 ms` airtime @ `SF7 / 500 kHz`), bổ sung `CMD:40` (**Reverse Debris Clear** — đảo chiều chân vịt gỡ rác không chặn), `CMD:41` (**Binary Mode** bật/tắt luồng 86B), và `CMD:42` (**LiDAR PWM** `0..255` qua `POST /api/lidar_pwm`).
+- **Cảm biến & Radar mở rộng**: Phao S3 tích hợp **DHT11** (`GPIO 48`, cảnh báo điểm sương & ngưng tụ khoang), **HC-SR04 #2** (`TRIG 35 / ECHO 44`, chặn lùi an toàn), **ADS1115 16-bit (`0x48`)**, và **Radar LiDAR 360° YDS2MD-3-1** (`UART0 RX=37`, `PWM=47`).
 - **Thủy văn, Tự hành & Bảo vệ Năng lượng**: Hiệu chuẩn **pH 3 điểm Lagrange bậc 2 + bù nhiệt Nernst** (`evalPh3PointQuadraticNernst`), **Velocity-Adaptive RTCA**, **Smart Bottom-Finding (`CT1`)** tự nhấc lồng chống lún bùn, **Dead-Reckoning** khi mất GPS, **DP PWM Burst** neo ảo chống trôi, và **4-Tier LiPo Protection** (`1S..4S`).
-- **Camera AI & Nhiệt IR**: **ESP32-CAM** bổ sung endpoint `/thumb` (JPEG nhẹ) + `/thermal` (ma trận nhiệt/JSON); hỗ trợ **Optional I2C Thermal IR** (`AMG8833` tại `0x69` / `0x68` và `MLX90640` tại `0x33` trên bus I2C hoặc `SDA=14/SCL=15` trên CAM).
-- **Web Dashboard, Bảo mật, Self-Healing & Kiểm thử**: Bộ lọc **WebGL Digital CPL Polarizer & Ironbow Thermal Shader** (`public/omni_vision_ai.js`), **Polygon Lawnmower + Geofence**, xác thực **HMAC-32** + điều khiển **Gamepad API**, **Auto-Healer v2.0 SQLite Vault** (`chemstation_auto_healer.py`), nạp đa bo tự động (`python nap_code.py --all`), và bộ **28 Unit Tests** (`tests/test_all_suite.py`).
+- **Camera AI, Nhiệt IR & TinyML Studio (`/ai_studio`)**: **ESP32-CAM** tích hợp mô hình **`TinyPersonNet-INT8-v2`** (`24x24x3`, **93.06% INT8 Accuracy**, **93.11% F1**, **1,288 B PROGMEM**), lưu ngưỡng `p_thresh` bền vững qua NVS, xuất `/ai`, `/status`, `/tft565`, `/thumb`, `/thermal`; cổng Web **AI SAR Studio (`/ai_studio` / `/sar_ai`)** cho phép gán nhãn 1-chạm từ luồng Camera, tải ảnh `.jpg` và huấn luyện + lượng tử hóa INT8 trực tiếp từ trình duyệt.
+- **Ổn định Tri-Link, LoRa TDMA & Anti-Floating ADS1115**: Sửa triệt để lỗi tràn số không dấu (`unsigned long` underflow) trong bộ chuyển mạch `LORA_RF ↔ SIM4G_LTE` của Trạm Bờ GCS và bộ lập lịch phát `lastLoraTx` của Phao S3 (giảm suy hao gói LoRa), mở rộng `Serial.setTxBufferSize(1024)` loại bỏ nghẽn 53 ms trên GCS, siết ngưỡng nhiễu 50 Hz hở chân `ADS_FLOAT_SPAN_MAX_MV = 40 mV` cho 4 kênh ADS1115 + ACS712 chống số đo pH/NTU/Solar ảo, và bổ sung chỉ số **PDR% / `rf_health`** vào `/api/diag`.
+- **Web Dashboard, Cảnh báo Giọng nói SAR, Self-Healing & Kiểm thử**: Bộ lọc **WebGL Digital CPL Polarizer & Ironbow Thermal Shader** (`public/omni_vision_ai.js`), cảnh báo giọng nói tiếng Việt (`speechSynthesis`) khi phát hiện người SAR hoặc QCVN mức D, bản đồ **3D LiDAR SLAM & Ô nhiễm** (`/lidar3d`), **Polygon Lawnmower + Geofence**, xác thực **HMAC-32** + điều khiển **Gamepad API**, **Auto-Healer v2.0 SQLite Vault** (`chemstation_auto_healer.py`), tối ưu **SPI TFT 10 MHz / ILI9342 Recovery (`TFT_RECOVER`)**, liên khóa an toàn tời-động cơ, nạp đa bo tự động (`python nap_code.py --all`), và bộ **75 Unit Tests** (`tests/test_all_suite.py`).
 - **Hồ sơ kỹ thuật đầy đủ**: Xem [Hồ sơ Thiết kế PRO & 6 Thực nghiệm KHKT](docs/HO_SO_THIET_KE_PRO_VA_6_THUC_NGHIEM_KHKT.md).

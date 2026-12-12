@@ -36,11 +36,14 @@ static int driveDualChannelHw(uint8_t idx, int rawPwm, int capPwm, int inA, int 
     g.lastDir = newDir;
   }
 
-  if (jamState == JAM_NORMAL && (long)(nowMs - g.reversalHoldUntilMs) < 0) {
+  if (jamState == JAM_NORMAL && g.reversalHoldUntilMs != 0 && (long)(nowMs - g.reversalHoldUntilMs) < 0) {
     ledcWrite(ledcCh, 0);
     digitalWrite(inA, LOW);
     digitalWrite(inB, LOW);
     return 0;
+  }
+  if (g.reversalHoldUntilMs != 0 && (long)(nowMs - g.reversalHoldUntilMs) >= 0) {
+    g.reversalHoldUntilMs = 0;
   }
 
   int absOut = 0;
@@ -88,11 +91,12 @@ void driveDualMotorRaw(int leftPwm, int rightPwm) {
     digitalWrite(PIN_MOTOR_R_IN4, LOW);
     ledcWrite(MOTOR_R_LEDC_CH, 0);
     curMotor = 0;
+    curMotorMaxAbs = 0;
     return;
   }
 
   // Tier 3: Cắt nguồn động cơ khẩn cấp (< 3.15V/cell)
-  if (batValid && valVolt3S > 1.0f && (calcBatteryCellVolt(valVolt3S, forcedBatteryCells) < BAT_CELL_TIER3_CUTOFF_V || batTier3CutoffActive)) {
+  if (batTier3CutoffActive || (batValid && valVolt3S > 1.0f && calcBatteryCellVolt(valVolt3S, forcedBatteryCells) < BAT_CELL_TIER3_CUTOFF_V)) {
     digitalWrite(PIN_MOTOR_IN1, LOW);
     digitalWrite(PIN_MOTOR_IN2, LOW);
     ledcWrite(MOTOR_LEDC_CH, 0);
@@ -100,6 +104,7 @@ void driveDualMotorRaw(int leftPwm, int rightPwm) {
     digitalWrite(PIN_MOTOR_R_IN4, LOW);
     ledcWrite(MOTOR_R_LEDC_CH, 0);
     curMotor = 0;
+    curMotorMaxAbs = 0;
     return;
   }
 
@@ -108,8 +113,8 @@ void driveDualMotorRaw(int leftPwm, int rightPwm) {
   if (batValid && valVolt3S > 1.0f && calcBatteryCellVolt(valVolt3S, forcedBatteryCells) < BAT_CELL_TIER1_WARN_V) {
     capPwm = min(capPwm, 140);
   }
-  // Solar Eco / Post-Tier3 Recovery Boost Inrush Derating
-  if (solarEcoMode || (tier3RecoveredAtMs > 0 && (nowMs - tier3RecoveredAtMs < 15000UL))) {
+  // Solar Eco / Thermal Eco / Post-Tier3 Recovery Boost Inrush Derating
+  if (solarEcoMode || thermalEcoActive || (tier3RecoveredAtMs > 0 && (nowMs - tier3RecoveredAtMs < 15000UL))) {
     capPwm = min(capPwm, 125);
   }
   // PRO Tier 2 ECO (< 3.70V/cell sustained > 5s): -30% propulsion PWM cap
@@ -129,7 +134,8 @@ void driveDualMotorRaw(int leftPwm, int rightPwm) {
 
   int leftOut  = driveDualChannelHw(0, leftPwm,  capPwm, PIN_MOTOR_IN1,   PIN_MOTOR_IN2,   MOTOR_LEDC_CH,   nowMs);
   int rightOut = driveDualChannelHw(1, rightPwm, capPwm, PIN_MOTOR_R_IN3, PIN_MOTOR_R_IN4, MOTOR_R_LEDC_CH, nowMs);
-  curMotor = (leftOut + rightOut) / 2;
+  curMotor       = (leftOut + rightOut) / 2;
+  curMotorMaxAbs = max(abs(leftOut), abs(rightOut));
 #else
   (void)rightPwm;
   driveMotor(leftPwm);
@@ -190,9 +196,13 @@ void updateSmoothDualMotor() {
   if (lastWifiJoyMs == 0 && !headingHoldActive && obsState == OBS_CLEAR) {
     applyDifferentialCommand(cmdMotor, cmdRudder);
   }
-  if (obstacleStopActive && targetMotorL > 0 && targetMotorR > 0) {
+  if (obstacleStopActive && !rearObstacleStopActive && (targetMotorL + targetMotorR) > 0) {
     targetMotorL = 0;
     targetMotorR = 0;
+  }
+  if (rearObstacleStopActive) {
+    targetMotorL = max(0, targetMotorL);
+    targetMotorR = max(0, targetMotorR);
   }
 
   static unsigned long highCurrentStartMs = 0;
@@ -247,15 +257,17 @@ void driveMotor(int speedPWM) {
     digitalWrite(PIN_MOTOR_IN1, LOW);
     digitalWrite(PIN_MOTOR_IN2, LOW);
     writeMotorPWM(0);
+    curMotorMaxAbs = 0;
     return;
   }
 
   // BẢO VỆ ĐA TẦNG NGUỒN PIN LIPO:
   // Tier 3: Cắt nguồn động cơ khẩn cấp (< 3.15V/cell) -> Giữ điện áp cho 3.3V bus, LoRa & GPS SOS!
-  if (batValid && valVolt3S > 1.0f && (calcBatteryCellVolt(valVolt3S, forcedBatteryCells) < BAT_CELL_TIER3_CUTOFF_V || batTier3CutoffActive)) {
+  if (batTier3CutoffActive || (batValid && valVolt3S > 1.0f && calcBatteryCellVolt(valVolt3S, forcedBatteryCells) < BAT_CELL_TIER3_CUTOFF_V)) {
     digitalWrite(PIN_MOTOR_IN1, LOW);
     digitalWrite(PIN_MOTOR_IN2, LOW);
     writeMotorPWM(0);
+    curMotorMaxAbs = 0;
     return;
   }
 
@@ -263,8 +275,8 @@ void driveMotor(int speedPWM) {
   if (batValid && valVolt3S > 1.0f && calcBatteryCellVolt(valVolt3S, forcedBatteryCells) < BAT_CELL_TIER1_WARN_V) {
     speedPWM = constrain(speedPWM, -140, 140);
   }
-  // Solar Eco / Post-Tier3 Recovery Boost Inrush Derating (#P4): giảm dòng hút đỉnh bảo vệ mạch Tăng Áp
-  if (solarEcoMode || (tier3RecoveredAtMs > 0 && (millis() - tier3RecoveredAtMs < 15000UL))) {
+  // Solar Eco / Thermal Eco / Post-Tier3 Recovery Boost Inrush Derating (#P4): giảm dòng hút đỉnh bảo vệ mạch Tăng Áp
+  if (solarEcoMode || thermalEcoActive || (tier3RecoveredAtMs > 0 && (millis() - tier3RecoveredAtMs < 15000UL))) {
     speedPWM = constrain(speedPWM, -125, 125);
   }
   // PRO Tier 2 ECO (< 3.70V/cell sustained > 5s): -30% propulsion PWM cap
@@ -310,11 +322,15 @@ void driveMotor(int speedPWM) {
     zeroSinceMs = 0;
     lastMotorDir = newMotorDir;
   }
-  if (jamState == JAM_NORMAL && (long)(nowMs - reversalHoldUntilMs) < 0) {
+  if (jamState == JAM_NORMAL && reversalHoldUntilMs != 0 && (long)(nowMs - reversalHoldUntilMs) < 0) {
     writeMotorPWM(0);
     digitalWrite(PIN_MOTOR_IN1, LOW);
     digitalWrite(PIN_MOTOR_IN2, LOW);
+    curMotorMaxAbs = 0;
     return;
+  }
+  if (reversalHoldUntilMs != 0 && (long)(nowMs - reversalHoldUntilMs) >= 0) {
+    reversalHoldUntilMs = 0;
   }
 
   // Bù vùng chết áp rơi trên Transistor cầu H L298N (~1.6V -> PWM tối thiểu 62 để động cơ bắt đầu quay mượt từ khi nhích Joystick)
@@ -353,6 +369,7 @@ void driveMotor(int speedPWM) {
     writeMotorPWM(0);
   }
 #endif
+  curMotorMaxAbs = absOut;
 #endif // !USE_DUAL_MOTOR_L298N
 }
 
@@ -381,7 +398,7 @@ void updateMotorSoftStart() {
       highCurrentStartMs = 0;
     }
 
-    int rampStep = (solarEcoMode || (tier3RecoveredAtMs > 0 && (millis() - tier3RecoveredAtMs < 15000UL))) ? 10 : 15;
+    int rampStep = (solarEcoMode || thermalEcoActive || (tier3RecoveredAtMs > 0 && (millis() - tier3RecoveredAtMs < 15000UL))) ? 10 : 15;
     if (targetMotor == 0) {
       // Giảm tốc mượt mà về 0 (200ms) để triệt tiêu dòng phản kháng (Back-EMF) từ cuộn cảm động cơ
       if (curMotor > 0) curMotor = max(0, curMotor - 25);
@@ -420,18 +437,44 @@ static bool obsSideAvoidActive = false;
 
 // Né vật cản thông minh 3 hướng (Trước + Trái + Phải bằng 3x HC-SR04 / VL53L0X)
 void updateObstacleAvoidance() {
-  bool dValidSnap, dfValidSnap, dlValidSnap, drValidSnap;
-  float dMinSnap, dFSnap, dLSnap, dRSnap;
+  bool dValidSnap, dfValidSnap, dlValidSnap, drValidSnap, dhValidSnap;
+  float dMinSnap, dFSnap, dLSnap, dRSnap, dHSnap;
   portENTER_CRITICAL(&dataMux);
   dValidSnap  = distValid;
   dfValidSnap = distFrontValid;
   dlValidSnap = distLeftValid;
   drValidSnap = distRightValid;
+  dhValidSnap = hcsr04Valid;
   dMinSnap    = valDistCm;
   dFSnap      = valDistFrontCm;
   dLSnap      = valDistLeftCm;
   dRSnap      = valDistRightCm;
+  dHSnap      = valHcsr04Cm;
   portEXIT_CRITICAL(&dataMux);
+
+  // Bảo vệ lùi / cự ly siêu gần bằng HC-SR04 #2 (<= 30 cm)
+  bool rearStopNow = (obstacleAvoidEnabled && dhValidSnap && dHSnap > 1.0f && dHSnap <= 30.0f &&
+                      (obsState == OBS_AVOID_BACK_TURN || cmdMotor < -15));
+  rearObstacleStopActive = rearStopNow;
+  if (rearStopNow) {
+    obstacleWarnActive = true;
+    obstacleStopActive = true;
+    cmdMotor = 0;
+#if USE_DUAL_MOTOR_L298N
+    applyDifferentialCommand(0, 90);
+#endif
+    if (obsState == OBS_AVOID_BACK_TURN) {
+      obsState = OBS_CLEAR;
+    }
+    static unsigned long lastRearChirpMs = 0;
+    unsigned long tNow = millis();
+    if (lastRearChirpMs == 0 || (tNow - lastRearChirpMs >= 3000UL)) {
+      lastRearChirpMs = tNow;
+      triggerSirenPattern(SIREN_PAT_OBSTACLE, 600UL, true);
+      Serial.printf("[USV-OBS-REAR] HC-SR04 #2 phat hien vat can %.1fcm -> Dung lui khan cap!\n", dHSnap);
+    }
+    return;
+  }
 
   if (!obstacleAvoidEnabled || !dValidSnap || dMinSnap <= 1.0f) {
     obstacleWarnActive = false;
@@ -1003,11 +1046,12 @@ void updateVirtualAnchorDP() {
   } else if (dist <= 3.5f) {
     if (dpPulseEpochMs == 0) dpPulseEpochMs = now;
     targetHeadingDeg = calcGpsBearingDegrees(latSnap, lngSnap, virtualAnchorLat, virtualAnchorLng);
-    if (obsState < OBS_WARN_SLOW) headingHoldActive = true;
     unsigned long phaseMs = (now - dpPulseEpochMs) % 1000UL;
     if (phaseMs < 380UL) {
+      if (obsState < OBS_WARN_SLOW) headingHoldActive = true;
       cmdMotor = 95;
     } else {
+      headingHoldActive = false;
       cmdMotor = 0;
       targetMotorL = 0; targetMotorR = 0; curMotorL = 0; curMotorR = 0;
       driveDualMotorRaw(0, 0);
@@ -1038,7 +1082,9 @@ void startReverseDebrisClear() {
 
 void updateReverseDebrisClear() {
   if (!reverseDebrisActive) return;
-  if (batTier3CutoffActive || jamState != JAM_NORMAL) {
+  if (batTier3CutoffActive || jamState != JAM_NORMAL ||
+      leakAlertActive || fabsf(valRoll) > 60.0f || fabsf(valPitch) > 60.0f ||
+      rearObstacleStopActive) {
     reverseDebrisActive = false;
     cmdMotor  = 0;
     cmdRudder = 90;

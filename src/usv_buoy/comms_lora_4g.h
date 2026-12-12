@@ -24,4 +24,8 @@ void startUsvWifiOta();
 void stopUsvWifiOta();
 void printUsvWifiOtaInfo();
 void printUsvWifiScan();
+void initUsvWifiCtrlMutex();
+void startUsvWifiCloudTask();
+void applyUsvStaCredentialsSafe(const char* ssid, const char* pass);
+void shutdownUsvWifiSafe();
 extern WebServer usvWebServer;

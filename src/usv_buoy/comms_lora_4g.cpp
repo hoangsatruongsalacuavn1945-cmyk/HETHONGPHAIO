@@ -1,4 +1,5 @@
 #include "config_pins.h"
+#include "lidar_yds2md.h"
 #include <WiFiUdp.h>
 
 WiFiUDP usvUdp;
@@ -12,6 +13,7 @@ static unsigned long lastUdpPeerRxMs = 0;
 static unsigned long lastUdpTxMs = 0;
 static unsigned long usvWifiWeakSinceMs = 0;
 static unsigned long usvLastGcsAutoScanMs = 0;
+static uint8_t userLoraTxPower = LORA_TX_POWER_DBM;
 
 uint8_t scanUsvI2cBusMask() {
   static const uint8_t kAddrs[8] = {0x0D, 0x10, 0x36, 0x40, 0x41, 0x48, 0x68, 0x76};
@@ -405,6 +407,32 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
         return false;
       }
       *starPtr = '\0';
+    }
+    char* tildePtr = strrchr(cmdClean, '~');
+    if (tildePtr != nullptr && tildePtr > cmdClean) {
+      char* colonPtr = strchr(tildePtr + 1, ':');
+      if (colonPtr != nullptr && colonPtr > tildePtr + 1 && strlen(colonPtr + 1) == 8) {
+        bool digitsOk = true;
+        for (const char* p = tildePtr + 1; p < colonPtr; p++) {
+          if (!isdigit((unsigned char)*p)) { digitsOk = false; break; }
+        }
+        bool hexOk = true;
+        for (int i = 1; i <= 8; i++) {
+          if (!isxdigit((unsigned char)colonPtr[i])) { hexOk = false; break; }
+        }
+        if (digitsOk && hexOk) {
+          uint32_t expectedMac = chemHmac32(cmdClean, (size_t)(colonPtr - cmdClean));
+          char expectedHex[9], rxHex[9];
+          snprintf(expectedHex, sizeof(expectedHex), "%08lX", (unsigned long)expectedMac);
+          for (int i = 0; i < 8; i++) rxHex[i] = (char)toupper((unsigned char)colonPtr[1 + i]);
+          rxHex[8] = '\0';
+          if (!chemConstTimeEq(expectedHex, rxHex)) {
+            Serial.printf("[USV-SEC] Tu choi goi %s sai HMAC-32!\n", srcTag);
+            return false;
+          }
+          *tildePtr = '\0';
+        }
+      }
     }
   }
 
@@ -889,7 +917,8 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
     w = 0;
     applyMotion = false;
   } else if (w == WINCH_CMD_LORA_TX_PWR) {
-    currentLoraTxPower = (uint8_t)constrain(m, 10, 20);
+    userLoraTxPower = (uint8_t)constrain(m, 10, 20);
+    currentLoraTxPower = userLoraTxPower;
     if (loraReady) {
       applyBuoyLoraRfConfig();
       LoRa.receive();
@@ -1006,6 +1035,14 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
                   (unsigned int)usvBinaryTeleMode);
     w = 0;
     applyMotion = false;
+  } else if (w == WINCH_CMD_LIDAR_PWM) {
+    uint8_t newPwm = (uint8_t)constrain(m, 0, 255);
+    setYds2mdPwm(newPwm);
+    nvsPrefs.putUChar("ldr_pwm", newPwm);
+    triggerSirenPattern(SIREN_PAT_ACK, 0, true);
+    Serial.printf("[USV-LIDAR] Doi toc do quay Radar PWM=%u (luu NVS)!\n", (unsigned int)newPwm);
+    w = 0;
+    applyMotion = false;
   }
 
   lastCmdRxTime = now;
@@ -1086,16 +1123,17 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
 // =========================================================================
 // 8. GỬI TELEMETRY LORA (45 TRƯỜNG DỮ LIỆU KHKT + CRC-8) & 4G DUAL-LINK
 // =========================================================================
-static size_t buildUsvTelemetryPacket(char* txBuf, size_t bufSize) {
+static size_t buildUsvTelemetryPacket(char* txBuf, size_t bufSize, bool advanceSeq = true) {
   if (!txBuf || bufSize < 16) return 0;
 
   int ct1Mud  = mudBottomLatched ? 1 : 0;
   int ct2Home = (digitalRead(PIN_CT2_TOP_HOME) == LOW || winchDepthM <= 0.02f) ? 1 : 0;
-  usvTxSeq++;
+  if (advanceSeq) usvTxSeq++;
 
   float ph, tds, ntu, temp, amp, bat, roll, pitch, hdg, doVal, mpuT, ecVal, depthM;
   float solV, bstV, solW, sAmp;
   float distF, distL, distR;
+  bool dfValid, dlValid, drValid;
   uint8_t pwrSt;
   double lat, lng;
   uint8_t alerts;
@@ -1185,6 +1223,7 @@ bool sendBinaryTelemetryFrame() {
   float ph, tds, ntu, temp, amp, bat, roll, pitch, hdg, doVal, mpuT, ecVal, depthM;
   float solV, bstV, solW, sAmp, s3ChipT, thermMaxC, slopePct;
   float distF, distL, distR;
+  bool dfValid, dlValid, drValid;
   uint8_t pwrSt;
   double lat, lng;
   uint8_t alerts;
@@ -1212,9 +1251,12 @@ bool sendBinaryTelemetryFrame() {
   ecVal     = valEC;
   depthM    = winchDepthM;
   s3ChipT   = valS3ChipTemp;
-  distF     = distFrontValid ? valDistFrontCm : 0.0f;
-  distL     = distLeftValid  ? valDistLeftCm  : 0.0f;
-  distR     = distRightValid ? valDistRightCm : 0.0f;
+  dfValid   = distFrontValid;
+  dlValid   = distLeftValid;
+  drValid   = distRightValid;
+  distF     = dfValid ? valDistFrontCm : 0.0f;
+  distL     = dlValid ? valDistLeftCm  : 0.0f;
+  distR     = drValid ? valDistRightCm : 0.0f;
   solV      = valSolarVolt;
   bstV      = valBoostVolt;
   solW      = valSolarWatt;
@@ -1262,9 +1304,9 @@ bool sendBinaryTelemetryFrame() {
   pkt.alt_x10        = (int16_t)constrain((int)lroundf(gpsAltM * 10.0f), -5000, 30000);
   pkt.homed_x10      = (uint16_t)constrain((int)lroundf(homeDistanceM * 10.0f), 0, 65535);
   pkt.tgtHdg_x10     = (uint16_t)constrain((int)lroundf(targetHeadingDeg * 10.0f), 0, 3600);
-  pkt.dist_cm        = (uint16_t)constrain((int)lroundf(distF), 0, 65535);
-  pkt.distL_cm       = (uint16_t)constrain((int)lroundf(distL), 0, 65535);
-  pkt.distR_cm       = (uint16_t)constrain((int)lroundf(distR), 0, 65535);
+  pkt.dist_cm        = dfValid ? (uint16_t)constrain((int)lroundf(distF), 0, 65534) : 0xFFFFU;
+  pkt.distL_cm       = dlValid ? (uint16_t)constrain((int)lroundf(distL), 0, 65534) : 0xFFFFU;
+  pkt.distR_cm       = drValid ? (uint16_t)constrain((int)lroundf(distR), 0, 65534) : 0xFFFFU;
   pkt.solv_x100      = (uint16_t)constrain((int)lroundf(solV * 100.0f), 0, 65535);
   pkt.bstv_x100      = (uint16_t)constrain((int)lroundf(bstV * 100.0f), 0, 65535);
   pkt.solw_x10       = (int16_t)constrain((int)lroundf(solW * 10.0f), -32000, 32000);
@@ -1320,6 +1362,72 @@ void sendLoRaTelemetry() {
                 valSolarWatt, txOk ? "QUEUED" : "DEFER", txBuf);
 }
 
+size_t buildUsvEnvPacket(char* txBuf, size_t bufSize) {
+  if (!txBuf || bufSize < 96) return 0;
+  float airT, airH, dewP, sr04Cm, sonarFCm, lidarCm, a0, a1, a2, a3;
+  bool dOk, hOk, sOk, rStop, condW, adsOk;
+  uint8_t aMask;
+  portENTER_CRITICAL(&dataMux);
+  dOk      = dht11Valid;
+  airT     = dOk ? valAirTemp : 0.0f;
+  airH     = dOk ? valAirHum : 0.0f;
+  dewP     = dOk ? valDewPoint : 0.0f;
+  condW    = dOk && hullCondensationWarn;
+  hOk      = hcsr04Valid;
+  sr04Cm   = hOk ? valHcsr04Cm : 0.0f;
+  sOk      = sonarFrontRawValid;
+  sonarFCm = sOk ? valSonarFrontCm : 0.0f;
+  lidarCm  = valLidarFrontCm;
+  rStop    = rearObstacleStopActive;
+  adsOk    = hasADS1115;
+  aMask    = adsChanValidMask;
+  a0       = valAdsMv[0]; a1 = valAdsMv[1]; a2 = valAdsMv[2]; a3 = valAdsMv[3];
+  portEXIT_CRITICAL(&dataMux);
+
+  bool lOk = (lidarCm > 0.0f) || isYds2mdActive() || hasTFminiPlus || hasVL53L0X;
+  float lHz = getYds2mdScanHz();
+  uint8_t eFlags = (dOk ? ENV_FLAG_DHT_OK : 0U) |
+                   (hOk ? ENV_FLAG_HCSR04_OK : 0U) |
+                   (sOk ? ENV_FLAG_SONAR_F_OK : 0U) |
+                   (lOk ? ENV_FLAG_LIDAR_OK : 0U) |
+                   (adsOk ? ENV_FLAG_ADS1115_OK : 0U) |
+                   (condW ? ENV_FLAG_CONDENSATION : 0U) |
+                   (rStop ? ENV_FLAG_REAR_OBS_STOP : 0U);
+
+  int len = snprintf(
+    txBuf, bufSize - 5,
+    "ENV:%.1f,%.0f,%.1f,%.1f,%.1f,%.1f,%.1f,%u,%.0f,%.0f,%.0f,%.0f,%u,%u",
+    airT, airH, dewP, sr04Cm, sonarFCm, lidarCm, lHz,
+    (unsigned int)aMask, a0, a1, a2, a3, (unsigned int)eFlags,
+    (unsigned int)getYds2mdPwm()
+  );
+  if (len <= 0) return 0;
+  if (len >= (int)bufSize - 5) len = (int)bufSize - 6;
+  uint8_t crc = calcKeyedCRC8(txBuf, (size_t)len);
+  snprintf(txBuf + len, 5, "*%02X", crc);
+  return (size_t)(len + 3);
+}
+
+void sendUsvEnvFrame() {
+  static unsigned long lastEnvSentMs = 0;
+  unsigned long now = millis();
+  if (lastEnvSentMs != 0 && (now - lastEnvSentMs < 2500UL)) return;
+  char envBuf[160];
+  size_t eLen = buildUsvEnvPacket(envBuf, sizeof(envBuf));
+  if (eLen == 0) return;
+
+  bool sent = false;
+  if (usvActiveLinkTier == LINK_WIFI_DIRECT && sendUsvWifiUdpRaw(envBuf)) {
+    sent = true;
+  }
+  if (loraReady && !isLoraTxBusy() && sendLoRaPacketSafe(envBuf)) {
+    sent = true;
+  }
+  if (sent) {
+    lastEnvSentMs = now;
+  }
+}
+
 void checkAndRecoverLoRa() {
   if (isLoraTxBusy()) return;
   unsigned long nowMs = millis();
@@ -1367,8 +1475,8 @@ void checkAndRecoverLoRa() {
   if (!loraReady) {
     initLoRaRadio(true);
   } else {
-    if (loraTxOkCnt >= 5 && batValid && currentLoraTxPower < LORA_TX_POWER_DBM) {
-      currentLoraTxPower = LORA_TX_POWER_DBM;
+    if (loraTxOkCnt >= 5 && batValid && currentLoraTxPower < userLoraTxPower) {
+      currentLoraTxPower = userLoraTxPower;
       LoRa.setTxPower(currentLoraTxPower, PA_OUTPUT_PA_BOOST_PIN);
       LoRa.setOCP((currentLoraTxPower >= 18) ? 160 : 140);
       if (currentLoraTxPower >= 20) sx1278WriteReg(0x4D, 0x87);
@@ -1810,7 +1918,7 @@ void updateSim4GDualLink() {
           reqWifiInfoPrint = true;
         } else if (strncmp(usbRxLine, "WIFI_SCAN", 9) == 0) {
           reqWifiScanPrint = true;
-        } else if (strncmp(usbRxLine, "WIFI_STA:", 9) == 0) {
+        } else if (strncmp(usbRxLine, "WIFI_STA:", 9) == 0 || strncmp(usbRxLine, "WIFI_SET:", 9) == 0) {
           const char* body = usbRxLine + 9;
           const char* comma = strchr(body, ',');
           portENTER_CRITICAL(&dataMux);
@@ -1828,7 +1936,7 @@ void updateSim4GDualLink() {
           reqSaveNvsWifi    = true;
           reqWifiOtaOn      = true;
           portEXIT_CRITICAL(&dataMux);
-          Serial.printf("[USV-OTA] Da cap nhat Wi-Fi STA='%s' -> Se luu NVS va ket noi lai!\n", usvStaSsid);
+          Serial.printf("[USV-WIFI] Da cap nhat Wi-Fi STA='%s' -> Se luu NVS va ket noi + day Cloud!\n", usvStaSsid);
         }
         usbRxIdx = 0;
       }
@@ -2257,7 +2365,8 @@ code{background:#050d16;padding:1px 4px;border-radius:4px;color:var(--aqua)}
       <div class="kv"><div class="k">pH / DO / WQI</div><div class="v" id="d_wat1">-</div></div>
       <div class="kv"><div class="k">TDS / NTU / Temp</div><div class="v" id="d_wat2">-</div></div>
       <div class="kv"><div class="k">L298N Kép (L / R)</div><div class="v" id="d_mot">-</div></div>
-      <div class="kv"><div class="k">LiDAR / JSN (F/L/R)</div><div class="v" id="d_dist">-</div></div>
+      <div class="kv"><div class="k">LiDAR / JSN / HC-SR04 #2</div><div class="v" id="d_dist">-</div></div>
+      <div class="kv"><div class="k">DHT11 Không khí / Khoang</div><div class="v" id="d_dht">-</div></div>
       <div class="kv"><div class="k">Tời &amp; Công tắc CT</div><div class="v" id="d_win">-</div></div>
     </div>
   </div>
@@ -2270,7 +2379,7 @@ code{background:#050d16;padding:1px 4px;border-radius:4px;color:var(--aqua)}
       <div class="kv"><div class="k">Chip S3 / Heap / Uptime</div><div class="v" id="x_sys">-</div></div>
       <div class="kv"><div class="k">Blackbox / Leak / RTCA</div><div class="v" id="x_bb">-</div></div>
     </div>
-    <h2>Bus I2C (0x0D..0x76) &amp; 14 Linh Kiện</h2>
+    <h2>Bus I2C (0x0D..0x76) &amp; 16 Linh Kiện</h2>
     <div class="chips" id="x_i2c"></div>
     <div class="chips" id="x_hw" style="margin-top:6px"></div>
   </div>
@@ -2313,10 +2422,10 @@ code{background:#050d16;padding:1px 4px;border-radius:4px;color:var(--aqua)}
   </div>
 </div></div>
 <script>
-const tokEl=document.getElementById('tok');tokEl.value=localStorage.getItem('usv_ota_token')||'';
+const tokEl=document.getElementById('tok');tokEl.value=sessionStorage.getItem('usv_ota_token')||'';
 let uploading=false;
 const I2C_N=[['0x0D GY271'],['0x10 TFmini'],['0x36 AS5600'],['0x40 INASol'],['0x41 INABst'],['0x48 ADS1115'],['0x68 MPU6050'],['0x76 MS5837']];
-const HW_N=['DS18','pH','TDS','NTU','ACS','BAT','MPU','GY','LoRa','4G','GPS','Dist','Sol','Bst'];
+const HW_N=['DS18','pH','TDS','NTU','ACS','BAT','MPU','GY','LoRa','4G','GPS','Dist','Sol','Bst','DHT','LiDAR'];
 function swTab(i,btn){
   document.querySelectorAll('.tab').forEach((b,idx)=>b.classList.toggle('act',idx===i));
   document.querySelectorAll('.pane').forEach((p,idx)=>p.classList.toggle('act',idx===i));
@@ -2343,7 +2452,8 @@ async function pollStatus(){
       document.getElementById('d_wat1').textContent=d.ph.toFixed(2)+' | '+d.do.toFixed(2)+'mg/L | WQI '+d.wqi;
       document.getElementById('d_wat2').textContent=d.tds.toFixed(0)+'ppm | '+d.ntu.toFixed(0)+'NTU | '+d.temp.toFixed(1)+'C';
       document.getElementById('d_mot').textContent=d.mot_l+' / '+d.mot_r+' PWM';
-      document.getElementById('d_dist').textContent='LD:'+d.lidar_cm.toFixed(0)+' F:'+d.dist_f.toFixed(0)+' L:'+d.dist_l.toFixed(0)+' R:'+d.dist_r.toFixed(0);
+      document.getElementById('d_dist').textContent='LD:'+d.lidar_cm.toFixed(0)+'('+Number(d.lidar_hz||0).toFixed(1)+'Hz) F:'+d.dist_f.toFixed(0)+' SR04:'+(d.hcsr04_ok?Number(d.hcsr04_cm||0).toFixed(0)+'cm':'--');
+      document.getElementById('d_dht').textContent=d.dht_ok?(Number(d.air_temp||0).toFixed(1)+'C | '+Number(d.air_hum||0).toFixed(0)+'% | DP:'+Number(d.dew_point||0).toFixed(1)+'C'+(d.hull_cond_warn?' NGUNG_TU!':'')):'CHUA CAM';
       document.getElementById('d_win').textContent=d.depth_m.toFixed(2)+'m | CT1:'+d.ct1+' CT2:'+d.ct2;
       document.getElementById('x_bat').textContent=d.bat.toFixed(2)+'V ('+d.soc_pct+'% '+d.mah_rem.toFixed(0)+'mAh ~'+d.min_rem+'m)';
       document.getElementById('x_pwr').textContent='Sol:'+d.solar_v.toFixed(1)+'V/'+d.solar_w.toFixed(1)+'W | Bst:'+d.boost_v.toFixed(1)+'V';
@@ -2360,7 +2470,7 @@ pollStatus();setInterval(pollStatus,2000);
 async function sendCmd(qs){
   const tok=(tokEl.value||'').trim(),cm=document.getElementById('cmsg');
   if(!tok){cm.className='err';cm.textContent='Nhập Token trước khi gửi lệnh!';return;}
-  localStorage.setItem('usv_ota_token',tok);
+  sessionStorage.setItem('usv_ota_token',tok);
   try{
     const r=await fetch('/api/cmd?'+qs,{method:'POST',headers:{'X-GCS-Token':tok}});
     const t=await r.text();cm.className=r.ok?'ok':'err';cm.textContent=t;pollStatus();
@@ -2372,7 +2482,7 @@ function startOta(){
   const msg=document.getElementById('msg'),bar=document.getElementById('bar'),barBg=document.getElementById('barBg'),btn=document.getElementById('btnUp');
   if(!tok){msg.className='err';msg.textContent='Vui lòng nhập mã xác thực OTA!';return;}
   if(!f){msg.className='err';msg.textContent='Vui lòng chọn file firmware.bin!';return;}
-  localStorage.setItem('usv_ota_token',tok);
+  sessionStorage.setItem('usv_ota_token',tok);
   uploading=true;btn.disabled=true;barBg.style.display='block';bar.style.width='0%';
   msg.className='warn';msg.textContent='Đang dừng động cơ/tời và tải firmware lên Phao...';
   const fd=new FormData();fd.append('firmware',f,f.name);
@@ -2399,7 +2509,7 @@ async function scanWifi(){
 async function saveWifi(){
   const tok=(tokEl.value||'').trim(),ssid=document.getElementById('ssid').value.trim(),pass=document.getElementById('pass').value,wm=document.getElementById('wmsg');
   if(!tok||!ssid){wm.className='err';wm.textContent='Nhập Token và Tên Wi-Fi!';return;}
-  localStorage.setItem('usv_ota_token',tok);
+  sessionStorage.setItem('usv_ota_token',tok);
   try{const body=new URLSearchParams({ssid:ssid,pass:pass});const r=await fetch('/api/wifi',{method:'POST',headers:{'X-GCS-Token':tok,'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()});wm.className=r.ok?'ok':'err';wm.textContent=await r.text();}catch(e){wm.className='err';wm.textContent='Lỗi kết nối!';}
 }
 </script></body></html>
@@ -2413,6 +2523,7 @@ void enterUsvOtaSafeMode() {
   cmdWinch      = 0;
   driveMotor(0);
   driveWinch(WINCH_CMD_STOP);
+  ledcWrite(LIDAR_LEDC_CH, 0);
 #if USE_DUAL_MOTOR_L298N == 0
   rudderServo.write(90);
 #endif
@@ -2439,11 +2550,68 @@ bool isUsvOtaAuthenticated() {
   return false;
 }
 
+static SemaphoreHandle_t usvWifiCtrlMutex = nullptr;
+static volatile bool usvWifiTransitionPaused = false;
+static volatile unsigned long usvWifiPausedAtMs = 0;
+static volatile bool usvWifiCloudBusy = false;
+
+void initUsvWifiCtrlMutex() {
+  if (!usvWifiCtrlMutex) {
+    usvWifiCtrlMutex = xSemaphoreCreateMutex();
+  }
+}
+
+static void ensureUsvWifiCtrlMutex() {
+  initUsvWifiCtrlMutex();
+}
+
+static bool lockUsvWifiCtrl(bool pauseCloud, TickType_t waitTicks = pdMS_TO_TICKS(150)) {
+  if (pauseCloud) {
+    usvWifiTransitionPaused = true;
+    usvWifiPausedAtMs = millis();
+  }
+  ensureUsvWifiCtrlMutex();
+  if (!usvWifiCtrlMutex) return true;
+  return xSemaphoreTake(usvWifiCtrlMutex, waitTicks) == pdTRUE;
+}
+
+static void unlockUsvWifiCtrl(bool took, bool resumeCloud) {
+  if (took && usvWifiCtrlMutex) xSemaphoreGive(usvWifiCtrlMutex);
+  if (resumeCloud) usvWifiTransitionPaused = false;
+}
+
+void applyUsvStaCredentialsSafe(const char* ssid, const char* pass) {
+  if (!ssid || ssid[0] == '\0') return;
+  bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
+  if (took) {
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.begin(ssid, pass ? pass : "");
+    WiFi.setTxPower(WIFI_POWER_15dBm);
+  }
+  unlockUsvWifiCtrl(took, true);
+}
+
+void shutdownUsvWifiSafe() {
+  bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
+  if (took && !usvWifiCloudBusy) {
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_OFF);
+  }
+  unlockUsvWifiCtrl(took, true);
+}
+
 int scanUsvWifiSafe(bool &outPausedSta) {
   curMotor = 0;
   cmdMotor = 0;
   driveMotor(0);
   driveWinch(WINCH_CMD_STOP);
+  ledcWrite(LIDAR_LEDC_CH, 0);
+  bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
+  if (!took || usvWifiCloudBusy) {
+    unlockUsvWifiCtrl(took, true);
+    outPausedSta = false;
+    return WIFI_SCAN_FAILED;
+  }
   outPausedSta = (WiFi.status() != WL_CONNECTED && strlen(usvStaSsid) > 0);
   if (outPausedSta) {
     WiFi.setAutoReconnect(false);
@@ -2451,16 +2619,21 @@ int scanUsvWifiSafe(bool &outPausedSta) {
   }
   esp_task_wdt_reset();
   WiFi.scanNetworks(true, false); // Non-blocking async scan
+  unlockUsvWifiCtrl(took, false);
   return WIFI_SCAN_RUNNING;
 }
 
 void finishUsvWifiScan(bool pausedSta) {
-  WiFi.scanDelete();
-  if (pausedSta && strlen(usvStaSsid) > 0) {
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(usvStaSsid, usvStaPass);
-    WiFi.setTxPower(WIFI_POWER_15dBm);
+  bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
+  if (took) {
+    WiFi.scanDelete();
+    if (pausedSta && strlen(usvStaSsid) > 0) {
+      WiFi.setAutoReconnect(true);
+      WiFi.begin(usvStaSsid, usvStaPass);
+      WiFi.setTxPower(WIFI_POWER_15dBm);
+    }
   }
+  unlockUsvWifiCtrl(took, true);
 }
 
 static bool extractJsonField(const String& body, const char* key, String& outVal) {
@@ -2629,9 +2802,13 @@ void setupUsvWebRoutes() {
 
   usvWebServer.on("/api/diag", HTTP_GET, []() {
     float ph, tds, ntu, temp, doVal, bat, solV, solW, bstV, depthM;
-    float dF, dL, dR, lidarCm, slpAcid, slpAlk, driftMv, chipT;
+    float dF, dL, dR, lidarCm, sonarFCm, slpAcid, slpAlk, driftMv, chipT;
+    float ads0, ads1, ads2, ads3, adsS0, adsS1, adsS2, adsS3;
+    float airT, airH, dewP, heatI, sr04Cm, sndSpd;
     int wqi, ct1, ct2;
     uint16_t hwM, adfM;
+    bool sonarOk = false, dhtOk = false, condWarn = false, sr04Ok = false, rearStop = false;
+    uint8_t dSrc = 0, adsMaskSnap = 0;
     portENTER_CRITICAL(&dataMux);
     ph = valPH; tds = valTDS; ntu = valNTU; temp = valTemp; doVal = valDO; wqi = valWQI;
     bat = valVolt3S; solV = valSolarVolt; solW = valSolarWatt; bstV = valBoostVolt;
@@ -2639,11 +2816,33 @@ void setupUsvWebRoutes() {
     dF = distFrontValid ? valDistFrontCm : 0.0f;
     dL = distLeftValid ? valDistLeftCm : 0.0f;
     dR = distRightValid ? valDistRightCm : 0.0f;
-    lidarCm = hasTFminiPlus ? valLidarFrontCm : ((hasVL53L0X && distFrontValid) ? valDistFrontCm : 0.0f);
+    sonarOk = sonarFrontRawValid;
+    sonarFCm = sonarOk ? valSonarFrontCm : 0.0f;
+    sr04Ok = hcsr04Valid;
+    sr04Cm = sr04Ok ? valHcsr04Cm : 0.0f;
+    rearStop = rearObstacleStopActive;
+    sndSpd = valSoundSpeedMs;
+    dhtOk = dht11Valid;
+    airT = dhtOk ? valAirTemp : 0.0f;
+    airH = dhtOk ? valAirHum : 0.0f;
+    dewP = dhtOk ? valDewPoint : 0.0f;
+    heatI = dhtOk ? valHeatIndex : 0.0f;
+    condWarn = dhtOk && hullCondensationWarn;
+    lidarCm = valLidarFrontCm;
+    dSrc = distFrontSource;
+    ads0 = valAdsMv[0]; ads1 = valAdsMv[1]; ads2 = valAdsMv[2]; ads3 = valAdsMv[3];
+    adsS0 = valAdsSpanMv[0]; adsS1 = valAdsSpanMv[1]; adsS2 = valAdsSpanMv[2]; adsS3 = valAdsSpanMv[3];
+    adsMaskSnap = adsChanValidMask;
     slpAcid = phSlopeVPerUnit; slpAlk = phSlopeAlk; driftMv = phDriftMv;
     hwM = hwHealthMask; adfM = adcFaultMask;
     chipT = (valS3ChipTemp > 1.0f) ? valS3ChipTemp : temperatureRead();
     portEXIT_CRITICAL(&dataMux);
+
+    bool lidarOk = (lidarCm > 0.0f) || isYds2mdActive() || hasTFminiPlus || hasVL53L0X;
+    float lidarHz = getYds2mdScanHz();
+    uint16_t lidarRpm = 0; uint32_t lidarPktsOk = 0, lidarPktsBad = 0;
+    getYds2mdStats(lidarRpm, lidarPktsOk, lidarPktsBad);
+    const char *srcStr = (dSrc == 3) ? "FUSED" : ((dSrc == 2) ? "LIDAR" : ((dSrc == 1) ? "SONAR" : "NONE"));
 
     bool staOk = (WiFi.status() == WL_CONNECTED);
     char ssidEsc[80], reasonEsc[48];
@@ -2651,7 +2850,7 @@ void setupUsvWebRoutes() {
     chemJsonEscapeInto(reasonEsc, sizeof(reasonEsc), usvLastHandoverReason);
     float slopePctSnap = phElectrodeSlopePct;
     float thermMaxSnap = thermalMaxC;
-    char json[1536];
+    char json[2688];
     snprintf(
       json, sizeof(json),
       "{\"ok\":true,\"active_link\":\"%s\",\"trilink_mode\":%u,\"handover_cnt\":%lu,\"last_handover\":\"%s\","
@@ -2659,11 +2858,15 @@ void setupUsvWebRoutes() {
       "\"lora_prof\":%u,\"lora_tx_ok\":%lu,\"lora_crc_err\":%lu,\"rf_auth_fail\":%lu,"
       "\"sim4g_online\":%s,\"sim4g_net\":%s,\"sim4g_turbo\":%s,\"sim4g_ok\":%lu,\"sim4g_fail\":%lu,\"sim4g_http\":%d,"
       "\"hw_mask\":%u,\"i2c_mask\":%u,\"adc_mv\":[%u,%u,%u,%u,%u],\"adc_fault\":%u,\"ads1115\":%d,"
+      "\"ads_mv\":[%.1f,%.1f,%.1f,%.1f],\"ads_span_mv\":[%.1f,%.1f,%.1f,%.1f],\"ads_mask\":%u,"
       "\"ph_slope_acid\":%.4f,\"ph_slope_alk\":%.4f,\"ph_drift_mv\":%.1f,\"ph_drift_warn\":%s,\"rtca_anom\":%d,"
       "\"phSlopePct\":%.1f,\"lakeMaxSafeDepthM\":%.2f,\"drActive\":%s,\"thermalMaxC\":%.1f,\"loraReady\":%s,\"binMode\":%u,"
       "\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.0f,\"temp\":%.1f,\"do\":%.2f,\"wqi\":%d,"
       "\"bat\":%.2f,\"soc_pct\":%d,\"mah_rem\":%.1f,\"min_rem\":%d,\"solar_v\":%.1f,\"solar_w\":%.1f,\"boost_v\":%.1f,\"power_state\":%u,"
-      "\"leak\":%d,\"mot_l\":%d,\"mot_r\":%d,\"lidar_cm\":%.1f,\"dist_f\":%.1f,\"dist_l\":%.1f,\"dist_r\":%.1f,"
+      "\"leak\":%d,\"mot_l\":%d,\"mot_r\":%d,\"lidar_cm\":%.1f,\"lidar_ok\":%s,\"lidar_hz\":%.1f,\"lidar_rpm\":%u,\"lidar_pwm\":%u,\"lidar_pkts_ok\":%lu,\"lidar_pkts_bad\":%lu,"
+      "\"sonar_f_cm\":%.1f,\"sonar_ok\":%s,\"hcsr04_ok\":%s,\"hcsr04_cm\":%.1f,\"rear_obs_stop\":%s,\"sound_spd_ms\":%.2f,"
+      "\"dht_ok\":%s,\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"heat_idx\":%.1f,\"hull_cond_warn\":%s,"
+      "\"dist_src\":\"%s\",\"dist_f\":%.1f,\"dist_l\":%.1f,\"dist_r\":%.1f,"
       "\"depth_m\":%.2f,\"ct1\":%d,\"ct2\":%d,\"heap\":%u,\"min_heap\":%u,\"chip_temp\":%.1f,\"cpu_mhz\":%lu,\"uptime\":%lu,\"bb_pending\":%s}",
       getActiveLinkTierName((uint8_t)usvActiveLinkTier), (unsigned int)usvTriLinkMode,
       (unsigned long)usvHandoverCount, reasonEsc,
@@ -2675,11 +2878,15 @@ void setupUsvWebRoutes() {
       (unsigned int)hwM, (unsigned int)usvI2cFoundMask,
       (unsigned int)diagPH.mv, (unsigned int)diagTDS.mv, (unsigned int)diagNTU.mv, (unsigned int)diagACS.mv, (unsigned int)diagBAT.mv,
       (unsigned int)adfM, hasADS1115 ? 1 : 0,
+      ads0, ads1, ads2, ads3, adsS0, adsS1, adsS2, adsS3, (unsigned int)adsMaskSnap,
       slpAcid, slpAlk, driftMv, phDriftWarning ? "true" : "false", rtcaWaterAnomaly ? 1 : 0,
       slopePctSnap, lakeMaxSafeDepthM, drActive ? "true" : "false", thermMaxSnap, loraReady ? "true" : "false", (unsigned int)usvBinaryTeleMode,
       ph, tds, ntu, temp, doVal, wqi,
       bat, coulombState.socPct, coulombState.remainingMah, coulombState.estRemainMin, solV, solW, bstV, (unsigned int)powerSystemState,
-      leakAlertActive ? 1 : 0, curMotorL, curMotorR, lidarCm, dF, dL, dR,
+      leakAlertActive ? 1 : 0, curMotorL, curMotorR, lidarCm, lidarOk ? "true" : "false", lidarHz, (unsigned int)lidarRpm, (unsigned int)getYds2mdPwm(), (unsigned long)lidarPktsOk, (unsigned long)lidarPktsBad,
+      sonarFCm, sonarOk ? "true" : "false", sr04Ok ? "true" : "false", sr04Cm, rearStop ? "true" : "false", sndSpd,
+      dhtOk ? "true" : "false", airT, airH, dewP, heatI, condWarn ? "true" : "false",
+      srcStr, dF, dL, dR,
       depthM, ct1, ct2, (unsigned int)ESP.getFreeHeap(), (unsigned int)esp_get_minimum_free_heap_size(),
       chipT, (unsigned long)getCpuFrequencyMhz(), (unsigned long)(millis() / 1000UL),
       hasBlackboxRecords() ? "true" : "false"
@@ -2710,14 +2917,56 @@ void setupUsvWebRoutes() {
       "\"min_c\":%.2f,\"max_c\":%.2f,\"avg_c\":%.2f,\"hotspot_pct\":%u,\"grid\":[",
       hasT ? "true" : "false", sName, tMin, tMax, tAvg, (unsigned int)hpPct
     );
-    for (int i = 0; i < 64 && pos > 0 && pos + 16 < (int)sizeof(json); i++) {
-      pos += snprintf(json + pos, sizeof(json) - (size_t)pos, "%s%.2f", (i > 0) ? "," : "", gridSnap[i]);
+    if (pos < 0) pos = 0;
+    else if ((size_t)pos >= sizeof(json)) pos = (int)sizeof(json) - 1;
+    for (int i = 0; i < 64 && pos + 16 < (int)sizeof(json); i++) {
+      int w = snprintf(json + pos, sizeof(json) - (size_t)pos, "%s%.2f", (i > 0) ? "," : "", gridSnap[i]);
+      if (w < 0) break;
+      if ((size_t)pos + (size_t)w >= sizeof(json)) {
+        pos = (int)sizeof(json) - 1;
+        break;
+      }
+      pos += w;
     }
     if (pos > 0 && pos + 3 < (int)sizeof(json)) {
       snprintf(json + pos, sizeof(json) - (size_t)pos, "]}");
     }
     usvWebServer.send(200, "application/json", json);
   });
+
+  usvWebServer.on("/api/lidar", HTTP_GET, []() {
+    static char lidarJson[3840];
+    formatYds2mdJson(lidarJson, sizeof(lidarJson));
+    usvWebServer.sendHeader("Access-Control-Allow-Origin", "*");
+    usvWebServer.send(200, "application/json", lidarJson);
+  });
+
+  auto handleLidarPwm = []() {
+    int val = (int)getYds2mdPwm();
+    bool hasVal = usvWebServer.hasArg("val");
+    int parsedVal = val;
+    if (hasVal) {
+      parsedVal = usvWebServer.arg("val").toInt();
+    } else if (usvWebServer.hasArg("plain")) {
+      hasVal = extractJsonIntField(usvWebServer.arg("plain"), "val", parsedVal);
+    }
+    if (hasVal) {
+      if (!isUsvOtaAuthenticated()) {
+        usvWebServer.sendHeader("Access-Control-Allow-Origin", "*");
+        usvWebServer.send(401, "application/json", "{\"ok\":false,\"err\":\"Unauthorized\"}");
+        return;
+      }
+      val = constrain(parsedVal, 0, 255);
+      setYds2mdPwm((uint8_t)val);
+      nvsPrefs.putUChar("ldr_pwm", (uint8_t)val);
+    }
+    char resp[64];
+    snprintf(resp, sizeof(resp), "{\"ok\":true,\"pwm\":%d}", val);
+    usvWebServer.sendHeader("Access-Control-Allow-Origin", "*");
+    usvWebServer.send(200, "application/json", resp);
+  };
+  usvWebServer.on("/api/lidar_pwm", HTTP_GET, handleLidarPwm);
+  usvWebServer.on("/api/lidar_pwm", HTTP_POST, handleLidarPwm);
 
   usvWebServer.on("/api/cmd", HTTP_POST, []() {
     if (!isUsvOtaAuthenticated()) {
@@ -2754,10 +3003,11 @@ void setupUsvWebRoutes() {
     }
     if (cBuf[0] != '\0') {
       int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -40;
-      applyIncomingCommand(cBuf, rssi, 12.0f, "WIFI_WEB");
-      char okResp[96];
-      snprintf(okResp, sizeof(okResp), "{\"ok\":true,\"cmd\":\"%s\"}", cBuf);
-      usvWebServer.send(200, "application/json", okResp);
+      bool ok = applyIncomingCommand(cBuf, rssi, 12.0f, "WIFI_WEB");
+      char escCmd[72], okResp[112];
+      chemJsonEscapeInto(escCmd, sizeof(escCmd), cBuf);
+      snprintf(okResp, sizeof(okResp), "{\"ok\":%s,\"cmd\":\"%s\"}", ok ? "true" : "false", escCmd);
+      usvWebServer.send(ok ? 200 : 400, "application/json", okResp);
     } else {
       usvWebServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Missing cmd\"}");
     }
@@ -2810,14 +3060,19 @@ void setupUsvWebRoutes() {
       cmdMotor = 0;
       driveMotor(0);
       driveWinch(WINCH_CMD_STOP);
-      if (WiFi.getMode() == WIFI_AP) WiFi.mode(WIFI_AP_STA);
-      WiFi.scanNetworks(true, false); // Async scan, non-blocking!
+      bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
+      if (took && !usvWifiCloudBusy) {
+        if (WiFi.getMode() == WIFI_AP) WiFi.mode(WIFI_AP_STA);
+        WiFi.scanNetworks(true, false); // Async scan, non-blocking!
+      }
+      unlockUsvWifiCtrl(took, false);
       usvWebServer.send(202, "application/json", "{\"scanning\":true,\"nets\":[]}");
       return;
     }
     static char scanJson[2048];
     size_t pos = 0;
-    pos += (size_t)snprintf(scanJson, sizeof(scanJson), "{\"nets\":[");
+    int w0 = snprintf(scanJson, sizeof(scanJson), "{\"nets\":[");
+    if (w0 > 0) pos = min((size_t)w0, sizeof(scanJson) - 1);
     bool first = true;
     for (int i = 0; i < n && pos + 140 < sizeof(scanJson); i++) {
       String rawSsid = WiFi.SSID(i);
@@ -2830,10 +3085,16 @@ void setupUsvWebRoutes() {
       if (w > 0 && pos + (size_t)w < sizeof(scanJson)) {
         pos += (size_t)w;
         first = false;
+      } else {
+        break;
       }
     }
-    WiFi.scanDelete();
-    snprintf(scanJson + pos, sizeof(scanJson) - pos, "]}");
+    bool tookDel = lockUsvWifiCtrl(false, pdMS_TO_TICKS(100));
+    if (tookDel) WiFi.scanDelete();
+    unlockUsvWifiCtrl(tookDel, true);
+    if (pos + 3 <= sizeof(scanJson)) {
+      snprintf(scanJson + pos, sizeof(scanJson) - pos, "]}");
+    }
     usvWebServer.send(200, "application/json", scanJson);
   });
 
@@ -2858,9 +3119,7 @@ void setupUsvWebRoutes() {
     copyStringSafe(usvStaPass, sizeof(usvStaPass), newPass.c_str());
     nvsPrefs.putString("sta_ssid", usvStaSsid);
     nvsPrefs.putString("sta_pass", usvStaPass);
-    WiFi.mode(WIFI_AP_STA);
-    WiFi.begin(usvStaSsid, usvStaPass);
-    WiFi.setTxPower(WIFI_POWER_15dBm);
+    applyUsvStaCredentialsSafe(usvStaSsid, usvStaPass);
     Serial.printf("[USV-OTA] Da luu NVS Wi-Fi STA='%s' va ket noi lai!\n", usvStaSsid);
     usvWebServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Da luu Wi-Fi va dang ket noi lai...\"}");
   });
@@ -2872,6 +3131,8 @@ void setupUsvWebRoutes() {
         return;
       }
       bool ok = !Update.hasError() && usvOtaHeaderChecked;
+      usvOtaUploadAuth    = false;
+      usvOtaHeaderChecked = false;
       usvWebServer.sendHeader("Connection", "close");
       usvWebServer.send(ok ? 200 : 400, "text/plain", ok ? "OK_REBOOTING" : "FAIL_INVALID_IMAGE");
       if (ok) {
@@ -2905,6 +3166,7 @@ void setupUsvWebRoutes() {
         if (!usvOtaHeaderChecked && upload.currentSize > 0) {
           if (upload.buf[0] != 0xE9) {
             Serial.printf("[USV-OTA] File khong hop le (magic=0x%02X != 0xE9) -> Huy OTA!\n", upload.buf[0]);
+            usvOtaUploadAuth = false;
             Update.abort();
             exitUsvOtaSafeMode(true);
             return;
@@ -2921,13 +3183,12 @@ void setupUsvWebRoutes() {
           Serial.printf("[USV-OTA] WEB OTA THANH CONG (%u bytes). Khoi dong lai...\n", upload.totalSize);
         } else {
           Update.printError(Serial);
-          if (Update.canRollBack()) {
-            Update.rollBack();
-            Serial.println(F("[USV-OTA] Da kich hoat Rollback phien ban an toan truoc do."));
-          }
+          Update.abort();
           exitUsvOtaSafeMode(true);
         }
       } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        usvOtaUploadAuth    = false;
+        usvOtaHeaderChecked = false;
         Update.abort();
         exitUsvOtaSafeMode(true);
         Serial.println(F("[USV-OTA] Upload Web bi ngat giua chung -> Da huy an toan."));
@@ -2943,23 +3204,27 @@ static bool wifiScanPrintRestoreOff = false;
 void startUsvWifiDirect() {
   IPAddress apIP(192, 168, 5, 1);
   IPAddress apMask(255, 255, 255, 0);
-  if (!wifiDirectActive && !wifiOtaActive) {
-    WiFi.mode(WIFI_AP_STA);
-    WiFi.softAPConfig(apIP, apIP, apMask);
-    WiFi.softAP(USV_OTA_WIFI_SSID, DEFAULT_AP_WIFI_PASS);
-    WiFi.setAutoReconnect(false);
-    if (usvTriLinkMode != TRILINK_LORA_ONLY || strlen(usvStaSsid) > 0) {
-      WiFi.scanNetworks(true, false);
-      wifiOtaStaScanPending = true;
-      usvLastGcsAutoScanMs = millis();
-    } else {
-      wifiOtaStaScanPending = false;
+  bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
+  if (took) {
+    if (!wifiDirectActive && !wifiOtaActive) {
+      WiFi.mode(WIFI_AP_STA);
+      WiFi.softAPConfig(apIP, apIP, apMask);
+      WiFi.softAP(USV_OTA_WIFI_SSID, DEFAULT_AP_WIFI_PASS);
+      WiFi.setAutoReconnect(false);
+      if (usvTriLinkMode != TRILINK_LORA_ONLY || strlen(usvStaSsid) > 0) {
+        WiFi.scanNetworks(true, false);
+        wifiOtaStaScanPending = true;
+        usvLastGcsAutoScanMs = millis();
+      } else {
+        wifiOtaStaScanPending = false;
+      }
+    } else if (WiFi.getMode() == WIFI_AP) {
+      WiFi.mode(WIFI_AP_STA);
     }
-  } else if (WiFi.getMode() == WIFI_AP) {
-    WiFi.mode(WIFI_AP_STA);
+    WiFi.setTxPower(WIFI_POWER_15dBm);
+    WiFi.setSleep(false);
   }
-  WiFi.setTxPower(WIFI_POWER_15dBm);
-  WiFi.setSleep(false);
+  unlockUsvWifiCtrl(took, !wifiOtaStaScanPending);
 
   if (!usvDnsStarted) {
     usvDnsServer.start(53, "*", apIP);
@@ -3036,12 +3301,16 @@ void updateUsvWifiDirectUdp() {
 
   unsigned long now = millis();
   if (usvTriLinkMode != TRILINK_LORA_ONLY && WiFi.status() != WL_CONNECTED &&
-      !wifiOtaStaScanPending && !wifiScanPrintPending &&
+      !wifiOtaStaScanPending && !wifiScanPrintPending && !usvWifiCloudBusy &&
       (now - usvLastGcsAutoScanMs >= 12000UL)) {
     usvLastGcsAutoScanMs = now;
-    if (WiFi.getMode() == WIFI_AP) WiFi.mode(WIFI_AP_STA);
-    WiFi.scanNetworks(true, false);
-    wifiOtaStaScanPending = true;
+    bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(100));
+    if (took && !usvWifiCloudBusy) {
+      if (WiFi.getMode() == WIFI_AP) WiFi.mode(WIFI_AP_STA);
+      WiFi.scanNetworks(true, false);
+      wifiOtaStaScanPending = true;
+    }
+    unlockUsvWifiCtrl(took, !wifiOtaStaScanPending);
   }
 
   if (!usvUdpStarted) return;
@@ -3060,6 +3329,14 @@ void updateUsvWifiDirectUdp() {
     }
     char* p = pkt;
     while (*p == ' ' || *p == '\t') p++;
+
+    static uint32_t lastValidWifiUdpSeq = 0;
+    bool allowIdleWifiReset = (lastUdpPeerRxMs == 0 || (now - lastUdpPeerRxMs) > 8000UL);
+    if (!chemVerifyAndStripRfPacket(p, &lastValidWifiUdpSeq, allowIdleWifiReset)) {
+      rfAuthFailCount++;
+      Serial.println(F("[USV-SEC] Tu choi goi UDP Wi-Fi sai CRC8/HMAC/Replay!"));
+      continue;
+    }
 
     wifiDirectPeerIp = usvUdp.remoteIP();
     uint16_t rPort = usvUdp.remotePort();
@@ -3085,7 +3362,7 @@ void updateUsvWifiDirectUdp() {
   if ((staGcsOk || peerActive) && (now - lastUdpTxMs >= txPeriodMs)) {
     lastUdpTxMs = now;
     char udpBuf[LORA_PACKET_MAX_LEN];
-    size_t uLen = buildUsvTelemetryPacket(udpBuf, sizeof(udpBuf));
+    size_t uLen = buildUsvTelemetryPacket(udpBuf, sizeof(udpBuf), false);
     if (uLen > 0) {
       IPAddress gwIp = WiFi.gatewayIP();
       if (staGcsOk && gwIp != IPAddress(0, 0, 0, 0)) {
@@ -3109,25 +3386,29 @@ void startUsvWifiOta() {
 
   IPAddress apIP(192, 168, 5, 1);
   IPAddress apMask(255, 255, 255, 0);
-  if (!wifiDirectActive) {
-    if (strlen(usvStaSsid) > 0) {
-      WiFi.mode(WIFI_AP_STA);
-      WiFi.softAPConfig(apIP, apIP, apMask);
-      WiFi.softAP(USV_OTA_WIFI_SSID, DEFAULT_AP_WIFI_PASS);
-      WiFi.setAutoReconnect(false);
-      WiFi.scanNetworks(true, false); // Non-blocking async scan on Core 1
-      wifiOtaStaScanPending = true;
-    } else {
-      WiFi.setAutoReconnect(false);
-      WiFi.mode(WIFI_AP);
-      WiFi.softAPConfig(apIP, apIP, apMask);
-      WiFi.softAP(USV_OTA_WIFI_SSID, DEFAULT_AP_WIFI_PASS);
-      wifiOtaStaScanPending = false;
+  bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
+  if (took) {
+    if (!wifiDirectActive) {
+      if (strlen(usvStaSsid) > 0) {
+        WiFi.mode(WIFI_AP_STA);
+        WiFi.softAPConfig(apIP, apIP, apMask);
+        WiFi.softAP(USV_OTA_WIFI_SSID, DEFAULT_AP_WIFI_PASS);
+        WiFi.setAutoReconnect(false);
+        WiFi.scanNetworks(true, false); // Non-blocking async scan on Core 1
+        wifiOtaStaScanPending = true;
+      } else {
+        WiFi.setAutoReconnect(false);
+        WiFi.mode(WIFI_AP);
+        WiFi.softAPConfig(apIP, apIP, apMask);
+        WiFi.softAP(USV_OTA_WIFI_SSID, DEFAULT_AP_WIFI_PASS);
+        wifiOtaStaScanPending = false;
+      }
     }
+    // Tang cong suat Wi-Fi OTA len 15dBm de tam ket noi xa & on dinh hon
+    WiFi.setTxPower(WIFI_POWER_15dBm);
+    WiFi.setSleep(false);
   }
-  // Tang cong suat Wi-Fi OTA len 15dBm de tam ket noi xa & on dinh hon
-  WiFi.setTxPower(WIFI_POWER_15dBm);
-  WiFi.setSleep(false);
+  unlockUsvWifiCtrl(took, !wifiOtaStaScanPending);
 
   if (MDNS.begin(USV_OTA_MDNS_HOST)) {
     MDNS.addService("http", "tcp", 80);
@@ -3214,25 +3495,37 @@ void stopUsvWifiOta() {
   wifiOtaActive = false;
 
   if (!wifiDirectActive || batTier3CutoffActive) {
+    if (usvWifiCloudBusy && !batTier3CutoffActive) {
+      usvWifiTransitionPaused = true;
+      usvWifiPausedAtMs = millis();
+      reqWifiOtaOff = true;
+      return;
+    }
+    bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
     wifiOtaStaScanPending = false;
-    WiFi.scanDelete();
-    if (usvDnsStarted) {
-      usvDnsServer.stop();
-      usvDnsStarted = false;
+    if (took) {
+      WiFi.scanDelete();
+      if (usvDnsStarted) {
+        usvDnsServer.stop();
+        usvDnsStarted = false;
+      }
+      if (usvUdpStarted) {
+        usvUdp.stop();
+        usvUdpStarted = false;
+      }
+      if (usvWebServerStarted) {
+        usvWebServer.stop();
+        usvWebServerStarted = false;
+      }
+      wifiDirectActive = false;
+      usvStaJoinedGcs = false;
+      WiFi.softAPdisconnect(true);
+      WiFi.disconnect(true, true);
+      WiFi.mode(WIFI_OFF);
+    } else {
+      reqWifiOtaOff = true;
     }
-    if (usvUdpStarted) {
-      usvUdp.stop();
-      usvUdpStarted = false;
-    }
-    if (usvWebServerStarted) {
-      usvWebServer.stop();
-      usvWebServerStarted = false;
-    }
-    wifiDirectActive = false;
-    usvStaJoinedGcs = false;
-    WiFi.softAPdisconnect(true);
-    WiFi.disconnect(true, true);
-    WiFi.mode(WIFI_OFF);
+    unlockUsvWifiCtrl(took, true);
     Serial.println(F("[USV-OTA] Da TAT Wi-Fi OTA."));
   } else {
     Serial.println(F("[USV-OTA] Da TAT ArduinoOTA (giu Wi-Fi Direct UDP/HTTP)."));
@@ -3253,13 +3546,28 @@ void printUsvWifiOtaInfo() {
   Serial.printf("mDNS: http://%s.local/update | ArduinoOTA: %s.local:%u (Auth=%s)\n",
                 USV_OTA_MDNS_HOST, USV_OTA_MDNS_HOST, (unsigned int)OTA_ARDUINO_PORT,
                 (strlen(usvOtaToken) > 0) ? "BAT (***)" : "CHUA DAT");
+  Serial.printf("WiFi-Cloud: push_ok=%lu | last_http=%d | GCS_AP=%s\n",
+                (unsigned long)usvWifiCloudPushCount, usvWifiCloudLastHttp,
+                usvStaJoinedGcs ? "YES" : "NO");
   Serial.println(F("-------------------------------------\n"));
 }
 
 void printUsvWifiScan() {
   if (wifiScanPrintPending) return;
+  if (usvWifiCloudBusy) {
+    usvWifiTransitionPaused = true;
+    usvWifiPausedAtMs = millis();
+    reqWifiScanPrint = true;
+    return;
+  }
+  bool took = lockUsvWifiCtrl(true, pdMS_TO_TICKS(150));
+  if (!took || usvWifiCloudBusy) {
+    unlockUsvWifiCtrl(took, true);
+    reqWifiScanPrint = true;
+    return;
+  }
   wifiScanPrintRestoreOff = false;
-  if (!wifiOtaActive) {
+  if (!wifiOtaActive && !wifiDirectActive) {
     WiFi.mode(WIFI_STA);
     WiFi.setTxPower(WIFI_POWER_15dBm);
     wifiScanPrintRestoreOff = true;
@@ -3270,15 +3578,26 @@ void printUsvWifiScan() {
   cmdMotor = 0;
   driveMotor(0);
   driveWinch(WINCH_CMD_STOP);
+  ledcWrite(LIDAR_LEDC_CH, 0);
   WiFi.scanNetworks(true, false); // Non-blocking async scan
   wifiScanPrintPending = true;
+  unlockUsvWifiCtrl(took, false);
   Serial.println(F("[USV-WIFI-SCAN] Dang quet Wi-Fi 2.4GHz khong dong bo..."));
 }
 
 void pollUsvWifiScanAsync() {
+  if (usvWifiTransitionPaused && !wifiOtaStaScanPending && !wifiScanPrintPending &&
+      (millis() - usvWifiPausedAtMs >= 12000UL)) {
+    usvWifiTransitionPaused = false;
+  }
   if (!wifiOtaStaScanPending && !wifiScanPrintPending) return;
+  bool took = lockUsvWifiCtrl(false, pdMS_TO_TICKS(50));
+  if (!took) return;
   int n = WiFi.scanComplete();
-  if (n == WIFI_SCAN_RUNNING) return;
+  if (n == WIFI_SCAN_RUNNING) {
+    unlockUsvWifiCtrl(took, false);
+    return;
+  }
 
   if (wifiScanPrintPending) {
     wifiScanPrintPending = false;
@@ -3296,6 +3615,7 @@ void pollUsvWifiScanAsync() {
       WiFi.mode(WIFI_OFF);
     }
     wifiScanPrintRestoreOff = false;
+    unlockUsvWifiCtrl(took, !wifiOtaStaScanPending);
     return;
   }
 
@@ -3345,6 +3665,235 @@ void pollUsvWifiScanAsync() {
         WiFi.disconnect(false, false);
       }
     }
+  }
+  unlockUsvWifiCtrl(took, true);
+}
+
+// =========================================================================
+// 9D. DONG BO CLOUD GOOGLE SHEETS / WEB TRUC TIEP QUA WI-FI STA (TLS ROOT CA)
+// =========================================================================
+static const char USV_ROOT_CA_PEM[] PROGMEM =
+"-----BEGIN CERTIFICATE-----\n"
+"MIIFVzCCAz+gAwIBAgINAgPlk28xsBNJiGuiFzANBgkqhkiG9w0BAQwFADBHMQsw\n"
+"CQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEU\n"
+"MBIGA1UEAxMLR1RTIFJvb3QgUjEwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAw\n"
+"MDAwWjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZp\n"
+"Y2VzIExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjEwggIiMA0GCSqGSIb3DQEBAQUA\n"
+"A4ICDwAwggIKAoICAQC2EQKLHuOhd5s73L+UPreVp0A8of2C+X0yBoJx9vaMf/vo\n"
+"27xqLpeXo4xL+Sv2sfnOhB2x+cWX3u+58qPpvBKJXqeqUqv4IyfLpLGcY9vXmX7w\n"
+"Cl7raKb0xlpHDU0QM+NOsROjyBhsS+z8CZDfnWQpJSMHobTSPS5g4M/SCYe7zUjw\n"
+"TcLCeoiKu7rPWRnWr4+wB7CeMfGCwcDfLqZtbBkOtdh+JhpFAz2weaSUKK0Pfybl\n"
+"qAj+lug8aJRT7oM6iCsVlgmy4HqMLnXWnOunVmSPlk9orj2XwoSPwLxAwAtcvfaH\n"
+"szVsrBhQf4TgTM2S0yDpM7xSma8ytSmzJSq0SPly4cpk9+aCEI3oncKKiPo4Zor8\n"
+"Y/kB+Xj9e1x3+naH+uzfsQ55lVe0vSbv1gHR6xYKu44LtcXFilWr06zqkUspzBmk\n"
+"MiVOKvFlRNACzqrOSbTqn3yDsEB750Orp2yjj32JgfpMpf/VjsPOS+C12LOORc92\n"
+"wO1AK/1TD7Cn1TsNsYqiA94xrcx36m97PtbfkSIS5r762DL8EGMUUXLeXdYWk70p\n"
+"aDPvOmbsB4om3xPXV2V4J95eSRQAogB/mqghtqmxlbCluQ0WEdrHbEg8QOB+DVrN\n"
+"VjzRlwW5y0vtOUucxD/SVRNuJLDWcfr0wbrM7Rv1/oFB2ACYPTrIrnqYNxgFlQID\n"
+"AQABo0IwQDAOBgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4E\n"
+"FgQU5K8rJnEaK0gnhS9SZizv8IkTcT4wDQYJKoZIhvcNAQEMBQADggIBAJ+qQibb\n"
+"C5u+/x6Wki4+omVKapi6Ist9wTrYggoGxval3sBOh2Z5ofmmWJyq+bXmYOfg6LEe\n"
+"QkEzCzc9zolwFcq1JKjPa7XSQCGYzyI0zzvFIoTgxQ6KfF2I5DUkzps+GlQebtuy\n"
+"h6f88/qBVRRiClmpIgUxPoLW7ttXNLwzldMXG+gnoot7TiYaelpkttGsN/H9oPM4\n"
+"7HLwEXWdyzRSjeZ2axfG34arJ45JK3VmgRAhpuo+9K4l/3wV3s6MJT/KYnAK9y8J\n"
+"ZgfIPxz88NtFMN9iiMG1D53Dn0reWVlHxYciNuaCp+0KueIHoI17eko8cdLiA6Ef\n"
+"MgfdG+RCzgwARWGAtQsgWSl4vflVy2PFPEz0tv/bal8xa5meLMFrUKTX5hgUvYU/n"
+"Z6tGn6D/Qqc6f1zLXbBwHSs09dR2CQzreExZBfMzQsNhFRAbd03OIozUhfJFfbdT\n"
+"6u9AWpQKXCBfTkBdYiJ23//OYb2MI3jSNwLgjt7RETeJ9r/tSQdirpLsQBqvFAnZ\n"
+"0E6yove+7u7Y/9waLd64NnHi/Hm3lCXRSHNboTXns5lndcEZOitHTtNCjv0xyBZm\n"
+"2tIMPNuzjsmhDYAPexZ3FL//2wmUspO8IFgV6dtxQ/PeEMMA3KgqlbbC1j+Qa3bb\n"
+"bP6MvPJwNQzcmRk13NfIRmPVNnGuV/u3gm3c\n"
+"-----END CERTIFICATE-----\n"
+"-----BEGIN CERTIFICATE-----\n"
+"MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD\n"
+"VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG\n"
+"A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw\n"
+"WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz\n"
+"IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi\n"
+"AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi\n"
+"QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR\n"
+"HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW\n"
+"BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D\n"
+"9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8\n"
+"p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD\n"
+"-----END CERTIFICATE-----\n"
+"-----BEGIN CERTIFICATE-----\n"
+"MIIDjjCCAnagAwIBAgIQAzrx5qcRqaC7KGSxHQn65TANBgkqhkiG9w0BAQsFADBh\n"
+"MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3\n"
+"d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBH\n"
+"MjAeFw0xMzA4MDExMjAwMDBaFw0zODAxMTUxMjAwMDBaMGExCzAJBgNVBAYTAlVT\n"
+"MRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5j\n"
+"b20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEcyMIIBIjANBgkqhkiG\n"
+"9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuzfNNNx7a8myaJCtSnX/RrohCgiN9RlUyfuI\n"
+"2/Ou8jqJkTx65qsGGmvPrC3oXgkkRLpimn7Wo6h+4FR1IAWsULecYxpsMNzaHxmx\n"
+"1x7e/dfgy5SDN67sH0NO3Xss0r0upS/kqbitOtSZpLYl6ZtrAGCSYP9PIUkY92eQ\n"
+"q2EGnI/yuum06ZIya7XzV+hdG82MHauVBJVJ8zUtluNJbd134/tJS7SsVQepj5Wz\n"
+"tCO7TG1F8PapspUwtP1MVYwnSlcUfIKdzXOS0xZKBgyMUNGPHgm+F6HmIcr9g+UQ\n"
+"vIOlCsRnKPZzFBQ9RnbDhxSJITRNrw9FDKZJobq7nMWxM4MphQIDAQABo0IwQDAP\n"
+"BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjAdBgNVHQ4EFgQUTiJUIBiV\n"
+"5uNu5g/6+rkS7QYXjzkwDQYJKoZIhvcNAQELBQADggEBAGBnKJRvDkhj6zHd6mcY\n"
+"1Yl9PMWLSn/pvtsrF9+wX3N3KjITOYFnQoQj8kVnNeyIv/iPsGEMNKSuIEyExtv4\n"
+"NeF22d+mQrvHRAiGfzZ0JFrabA0UWTW98kndth/Jsw1HKj2ZL7tcu7XUIOGZX1NG\n"
+"Fdtom/DzMNU+MeKNhJ7jitralj41E6Vf8PlwUHBHQRFXGU7Aj64GxJUTFy8bJZ91\n"
+"8rGOmaFvE7FBcf6IKshPECBV1/MUReXgRPTqh5Uykw7+U0b6LJ3/iyK5S9kJRaTe\n"
+"pLiaWN0bfVKfjllDiIGknibVb63dDcY3fe0Dkhvld1927jyNxF1WW6LZZm6zNTfl\n"
+"MrY=\n"
+"-----END CERTIFICATE-----\n"
+"-----BEGIN CERTIFICATE-----\n"
+"MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw\n"
+"TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh\n"
+"cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4\n"
+"WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu\n"
+"ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY\n"
+"MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc\n"
+"h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+n"
+"0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U\n"
+"A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW\n"
+"T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH\n"
+"B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC\n"
+"B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv\n"
+"KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn\n"
+"OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn\n"
+"jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw\n"
+"qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI\n"
+"rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV\n"
+"HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq\n"
+"hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL\n"
+"ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ\n"
+"3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK\n"
+"NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5\n"
+"ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur\n"
+"TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC\n"
+"jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc\n"
+"oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq\n"
+"4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA\n"
+"mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d\n"
+"emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=\n"
+"-----END CERTIFICATE-----\n";
+
+static TaskHandle_t usvWifiCloudTaskHandle = nullptr;
+static bool buildUsvWifiCloudUrl(char* outBuf, size_t maxLen) {
+  char baseUrl[180];
+  float vPH, vDO, vTDS, vNTU, vTemp, vAmp, vBat, vRoll, vPitch, vHdg;
+  double vLat, vLng;
+  uint16_t vHw, vFlags2;
+  uint8_t vAlerts, vSats, vPwrSt;
+  int vWQI;
+  float vEC, vDep, vSpd, vAlt, vHomeD, vTgtHdg, vDist, vSolV, vBstV, vSolW, vSAmp;
+  uint32_t seqSnap;
+
+  portENTER_CRITICAL(&dataMux);
+  copyStringSafe(baseUrl, sizeof(baseUrl), googleScriptUrl);
+  vPH = valPH; vDO = valDO; vTDS = valTDS; vNTU = valNTU; vTemp = valTemp;
+  vAmp = valAmp; vBat = valVolt3S; vRoll = valRoll; vPitch = valPitch; vHdg = valHeading;
+  vLat = gpsLat; vLng = gpsLng; vHw = hwHealthMask; vAlerts = systemAlertFlags;
+  vFlags2 = flags2; vWQI = valWQI; vEC = valEC; vDep = winchDepthM;
+  vSats = gpsSats; vSpd = gpsSpeedKmph; vAlt = gpsAltM; vHomeD = homeDistanceM;
+  vTgtHdg = targetHeadingDeg;
+  vDist = distFrontValid ? valDistFrontCm : (distValid ? valDistCm : 0.0f);
+  vSolV = valSolarVolt; vBstV = valBoostVolt; vSolW = valSolarWatt; vSAmp = valSignedAmp;
+  vPwrSt = powerSystemState;
+  seqSnap = usvTxSeq;
+  portEXIT_CRITICAL(&dataMux);
+
+  if (!isValidGoogleScriptUrl(baseUrl)) return false;
+
+  int hwPct = 0;
+  for (int i = 0; i < HW_TOTAL_COMPONENTS; i++) if (vHw & (1U << i)) hwPct++;
+  hwPct = (hwPct * 100) / HW_TOTAL_COMPONENTS;
+  float vWatt = vBat * vAmp;
+  bool alarmNow = (vAlerts & (ALERT_MOTOR_JAM | ALERT_HIGH_TILT | ALERT_WATER_QUAL | ALERT_LOW_BATTERY)) != 0;
+  int rssiSnap = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -100;
+
+  snprintf(
+    outBuf, maxLen,
+    "%s?mode=tele&seq=%lu&ph=%.2f&do=%.2f&tds=%.0f&ntu=%.0f"
+    "&temp=%.1f&watt=%.1f&amp=%.2f&bat=%.2f&roll=%.1f&pitch=%.1f&hdg=%.0f"
+    "&lat=%.5f&lng=%.5f&rssi=%d&snr=0.0&hw=%d&hwm=%u&alr=%u&wqi=%d&dep=%.2f&ec=%.0f"
+    "&sats=%u&spd=%.2f&alt=%.1f&homed=%.1f&flags2=%u&tgthdg=%.0f"
+    "&dist=%.0f&solv=%.1f&bstv=%.1f&solw=%.1f&samp=%.2f&pwrst=%u"
+    "&airt=%.1f&airh=%.0f&sr04=%.0f&ads=%d&alarm=%d&src=USV_S3_WIFI&fw=%s",
+    baseUrl, (unsigned long)seqSnap,
+    vPH, vDO, vTDS, vNTU, vTemp, vWatt, vAmp, vBat,
+    vRoll, vPitch, vHdg, vLat, vLng, rssiSnap,
+    hwPct, (unsigned int)vHw, (unsigned int)vAlerts, vWQI, vDep, vEC,
+    (unsigned int)vSats, vSpd, vAlt, vHomeD, (unsigned int)vFlags2, vTgtHdg,
+    vDist, vSolV, vBstV, vSolW, vSAmp, (unsigned int)vPwrSt,
+    dht11Valid ? valAirTemp : 0.0f, dht11Valid ? valAirHum : 0.0f,
+    hcsr04Valid ? valHcsr04Cm : 0.0f, hasADS1115 ? 1 : 0,
+    alarmNow ? 1 : 0, FW_VERSION
+  );
+  return true;
+}
+
+static void taskUsvWifiCloud(void* pvParam) {
+  (void)pvParam;
+  unsigned long lastPushMs = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    if (otaInProgress || batTier3CutoffActive || usvWifiTransitionPaused) continue;
+    unsigned long now = millis();
+    if (lastPushMs != 0 && (now - lastPushMs < 10000UL)) continue;
+    if (ESP.getMaxAllocHeap() < 40000) continue;
+
+    bool took = lockUsvWifiCtrl(false, pdMS_TO_TICKS(150));
+    if (!took) continue;
+    bool canPush = !otaInProgress && !batTier3CutoffActive && !usvWifiTransitionPaused &&
+                   (WiFi.status() == WL_CONNECTED) && !usvStaJoinedGcs;
+    if (canPush) {
+      usvWifiCloudBusy = true;
+    }
+    unlockUsvWifiCtrl(took, false);
+    if (!canPush) continue;
+
+    static char url[960];
+    if (!buildUsvWifiCloudUrl(url, sizeof(url))) {
+      bool tookClr = lockUsvWifiCtrl(false, pdMS_TO_TICKS(100));
+      usvWifiCloudBusy = false;
+      unlockUsvWifiCtrl(tookClr, false);
+      continue;
+    }
+    lastPushMs = now;
+
+    WiFiClientSecure client;
+    client.setCACert(USV_ROOT_CA_PEM);
+    client.setHandshakeTimeout(5);
+    client.setTimeout(5000);
+    HTTPClient https;
+    https.setReuse(false);
+    https.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    https.setTimeout(6000);
+    https.setConnectTimeout(4000);
+
+    int httpCode = -1;
+    bool ok = false;
+    if (!usvWifiTransitionPaused && https.begin(client, url)) {
+      httpCode = https.GET();
+      ok = (httpCode == 200 || httpCode == 302);
+      https.end();
+    }
+    usvWifiCloudLastHttp = httpCode;
+
+    bool tookEnd = lockUsvWifiCtrl(false, pdMS_TO_TICKS(150));
+    usvWifiCloudBusy = false;
+    int rssiNow = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -100;
+    unlockUsvWifiCtrl(tookEnd, false);
+
+    if (ok) {
+      usvWifiCloudPushCount++;
+      Serial.printf("[USV-WIFI-CLOUD] Push OK (HTTP %d, Tong=%lu, RSSI=%d)\n",
+                    httpCode, (unsigned long)usvWifiCloudPushCount, rssiNow);
+    } else {
+      Serial.printf("[USV-WIFI-CLOUD] Push ERR (HTTP %d)\n", httpCode);
+    }
+  }
+}
+
+void startUsvWifiCloudTask() {
+  ensureUsvWifiCtrlMutex();
+  if (usvWifiCloudTaskHandle == nullptr) {
+    xTaskCreatePinnedToCore(taskUsvWifiCloud, "usvWifiCloud", 10240, nullptr, 1, &usvWifiCloudTaskHandle, 0);
+    Serial.println(F("[USV-WIFI-CLOUD] Da khoi chay tac vu dong bo Cloud qua Wi-Fi STA (Core 0)."));
   }
 }
 

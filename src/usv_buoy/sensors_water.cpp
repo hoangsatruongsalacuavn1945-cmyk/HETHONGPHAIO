@@ -1,5 +1,7 @@
 #include "config_pins.h"
 
+bool thermalEcoActive = false;
+
 // =========================================================================
 // 4b. DRIVER CẢM BIẾN ĐỘ SÂU THỦY TĨNH MS5837 (0x76) & ENCODER AS5600 (0x36)
 // =========================================================================
@@ -264,12 +266,17 @@ unsigned long getVoltageCompensatedDuration(unsigned long nominalMs) {
 // =========================================================================
 // 4c. DRIVER 3 CẢM BIẾN KHOẢNG CÁCH (3x HC-SR04 ISR / VL53L0X) & SOLAR/BOOST (INA219)
 // =========================================================================
+static volatile uint8_t reqSonarRecoverMask = 0;
+
 static inline void IRAM_ATTR handleSonarEchoIsr(uint8_t idx) {
   SonarChannel &ch = sonarCh[idx];
-  ch.isrEdgeCnt++;
-  if (ch.echoPin < 0) return;
+  int pin = ch.echoPin;
+  if (pin < 0) return;
   unsigned long nowUs = (unsigned long)esp_timer_get_time();
-  if (gpio_get_level((gpio_num_t)ch.echoPin) == 1) {
+  int level = gpio_get_level((gpio_num_t)pin);
+  portENTER_CRITICAL_ISR(&sonarMux);
+  ch.isrEdgeCnt++;
+  if (level == 1) {
     ch.echoStartUs = nowUs;
     ch.echoHigh    = true;
   } else if (ch.echoHigh) {
@@ -277,20 +284,20 @@ static inline void IRAM_ATTR handleSonarEchoIsr(uint8_t idx) {
     ch.lastRawUs = dt;
     ch.echoHigh  = false;
     if (dt >= 120UL && dt <= 36000UL) {
-      portENTER_CRITICAL_ISR(&sonarMux);
       ch.echoWidthUs = dt;
       ch.echoReady   = true;
-      portEXIT_CRITICAL_ISR(&sonarMux);
     }
   }
+  portEXIT_CRITICAL_ISR(&sonarMux);
 }
 
 void IRAM_ATTR isrDistEchoFront() { handleSonarEchoIsr(SONAR_FRONT); }
 void IRAM_ATTR isrDistEchoLeft()  { handleSonarEchoIsr(SONAR_LEFT); }
 void IRAM_ATTR isrDistEchoRight() { handleSonarEchoIsr(SONAR_RIGHT); }
+void IRAM_ATTR isrDistEchoAux()   { handleSonarEchoIsr(SONAR_HCSR04); }
 
 static void (*const SONAR_ISRS[SONAR_COUNT])() = {
-  isrDistEchoFront, isrDistEchoLeft, isrDistEchoRight
+  isrDistEchoFront, isrDistEchoLeft, isrDistEchoRight, isrDistEchoAux
 };
 
 void initSonarEchoInterrupts() {
@@ -304,6 +311,28 @@ void initSonarEchoInterrupts() {
       pinMode(sonarCh[i].echoPin, INPUT); // Tránh tải kéo xuống nội làm sụt cầu phân áp 10k/20k
       attachInterrupt(digitalPinToInterrupt(sonarCh[i].echoPin), SONAR_ISRS[i], CHANGE);
     }
+  }
+}
+
+void recoverSonarChannelsOnCore1() {
+  uint8_t mask = reqSonarRecoverMask;
+  if (mask == 0) return;
+  reqSonarRecoverMask = 0;
+  for (uint8_t i = 0; i < SONAR_COUNT; i++) {
+    if ((mask & (1U << i)) == 0) continue;
+    SonarChannel &ch = sonarCh[i];
+    if (ch.echoPin < 0) continue;
+    detachInterrupt(digitalPinToInterrupt(ch.echoPin));
+    pinMode(ch.echoPin, OUTPUT);
+    digitalWrite(ch.echoPin, LOW);
+    delayMicroseconds(100);
+    pinMode(ch.echoPin, INPUT);
+    portENTER_CRITICAL(&sonarMux);
+    ch.echoStartUs = 0;
+    ch.echoHigh    = false;
+    ch.echoReady   = false;
+    portEXIT_CRITICAL(&sonarMux);
+    attachInterrupt(digitalPinToInterrupt(ch.echoPin), SONAR_ISRS[i], CHANGE);
   }
 }
 
@@ -387,10 +416,13 @@ void updateDistanceSensor() {
   static bool vlMeasuring = false;
   static unsigned long vlStartMs = 0;
 
-  float tempAir = (ds18b20Valid && valTemp > 0.0f && valTemp < 60.0f) ? valTemp : 28.0f;
-  float soundSpeedCmPerUs = (331.3f + 0.606f * tempAir) * 0.0001f;
+  float fallbackAirT = (ds18b20Valid && valTemp > 0.0f && valTemp < 60.0f) ? valTemp : 28.0f;
+  float soundSpeedCmPerUs = dht11Valid
+      ? calcAirSoundSpeedCmPerUs(valAirTemp, valAirHum)
+      : calcAirSoundSpeedCmPerUs(fallbackAirT, 60.0f);
+  float soundSpeedMsSnap = soundSpeedCmPerUs * 10000.0f;
 
-  // 1. Xử lý 3 kênh siêu âm chống nước JSN-SR04T (Trước / Trái / Phải)
+  // 1. Xử lý 4 kênh siêu âm (JSN-SR04T Trước / Trái / Phải + HC-SR04 #2 2.5-400cm)
   for (uint8_t i = 0; i < SONAR_COUNT; i++) {
     SonarChannel &ch = sonarCh[i];
     if (ch.echoPin < 0 || ch.trigPin < 0) {
@@ -399,14 +431,21 @@ void updateDistanceSensor() {
       continue;
     }
 
+    bool ready = false;
+    unsigned long wUs = 0;
+    uint32_t edgeCntSnap = 0;
+    portENTER_CRITICAL(&sonarMux);
+    edgeCntSnap = ch.isrEdgeCnt;
     if (ch.echoReady) {
-      portENTER_CRITICAL(&sonarMux);
-      unsigned long wUs = ch.echoWidthUs;
+      wUs = ch.echoWidthUs;
       ch.echoReady = false;
-      portEXIT_CRITICAL(&sonarMux);
+      ready = true;
+    }
+    portEXIT_CRITICAL(&sonarMux);
 
+    if (ready) {
       float rawCm = (wUs * soundSpeedCmPerUs) * 0.5f;
-      if (rawCm >= SONAR_MIN_VALID_CM && rawCm <= 550.0f) {
+      if (rawCm >= ch.minCm && rawCm <= ch.maxCm) {
         ch.hist[0] = ch.hist[1]; ch.hist[1] = ch.hist[2]; ch.hist[2] = rawCm;
         if (ch.histCnt < 3) ch.histCnt++;
         float medCm = rawCm;
@@ -423,16 +462,14 @@ void updateDistanceSensor() {
     if (digitalRead(ch.echoPin) == HIGH) {
       if (ch.echoHighSinceMs == 0) {
         ch.echoHighSinceMs = now;
-      } else if (ch.isrEdgeCnt > 0 && (now - ch.echoHighSinceMs >= 120UL)) {
-        detachInterrupt(digitalPinToInterrupt(ch.echoPin));
-        pinMode(ch.echoPin, OUTPUT);
-        digitalWrite(ch.echoPin, LOW);
-        delayMicroseconds(100);
-        pinMode(ch.echoPin, INPUT);
-        attachInterrupt(digitalPinToInterrupt(ch.echoPin), SONAR_ISRS[i], CHANGE);
+      } else if (edgeCntSnap > 0 && (now - ch.echoHighSinceMs >= 120UL)) {
+        portENTER_CRITICAL(&sonarMux);
+        ch.echoStartUs = 0;
+        ch.echoHigh    = false;
+        ch.echoReady   = false;
+        portEXIT_CRITICAL(&sonarMux);
         ch.echoHighSinceMs = 0;
-        ch.echoStartUs     = 0;
-        ch.echoHigh        = false;
+        reqSonarRecoverMask |= (uint8_t)(1U << i);
       }
     } else {
       ch.echoHighSinceMs = 0;
@@ -480,8 +517,20 @@ void updateDistanceSensor() {
     }
   }
 
-  // 2. LiDAR TFmini-Plus IP65 (I2C 0x10) + Dự phòng VL53L0X (0x29) hợp nhất kênh Trước (lấp vùng mù < 20cm của JSN-SR04T)
-  SonarChannel &frontCh = sonarCh[SONAR_FRONT];
+  // 2. Snapshot thuần Siêu âm mũi phao (JSN-SR04T GPIO 35/36) & Siêu âm #2 (HC-SR04 GPIO 35/44)
+  const bool rawSonarFrontOk  = sonarCh[SONAR_FRONT].valid;
+  const float rawSonarFrontCm = rawSonarFrontOk ? sonarCh[SONAR_FRONT].distCm : 0.0f;
+  const bool rawHcsr04Ok     = sonarCh[SONAR_HCSR04].valid;
+  const float rawHcsr04Cm    = rawHcsr04Ok ? sonarCh[SONAR_HCSR04].distCm : 0.0f;
+
+  // 2b. LiDAR TFmini-Plus IP65 (I2C 0x10) + Dự phòng VL53L0X (0x29) độc lập (lấp vùng mù < 20cm của JSN-SR04T)
+  static bool tfValid = false;
+  static float tfDistCm = 0.0f;
+  static unsigned long lastTfValidMs = 0;
+  static bool vlValid = false;
+  static float vlDistCm = 0.0f;
+  static unsigned long lastVlValidMs = 0;
+
   if (!hasTFminiPlus && (now - lastTfCheckMs >= 3000UL)) {
     lastTfCheckMs = now;
     autoDetectTFminiPlus();
@@ -490,19 +539,21 @@ void updateDistanceSensor() {
     lastTfReadMs = now;
     float tfCm = 0.0f;
     if (readTFminiPlusCm(tfCm)) {
-      valLidarFrontCm = tfCm;
-      if (!frontCh.valid || tfCm < frontCh.distCm) {
-        frontCh.distCm      = frontCh.kalman.update(tfCm);
-        frontCh.valid       = true;
-        frontCh.lastValidMs = now;
-      }
+      tfDistCm = tfCm;
+      tfValid = true;
+      lastTfValidMs = now;
     }
   }
-  if (!frontCh.valid && !hasTFminiPlus && !hasVL53L0X && (now - lastVlCheckMs >= 3000UL)) {
+  if (tfValid && (now - lastTfValidMs > 3000UL)) {
+    tfValid = false;
+    tfDistCm = 0.0f;
+  }
+
+  if (!rawSonarFrontOk && !hasTFminiPlus && !hasVL53L0X && (now - lastVlCheckMs >= 3000UL)) {
     lastVlCheckMs = now;
     autoDetectVL53L0X();
   }
-  if (hasVL53L0X && !hasTFminiPlus && (frontCh.isrEdgeCnt == 0) && (now - frontCh.lastValidMs >= 120UL || !frontCh.valid)) {
+  if (hasVL53L0X && !hasTFminiPlus && (now - lastVlValidMs >= 120UL || !vlValid)) {
     if (!vlMeasuring) {
       bool startOk = vlWriteReg8(0x80, 0x01) && vlWriteReg8(0xFF, 0x01) && vlWriteReg8(0x00, 0x00) &&
                      vlWriteReg8(0x91, vl53StopVar) && vlWriteReg8(0x00, 0x01) && vlWriteReg8(0xFF, 0x00) &&
@@ -522,34 +573,106 @@ void updateDistanceSensor() {
         uint16_t mm = ((uint16_t)buf[10] << 8) | buf[11];
         vlWriteReg8(0x0B, 0x01); // Clear interrupt
         if (rangeStatus == 11 && mm >= 40 && mm <= 2000) {
-          frontCh.distCm      = frontCh.kalman.update(mm * 0.1f);
-          frontCh.valid       = true;
-          frontCh.lastValidMs = now;
+          vlDistCm = mm * 0.1f;
+          vlValid = true;
+          lastVlValidMs = now;
         }
       }
     }
   }
+  if (vlValid && (now - lastVlValidMs > 3000UL)) {
+    vlValid = false;
+    vlDistCm = 0.0f;
+  }
 
-  // 3. Tổng hợp khoảng cách từng hướng & khoảng cách gần nhất an toàn
+  // 3. Hợp nhất Siêu âm chống nước mũi phao (JSN-SR04T) & LiDAR 360° YDS2MD-3-1 / TFmini / VL53L0X
+  bool lidHasF = false, lidHasL = false, lidHasR = false;
+  float lidF = 0.0f, lidL = 0.0f, lidR = 0.0f;
+  getYds2mdSectorCm(lidHasF, lidF, lidHasL, lidL, lidHasR, lidR);
+
+  bool bestLidarFValid = lidHasF;
+  float bestLidarFCm   = lidHasF ? lidF : 0.0f;
+  if (tfValid && tfDistCm > 0.0f && (!bestLidarFValid || tfDistCm < bestLidarFCm)) {
+    bestLidarFValid = true;
+    bestLidarFCm    = tfDistCm;
+  }
+  if (vlValid && vlDistCm > 0.0f && (!bestLidarFValid || vlDistCm < bestLidarFCm)) {
+    bestLidarFValid = true;
+    bestLidarFCm    = vlDistCm;
+  }
+
+  bool effFrontValid = false;
+  float effFrontCm   = 0.0f;
+  uint8_t nextFrontSrc = 0; // 0=NONE, 1=SONAR, 2=LIDAR, 3=FUSED
+  if (rawSonarFrontOk && bestLidarFValid) {
+    effFrontValid = true;
+    effFrontCm    = min(rawSonarFrontCm, bestLidarFCm);
+    nextFrontSrc  = 3;
+  } else if (rawSonarFrontOk) {
+    effFrontValid = true;
+    effFrontCm    = rawSonarFrontCm;
+    nextFrontSrc  = 1;
+  } else if (bestLidarFValid) {
+    effFrontValid = true;
+    effFrontCm    = bestLidarFCm;
+    nextFrontSrc  = 2;
+#ifdef HCSR04_MOUNT_FRONT
+  } else if (rawHcsr04Ok && rawHcsr04Cm < 25.0f) {
+    effFrontValid = true;
+    effFrontCm    = rawHcsr04Cm;
+    nextFrontSrc  = 1;
+#endif
+  }
+
+  bool effLeftValid  = sonarCh[SONAR_LEFT].valid;
+  float effLeftCm    = effLeftValid ? sonarCh[SONAR_LEFT].distCm : 0.0f;
+  if (lidHasL && (!effLeftValid || lidL < effLeftCm)) {
+    effLeftValid = true;
+    effLeftCm    = lidL;
+  }
+
+  bool effRightValid = sonarCh[SONAR_RIGHT].valid;
+  float effRightCm   = effRightValid ? sonarCh[SONAR_RIGHT].distCm : 0.0f;
+  if (lidHasR && (!effRightValid || lidR < effRightCm)) {
+    effRightValid = true;
+    effRightCm    = lidR;
+  }
+
   float minDist = 0.0f;
   bool anyValid = false;
-  for (uint8_t i = 0; i < SONAR_COUNT; i++) {
-    if (sonarCh[i].valid && sonarCh[i].distCm > 0.0f) {
-      if (!anyValid || sonarCh[i].distCm < minDist) {
-        minDist = sonarCh[i].distCm;
+#ifdef HCSR04_MOUNT_FRONT
+  float candidates[4] = { effFrontCm, effLeftCm, effRightCm, rawHcsr04Cm };
+  bool  valids[4]     = { effFrontValid, effLeftValid, effRightValid, rawHcsr04Ok };
+  const uint8_t candCount = 4;
+#else
+  float candidates[3] = { effFrontCm, effLeftCm, effRightCm };
+  bool  valids[3]     = { effFrontValid, effLeftValid, effRightValid };
+  const uint8_t candCount = 3;
+#endif
+  for (uint8_t i = 0; i < candCount; i++) {
+    if (valids[i] && candidates[i] > 0.0f) {
+      if (!anyValid || candidates[i] < minDist) {
+        minDist = candidates[i];
       }
       anyValid = true;
     }
   }
   portENTER_CRITICAL(&dataMux);
-  distFrontValid = sonarCh[SONAR_FRONT].valid;
-  distLeftValid  = sonarCh[SONAR_LEFT].valid;
-  distRightValid = sonarCh[SONAR_RIGHT].valid;
-  valDistFrontCm = distFrontValid ? sonarCh[SONAR_FRONT].distCm : 0.0f;
-  valDistLeftCm  = distLeftValid  ? sonarCh[SONAR_LEFT].distCm  : 0.0f;
-  valDistRightCm = distRightValid ? sonarCh[SONAR_RIGHT].distCm : 0.0f;
-  distValid      = anyValid;
-  valDistCm      = anyValid ? minDist : 0.0f;
+  distFrontValid     = effFrontValid;
+  distLeftValid      = effLeftValid;
+  distRightValid     = effRightValid;
+  valDistFrontCm     = effFrontCm;
+  valDistLeftCm      = effLeftCm;
+  valDistRightCm     = effRightCm;
+  valSonarFrontCm    = rawSonarFrontCm;
+  sonarFrontRawValid = rawSonarFrontOk;
+  hcsr04Valid        = rawHcsr04Ok;
+  valHcsr04Cm        = rawHcsr04Cm;
+  valSoundSpeedMs    = soundSpeedMsSnap;
+  valLidarFrontCm    = bestLidarFValid ? bestLidarFCm : 0.0f;
+  distFrontSource    = nextFrontSrc;
+  distValid          = anyValid;
+  valDistCm          = anyValid ? minDist : 0.0f;
   portEXIT_CRITICAL(&dataMux);
 }
 
@@ -664,14 +787,14 @@ bool readAdcWithFloatingCheck(int pin, float &outMv, AdcDiag *dg) {
   if (runProbe && chIdx >= 0) {
     rtc_gpio_pullup_en(gpin);
     gpio_pullup_en(gpin);
-    delayMicroseconds(45);
+    delayMicroseconds(250);
     raw_pu = (uint16_t)adc1_get_raw(ch);
     rtc_gpio_pullup_dis(gpin);
     gpio_pullup_dis(gpin);
 
     rtc_gpio_pulldown_en(gpin);
     gpio_pulldown_en(gpin);
-    delayMicroseconds(45);
+    delayMicroseconds(250);
     raw_pd = (uint16_t)adc1_get_raw(ch);
     rtc_gpio_pulldown_dis(gpin);
     gpio_pulldown_dis(gpin);
@@ -856,12 +979,16 @@ bool wakeMPU6050At(uint8_t addr, uint8_t* outWhoAmI) {
 
 void autoDetectAndInitCompass();
 
+static volatile bool mpuForceI2cRecover = false;
+static uint8_t mpuErrStreak = 0;
+static uint8_t mpuScanNackStreak = 0;
+
 void scanAndRecoverI2C(bool fullBootScan) {
   // CHỈ dùng cặp chân I2C chuyên dụng (GPIO 1 SDA, GPIO 2 SCL).
-  // Trong runtime (!fullBootScan), không gọi Wire.end() để tránh ngắt giao dịch MS5837/GY271/ADS1115;
-  // chỉ kích xung 9 clock khi đường SDA đang bị kẹt mức LOW.
+  // Trong runtime (!fullBootScan), không gọi Wire.end() trừ khi SDA kẹt LOW hoặc có cờ NACK lặp lại.
   uint8_t testAddrs[2] = {0x68, 0x69};
   if (fullBootScan) {
+    mpuForceI2cRecover = false;
     Wire.end();
     pinMode(I2C_SDA_PIN, INPUT_PULLUP);
     pinMode(I2C_SCL_PIN, INPUT_PULLUP);
@@ -871,23 +998,36 @@ void scanAndRecoverI2C(bool fullBootScan) {
     }
     Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
     Wire.setTimeOut(15);
-  } else if (digitalRead(I2C_SDA_PIN) == LOW) {
+  } else if (mpuForceI2cRecover) {
+    mpuForceI2cRecover = false;
+    Wire.end();
     recoverI2CBus9Clocks(I2C_SDA_PIN, I2C_SCL_PIN);
     Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
     Wire.setTimeOut(15);
   }
 
+  bool foundMpu = false;
   for (int i = 0; i < 2; i++) {
     uint8_t who = 0;
     if (wakeMPU6050At(testAddrs[i], &who)) {
-      hasMPU6050    = true;
-      mpuAddr       = testAddrs[i];
-      curSdaPin     = I2C_SDA_PIN;
-      curSclPin     = I2C_SCL_PIN;
-      lastMpuReadUs = micros();
+      hasMPU6050        = true;
+      mpuAddr           = testAddrs[i];
+      curSdaPin         = I2C_SDA_PIN;
+      curSclPin         = I2C_SCL_PIN;
+      lastMpuReadUs     = micros();
+      mpuErrStreak      = 0;
+      mpuScanNackStreak = 0;
+      foundMpu          = true;
       Serial.printf("[USV-I2C] TIM THAY MPU6050 (WHO_AM_I=0x%02X) tai 0x%02X tren SDA=%d, SCL=%d!\n",
                     who, mpuAddr, curSdaPin, curSclPin);
       break;
+    }
+  }
+  if (!fullBootScan && !foundMpu) {
+    if (mpuScanNackStreak < 255) mpuScanNackStreak++;
+    if (mpuScanNackStreak >= 3) {
+      mpuScanNackStreak = 0;
+      mpuForceI2cRecover = true;
     }
   }
 
@@ -1022,6 +1162,7 @@ void updateThermalCamera() {
 // Chẩn đoán từng linh kiện phần cứng thực tế 100% (11 bit độc lập - Tuyệt đối không gộp ảo!)
 void autoDetectAndInitCompass() {
   if (digitalRead(I2C_SDA_PIN) == LOW) {
+    Wire.end();
     recoverI2CBus9Clocks(I2C_SDA_PIN, I2C_SCL_PIN);
     Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
     Wire.setTimeOut(20);
@@ -1069,6 +1210,8 @@ void updateHardwareSelfDiagnosis() {
   if (distValid)      mask |= HW_OK_DIST;    // Bit 11: Cảm biến khoảng cách (JSN-SR04T/VL53L0X)
   if (hasInaSolar || solarChargingActive) mask |= HW_OK_SOLAR; // Bit 12: Pin Mặt Trời Solar
   if (hasInaBoost || boostHealthy)        mask |= HW_OK_BOOST; // Bit 13: Mạch Tăng Áp Boost
+  if (dht11Valid)                         mask |= HW_OK_DHT11; // Bit 14: Nhiệt/Ẩm không khí DHT11 (GPIO 48)
+  if (isYds2mdActive() || hasTFminiPlus || hasVL53L0X) mask |= HW_OK_LIDAR; // Bit 15: Radar LiDAR 360° / ToF
   hwHealthMask = mask;
 
   // Mặt nạ kênh ADC lỗi bão hòa kẹp trần (CHỈ KHI CẢM BIẾN ĐANG CẮM mà bị bão hòa vượt ngưỡng thực)
@@ -1077,13 +1220,13 @@ void updateHardwareSelfDiagnosis() {
   if (tdsValid && diagTDS.fault == ADC_SATURATED) afMask |= HW_OK_TDS;
   if (ntuValid && diagNTU.fault == ADC_SATURATED) afMask |= HW_OK_NTU;
   if (acs712Valid && diagACS.fault == ADC_SATURATED) afMask |= HW_OK_ACS712;
-  if (batValid && valVolt3S > 14.8f && diagBAT.fault == ADC_SATURATED) afMask |= HW_OK_BAT3S;
+  if (diagBAT.fault == ADC_SATURATED) afMask |= HW_OK_BAT3S;
   adcFaultMask = afMask;
 
   // Định kỳ 5 giây in báo cáo chi tiết từng linh kiện ĐÃ CẮM và CHƯA CẮM ra Serial
   if (millis() - lastDiagPrintMs >= 5000) {
     lastDiagPrintMs = millis();
-    Serial.printf("[USV-HW-CHECK] Mask=0x%04X | DS18B20:%s | pH:%s | TDS:%s | NTU:%s | ACS712:%s | PIN:%s(%.2fV) | MPU:%s | GY:%s | LoRa:%s | SIM:%s | GPS:%s | DIST:%s(F:%.0f/L:%.0f/R:%.0fcm) | SOLAR:%s(%.1fV/%.1fW) | BOOST:%s(%.1fV)\n",
+    Serial.printf("[USV-HW-CHECK] Mask=0x%04X | DS18B20:%s | pH:%s | TDS:%s | NTU:%s | ACS712:%s | PIN:%s(%.2fV) | MPU:%s | GY:%s | LoRa:%s | SIM:%s | GPS:%s | DIST:%s(F:%.0f/L:%.0f/R:%.0f | SR04:%.0fcm) | DHT11:%s(%.1fC/%.0f%%) | LIDAR:%s(%.1fHz) | SOLAR:%s(%.1fV/%.1fW) | BOOST:%s(%.1fV)\n",
                   (unsigned int)mask,
                   ds18b20Valid   ? "OK" : "CHUA_CAM",
                   phValid        ? "OK" : "CHUA_CAM",
@@ -1097,6 +1240,9 @@ void updateHardwareSelfDiagnosis() {
                   simModemOnline ? "OK" : "CHUA_CAM",
                   hasGPS         ? "OK" : "CHUA_CAM",
                   distValid      ? "OK" : "CHUA_CAM", valDistFrontCm, valDistLeftCm, valDistRightCm,
+                  hcsr04Valid    ? valHcsr04Cm : 0.0f,
+                  dht11Valid     ? "OK" : "CHUA_CAM", valAirTemp, valAirHum,
+                  (mask & HW_OK_LIDAR) ? "OK" : "CHUA_CAM", getYds2mdScanHz(),
                   (mask & HW_OK_SOLAR) ? "OK" : "OFF", valSolarVolt, valSolarWatt,
                   (mask & HW_OK_BOOST) ? "OK" : "CHUA_CAM", valBoostVolt);
     // Số liệu thô từng chân ADC để kiểm chứng (mV trung vị / dp=PU_PD / độ lệch thử kéo sw / raw 12-bit / số mẫu OK trong 8)
@@ -1131,16 +1277,26 @@ void updateHardwareSelfDiagnosis() {
                     rollTareOffset, pitchTareOffset, valRoll, valPitch, mpuTiltDeg, mountLabel);
     }
     if (!distFrontValid || !distLeftValid || !distRightValid) {
+      int fLvl = (sonarCh[SONAR_FRONT].echoPin >= 0) ? digitalRead(sonarCh[SONAR_FRONT].echoPin) : -1;
+      int lLvl = (sonarCh[SONAR_LEFT].echoPin  >= 0) ? digitalRead(sonarCh[SONAR_LEFT].echoPin)  : -1;
       int rLvl = (sonarCh[SONAR_RIGHT].echoPin >= 0) ? digitalRead(sonarCh[SONAR_RIGHT].echoPin) : -1;
-      Serial.printf("[USV-DIST-DIAG] TRIG=%d | F(G%d):%d/%lu/%.0f | L(G%d):%d/%lu/%.0f | R(G%d):%d/%lu/%.0f | TFmini=%d(%.0f) | VL53=%d\n",
+      Serial.printf("[USV-DIST-DIAG] TRIG=%d | SonarF(G%d):%d/%lu/%.0f | HCSR04(G%d):%s/%.0fcm | LidarF=%.0f(%.1fHz) | FusedF=%.0f Src=%u | Spd=%.1fm/s\n",
                     PIN_DIST_TRIG,
-                    (int)sonarCh[SONAR_FRONT].echoPin, digitalRead(sonarCh[SONAR_FRONT].echoPin),
-                    (unsigned long)sonarCh[SONAR_FRONT].isrEdgeCnt, valDistFrontCm,
-                    (int)sonarCh[SONAR_LEFT].echoPin, digitalRead(sonarCh[SONAR_LEFT].echoPin),
-                    (unsigned long)sonarCh[SONAR_LEFT].isrEdgeCnt, valDistLeftCm,
-                    (int)sonarCh[SONAR_RIGHT].echoPin, rLvl,
-                    (unsigned long)sonarCh[SONAR_RIGHT].isrEdgeCnt, valDistRightCm,
-                    (int)hasTFminiPlus, valLidarFrontCm, (int)hasVL53L0X);
+                    (int)sonarCh[SONAR_FRONT].echoPin, fLvl,
+                    (unsigned long)sonarCh[SONAR_FRONT].isrEdgeCnt,
+                    sonarFrontRawValid ? valSonarFrontCm : 0.0f,
+                    (int)sonarCh[SONAR_HCSR04].echoPin,
+                    hcsr04Valid ? "OK" : "CHUA_CAM", hcsr04Valid ? valHcsr04Cm : 0.0f,
+                    valLidarFrontCm, getYds2mdScanHz(), valDistFrontCm, (unsigned int)distFrontSource,
+                    valSoundSpeedMs);
+    }
+    if (hasADS1115) {
+      Serial.printf("[USV-ADS-DIAG] ADS1115 (0x48) mask=0x%02X | AIN0(pH)=%.1fmV(s%.0f) | AIN1(TDS)=%.1fmV(s%.0f) | AIN2(NTU)=%.1fmV(s%.0f) | AIN3(ACS)=%.1fmV(s%.0f)\n",
+                    (unsigned int)adsChanValidMask,
+                    valAdsMv[0], valAdsSpanMv[0],
+                    valAdsMv[1], valAdsSpanMv[1],
+                    valAdsMv[2], valAdsSpanMv[2],
+                    valAdsMv[3], valAdsSpanMv[3]);
     }
     if (ntuValid && diagNTU.mv < 50) {
       Serial.printf("[USV-NTU-DIAG] GPIO 5 = %umV (0V -> Khong bao ao 1200 NTU). Kiem tra cong tac gat A/D tren mach do duc phai o muc 'A' (Analog) va giac cam dau do quang!\n",
@@ -1156,6 +1312,26 @@ void updateHardwareSelfDiagnosis() {
 
 void updateAllSensors() {
   unsigned long now = millis();
+
+  // 0. Hot-plug tự kết nối lại GY-ADS1115 (0x48) mỗi 5 giây & tự giải cứu bus I2C mỗi 15 giây ngoài trời
+  static unsigned long lastAdsHotplugMs = 0;
+  if (!hasADS1115 && (now - lastAdsHotplugMs >= 5000UL)) {
+    lastAdsHotplugMs = now;
+    autoDetectADS1115();
+  }
+  static unsigned long lastI2cHealMs = 0;
+  if (!hasMPU6050 && (now - lastI2cHealMs >= 15000UL)) {
+    lastI2cHealMs = now;
+    mpuForceI2cRecover = true;
+    scanAndRecoverI2C(false);
+    if (!hasADS1115) autoDetectADS1115();
+    if (!hasInaSolar || !hasInaBoost) autoDetectPowerMonitors();
+  }
+  static unsigned long lastI2cMaskScanMs = 0;
+  if (now - lastI2cMaskScanMs >= 10000UL) {
+    lastI2cMaskScanMs = now;
+    usvI2cFoundMask = scanUsvI2cBusMask();
+  }
 
   // 1. Nhiệt độ nước DS18B20 BẤT ĐỒNG BỘ (GPIO 6) — Nếu không thấy cảm biến -> Báo CHƯA CẮM (0.0°C)
   if (now - lastTempReqTick >= 750) {
@@ -1187,6 +1363,9 @@ void updateAllSensors() {
   if (PIN_PH_PWR_EN >= 0)  digitalWrite(PIN_PH_PWR_EN,  (muxPhase == 0) ? HIGH : LOW);
   if (PIN_TDS_PWR_EN >= 0) digitalWrite(PIN_TDS_PWR_EN, (muxPhase == 2) ? HIGH : LOW);
 
+  // Ngưỡng chống nhiễu hở chân 50Hz trên các kênh ADS1115 chưa hàn đầu dò
+  static constexpr float ADS_FLOAT_SPAN_MAX_MV = 40.0f;
+
   float mvPH = holdMvPH;
   float filtPH = holdFiltPH;
   if (muxPhase == 0 && (now - muxTickMs >= 100UL)) {
@@ -1194,9 +1373,21 @@ void updateAllSensors() {
     bool phReadOk = false;
     if (hasADS1115 && readAds1115MilliVolts(0, adsMv)) {
       mvPH = max(0.0f, adsMv);
-      phReadOk = (mvPH >= 120.0f);
+      bool adsPhStable = (mvPH >= 120.0f && mvPH < 3400.0f && valAdsSpanMv[0] <= ADS_FLOAT_SPAN_MAX_MV);
+      phReadOk = adsPhStable;
       diagPH.mv = (uint16_t)mvPH;
-      diagPH.fault = phReadOk ? ADC_OK : ADC_OPEN;
+      diagPH.raw = (uint16_t)constrain((mvPH / 3300.0f) * 4095.0f, 0.0f, 4095.0f);
+      diagPH.span = (uint16_t)valAdsSpanMv[0];
+      diagPH.fault = (mvPH >= 3400.0f) ? ADC_SATURATED : (adsPhStable ? ADC_OK : ((valAdsSpanMv[0] > ADS_FLOAT_SPAN_MAX_MV) ? ADC_NOISY : ADC_OPEN));
+      if (!phReadOk) {
+        AdcDiag gpioDiag = diagPH;
+        float gpioMv = 0.0f;
+        if (readAdcWithFloatingCheck(PIN_PH, gpioMv, &gpioDiag) && gpioMv >= 120.0f) {
+          mvPH = gpioMv;
+          phReadOk = true;
+          diagPH = gpioDiag;
+        }
+      }
     } else {
       phReadOk = readAdcWithFloatingCheck(PIN_PH, mvPH, &diagPH);
     }
@@ -1245,15 +1436,21 @@ void updateAllSensors() {
   float filtTDS = holdFiltTDS;
   float filtEC  = holdFiltEC;
   if (muxPhase == 2 && (now - muxTickMs >= 100UL)) {
-    float adsTdsMv = 0.0f;
-    bool tdsReadOk = false;
-    if (hasADS1115 && readAds1115MilliVolts(1, adsTdsMv)) {
-      mvTDS = max(0.0f, adsTdsMv);
-      tdsReadOk = true; // Tin cậy điện áp ADS1115 trực tiếp (kể cả nước sạch mV thấp)
-      diagTDS.mv = (uint16_t)mvTDS;
-      diagTDS.fault = ADC_OK;
-    } else {
-      tdsReadOk = readAdcWithFloatingCheck(PIN_TDS, mvTDS, &diagTDS);
+    // Ưu tiên đọc TDS trực tiếp trên GPIO 4 (ESP32-S3); nếu GPIO 4 hở mới fallback sang ADS1115 AIN1
+    bool tdsReadOk = readAdcWithFloatingCheck(PIN_TDS, mvTDS, &diagTDS);
+    if (!tdsReadOk && hasADS1115) {
+      float adsTdsMv = 0.0f;
+      if (readAds1115MilliVolts(1, adsTdsMv)) {
+        bool adsTdsOk = (adsTdsMv >= 15.0f && adsTdsMv < 3400.0f && valAdsSpanMv[1] <= ADS_FLOAT_SPAN_MAX_MV);
+        if (adsTdsOk) {
+          mvTDS = max(0.0f, adsTdsMv);
+          tdsReadOk = true;
+          diagTDS.mv = (uint16_t)mvTDS;
+          diagTDS.raw = (uint16_t)constrain((mvTDS / 3300.0f) * 4095.0f, 0.0f, 4095.0f);
+          diagTDS.span = (uint16_t)valAdsSpanMv[1];
+          diagTDS.fault = ADC_OK;
+        }
+      }
     }
     tdsValid = updateAdcPresence(diagTDS, tdsReadOk);
     if (tdsValid) {
@@ -1291,9 +1488,21 @@ void updateAllSensors() {
   bool ntuReadOk = false;
   if (hasADS1115 && readAds1115MilliVolts(2, adsNtuMv)) {
     mvNTU = max(0.0f, adsNtuMv);
-    ntuReadOk = true; // Tin cậy ADS1115 trực tiếp, không rơi về chân ADC trôi nổi
+    bool adsNtuOk = (mvNTU >= 80.0f && mvNTU < 3400.0f && valAdsSpanMv[2] <= ADS_FLOAT_SPAN_MAX_MV);
+    ntuReadOk = adsNtuOk;
     diagNTU.mv = (uint16_t)mvNTU;
-    diagNTU.fault = ADC_OK;
+    diagNTU.raw = (uint16_t)constrain((mvNTU / 3300.0f) * 4095.0f, 0.0f, 4095.0f);
+    diagNTU.span = (uint16_t)valAdsSpanMv[2];
+    diagNTU.fault = (mvNTU >= 3400.0f) ? ADC_SATURATED : (adsNtuOk ? ADC_OK : ((valAdsSpanMv[2] > ADS_FLOAT_SPAN_MAX_MV) ? ADC_NOISY : ADC_OPEN));
+    if (!ntuReadOk) {
+      AdcDiag gpioDiag = diagNTU;
+      float gpioMv = 0.0f;
+      if (readAdcWithFloatingCheck(PIN_TURBIDITY, gpioMv, &gpioDiag) && gpioMv >= 50.0f) {
+        mvNTU = gpioMv;
+        ntuReadOk = true;
+        diagNTU = gpioDiag;
+      }
+    }
   } else {
     ntuReadOk = readAdcWithFloatingCheck(PIN_TURBIDITY, mvNTU, &diagNTU);
   }
@@ -1340,20 +1549,47 @@ void updateAllSensors() {
     valQcvnGrade = QCVN_UNRANKED;
   }
 
-  // 6. Cảm biến dòng ACS712 20A (GPIO 8) — Hỗ trợ dòng có dấu (Âm = Sạc Solar, Dương = Xả tải) & chống trôi 0A (Fix #P3)
-  float mvACS = 0.0f;
-  bool acsSampleOk = readAdcWithFloatingCheck(PIN_ACS712, mvACS, &diagACS) && (mvACS >= 400.0f && mvACS <= 3150.0f);
-  acs712Valid = updateAdcPresence(diagACS, acsSampleOk);
+  // 6. Cảm biến dòng ACS712 20A (ADS1115 AIN3 hoặc GPIO 8) — Hỗ trợ dòng có dấu & chống trôi 0A
   static bool acsZeroInitDone = false;
   static int acsInitSamples = 0;
   static float acsInitSumMv = 0.0f;
+  float mvACS = 0.0f;
+  bool acsSampleOk = false;
+  float adsAcsMv = 0.0f;
+  if (hasADS1115 && readAds1115MilliVolts(3, adsAcsMv)) {
+    mvACS = max(0.0f, adsAcsMv);
+    bool acsRangeOk = acsZeroInitDone ? (mvACS >= 400.0f && mvACS <= 3150.0f) : (mvACS >= 1150.0f && mvACS <= 2750.0f);
+    bool adsAcsInRange = acsRangeOk && (valAdsSpanMv[3] <= ADS_FLOAT_SPAN_MAX_MV);
+    diagACS.mv = (uint16_t)mvACS;
+    diagACS.raw = (uint16_t)constrain((mvACS / 3300.0f) * 4095.0f, 0.0f, 4095.0f);
+    diagACS.span = (uint16_t)valAdsSpanMv[3];
+    diagACS.fault = (mvACS > 3150.0f) ? ADC_SATURATED : (adsAcsInRange ? ADC_OK : ((valAdsSpanMv[3] > ADS_FLOAT_SPAN_MAX_MV) ? ADC_NOISY : ADC_OPEN));
+    acsSampleOk = adsAcsInRange;
+    if (!acsSampleOk) {
+      AdcDiag gpioDiag = diagACS;
+      float gpioMv = 0.0f;
+      if (readAdcWithFloatingCheck(PIN_ACS712, gpioMv, &gpioDiag)) {
+        bool gpioRangeOk = acsZeroInitDone ? (gpioMv >= 400.0f && gpioMv <= 3150.0f) : (gpioMv >= 1150.0f && gpioMv <= 2750.0f);
+        if (gpioRangeOk) {
+          mvACS = gpioMv;
+          acsSampleOk = true;
+          diagACS = gpioDiag;
+        }
+      }
+    }
+  } else {
+    bool rawOk = readAdcWithFloatingCheck(PIN_ACS712, mvACS, &diagACS);
+    bool acsRangeOk = acsZeroInitDone ? (mvACS >= 400.0f && mvACS <= 3150.0f) : (mvACS >= 1150.0f && mvACS <= 2750.0f);
+    acsSampleOk = rawOk && acsRangeOk;
+  }
+  acs712Valid = updateAdcPresence(diagACS, acsSampleOk);
   float filtAmp = 0.0f;
   float filtSignedAmp = 0.0f;
   if (acs712Valid) {
     if (acsSampleOk) {
       float vACS = mvACS * 0.001f;
       if (!acsZeroInitDone) {
-        if (curMotor == 0 && winchMode == 0 && mvACS >= 1200.0f && mvACS <= 2700.0f) {
+        if (curMotor == 0 && winchMode == 0 && mvACS >= 1150.0f && mvACS <= 2750.0f) {
           acsInitSumMv += vACS;
           acsInitSamples++;
           if (acsInitSamples >= 20) {
@@ -1364,21 +1600,23 @@ void updateAllSensors() {
             Serial.printf("[USV-ACS] Da chot diem 0A on dinh: %.3f V (20 mau)\n", acsZeroVolt);
           }
         }
+        filtAmp       = 0.0f;
+        filtSignedAmp = 0.0f;
       } else {
         // Chỉ bù trôi điểm 0 rất nhẹ khi KHÔNG chạy động cơ VÀ KHÔNG đang sạc Solar (tránh học nhầm dòng nạp Solar thành 0A!)
         if (curMotor == 0 && winchMode == 0 && !solarChargingActive) {
           float nextZero = acsZeroVolt * 0.997f + vACS * 0.003f;
           acsZeroVolt = constrain(nextZero, acsNominalZeroVolt - 0.035f, acsNominalZeroVolt + 0.035f);
         }
+        // ACS712-20A cấp 5V: 100 mV/A, điểm 0 = 2.5V. Qua cầu chia 10k/20k (x2/3) -> 66.7 mV/A, điểm 0 ≈ 1.667V
+        float signedAmp = (vACS - acsZeroVolt) / 0.0667f;
+        float fSigned   = kalmanAmp.update(signedAmp);
+        filtSignedAmp   = fSigned;
+        filtAmp         = (fSigned > 0.0f) ? fSigned : 0.0f;
+        float deadzone  = (curMotor == 0 && winchMode == 0) ? 0.45f : 0.12f;
+        if (filtAmp < deadzone) filtAmp = 0.0f;
+        if (fabsf(filtSignedAmp) < 0.12f) filtSignedAmp = 0.0f;
       }
-      // ACS712-20A cấp 5V: 100 mV/A, điểm 0 = 2.5V. Qua cầu chia 10k/20k (x2/3) -> 66.7 mV/A, điểm 0 ≈ 1.667V
-      float signedAmp = (vACS - acsZeroVolt) / 0.0667f;
-      float fSigned   = kalmanAmp.update(signedAmp);
-      filtSignedAmp   = fSigned;
-      filtAmp         = (fSigned > 0.0f) ? fSigned : 0.0f;
-      float deadzone  = (curMotor == 0 && winchMode == 0) ? 0.45f : 0.12f;
-      if (filtAmp < deadzone) filtAmp = 0.0f;
-      if (fabsf(filtSignedAmp) < 0.12f) filtSignedAmp = 0.0f;
     } else {
       filtAmp       = valAmp;
       filtSignedAmp = valSignedAmp;
@@ -1400,7 +1638,7 @@ void updateAllSensors() {
   // ĐIỀU KIỆN PIN HỢP LỆ (Hỗ trợ cả Pin 1S, 2S, 3S qua cầu phân áp):
   // 1. Phải có điện áp thực tế >= 65mV (tránh nhầm với áp trôi nổi khi rút pin).
   // 2. Kể cả khi kẹp trần bão hòa (>3.07V khi pin đầy hoặc sạc), vẫn ghi nhận pin đang cắm và đo chính xác!
-  bool batSampleOk = batAdcOk && (mvBat >= 65.0f);
+  bool batSampleOk = batAdcOk && (mvBat >= 65.0f) && (diagBAT.fault != ADC_SATURATED);
   bool nextBatValid = updateAdcPresence(diagBAT, batSampleOk);
   bool doBatReset = false;
   float resetBatVal = 0.0f;
@@ -1455,8 +1693,15 @@ void updateAllSensors() {
       int16_t gz   = (Wire.read() << 8) | Wire.read();
 
       if (ax == 0 && ay == 0 && az == 0) {
-        wakeMPU6050At(mpuAddr);
+        if (!wakeMPU6050At(mpuAddr)) {
+          if (mpuErrStreak < 255) mpuErrStreak++;
+          if (mpuErrStreak >= 3) {
+            hasMPU6050 = false;
+            mpuForceI2cRecover = true;
+          }
+        }
       } else {
+        mpuErrStreak = 0;
         unsigned long nowUs = micros();
         float dt = (lastMpuReadUs > 0) ? ((nowUs - lastMpuReadUs) * 1e-6f) : 0.05f;
         lastMpuReadUs = nowUs;
@@ -1540,7 +1785,11 @@ void updateAllSensors() {
         }
       }
     } else {
-      hasMPU6050 = false;
+      if (mpuErrStreak < 255) mpuErrStreak++;
+      if (mpuErrStreak >= 3) {
+        hasMPU6050 = false;
+        mpuForceI2cRecover = true;
+      }
     }
   }
 
@@ -1780,16 +2029,17 @@ void updateAllSensors() {
 
   // 10B. Đọc nhiệt độ chip nội ESP32-S3 (On-die Temperature Sensor)
   float curS3T = temperatureRead();
-  if (curS3T > -30.0f && curS3T < 115.0f) {
+  if (isfinite(curS3T) && curS3T > -30.0f && curS3T < 115.0f) {
     valS3ChipTemp = (valS3ChipTemp > 1.0f) ? (valS3ChipTemp * 0.90f + curS3T * 0.10f) : curS3T;
   }
 
-  // 11b. Cập nhật Cảm biến Khoảng Cách (JSN-SR04T ISR / VL53L0X), Nguồn Solar / Tăng Áp (INA219) & Camera nhiệt AMG8833
+  // 11b. Cập nhật Cảm biến Khoảng Cách (JSN-SR04T / HC-SR04 #2 / LiDAR), DHT11 Không khí, Nguồn Solar/Boost & Camera nhiệt
+  updateDht11Sensor();
   updateDistanceSensor();
   updateSolarAndBoostPower();
   updateThermalCamera();
 
-  // 11. Tự chẩn đoán phần cứng 14 linh kiện thực tế
+  // 11. Tự chẩn đoán phần cứng 16 linh kiện thực tế
   updateHardwareSelfDiagnosis();
 
   uint8_t alerts = ALERT_NONE;
@@ -1896,11 +2146,25 @@ void updateAllSensors() {
   if (solarChargingActive)                      nextFlags2 |= FLAG2_SOLAR_CHARGING;
   if (boostHealthy)                             nextFlags2 |= FLAG2_BOOST_OK;
 
+  // Bảo vệ quá nhiệt hộp kín IP67 ngoài trời nắng gắt (dùng valS3ChipTemp đã lọc, hysteresis ON >= 78C, OFF <= 68C)
+  if (isfinite(valS3ChipTemp) && valS3ChipTemp > 5.0f && valS3ChipTemp < 125.0f) {
+    static unsigned long lastThermLogMs = 0;
+    if (valS3ChipTemp >= 72.0f && (lastThermLogMs == 0 || (now - lastThermLogMs >= 15000UL))) {
+      lastThermLogMs = now;
+      Serial.printf("[USV-THERM] Nhiet do ESP32-S3 cao (%.1fC)! Giam tai cho hop IP67.\n", valS3ChipTemp);
+    }
+    if (valS3ChipTemp >= 78.0f) {
+      thermalEcoActive = true;
+    } else if (valS3ChipTemp <= 68.0f) {
+      thermalEcoActive = false;
+    }
+  }
+
   uint8_t nextPwrState = PWR_NORMAL;
   if (batTier3CutoffActive)                     nextPwrState = PWR_TIER3_CUTOFF;
   else if (obsState >= OBS_AVOID_BRAKE)         nextPwrState = PWR_OBSTACLE_AVOID;
   else if (returnHomeActive && batTier2RthTriggered) nextPwrState = PWR_TIER2_RTH;
-  else if (solarEcoMode)                        nextPwrState = PWR_SOLAR_ECO;
+  else if (solarEcoMode || thermalEcoActive)    nextPwrState = PWR_SOLAR_ECO;
   else if (solarChargingActive) {
     float cV = calcBatteryCellVolt(filtBat, forcedBatteryCells);
     nextPwrState = (cV >= 4.12f) ? PWR_SOLAR_FLOAT : PWR_SOLAR_CHARGING;
@@ -1934,6 +2198,8 @@ void autoDetectADS1115() {
   Wire.beginTransmission(ADS1115_I2C_ADDR);
   if (Wire.endTransmission(true) != 0) {
     hasADS1115 = false;
+    adsChanValidMask = 0;
+    for (uint8_t i = 0; i < 4; i++) valAdsMv[i] = 0.0f;
     return;
   }
   Wire.beginTransmission(ADS1115_I2C_ADDR);
@@ -1942,26 +2208,23 @@ void autoDetectADS1115() {
     (void)Wire.read();
     (void)Wire.read();
     hasADS1115 = true;
-    Serial.println(F("[USV-ADC] Phat hien ADC 16-bit I2C ADS1115 (0x48) -> Che do do sieu chuan phi tuyen = 0!"));
+    Serial.println(F("[USV-ADC] Phat hien ADC 16-bit I2C ADS1115 (0x48) -> Che do do 475SPS median 4 kenh!"));
   }
 }
 
-bool readAds1115MilliVolts(uint8_t channel, float &outMv) {
-  if (!hasADS1115 || channel > 3) return false;
-  static uint8_t adsConsecErr = 0;
-  uint16_t cfg = 0x8000 | ((uint16_t)(4 + channel) << 12) | 0x0200 | 0x0100 | 0x0080 | 0x0003; // OS=1, MUX=AINx, PGA=4.096V, 128SPS
+static bool readAds1115SingleSampleMv(uint8_t channel, float &outMv) {
+  if (channel > 3) return false;
+  // OS=1 (0x8000), MUX=AINx vs GND (4+channel), PGA=±4.096V (0x0200 -> 0.125mV/LSB), Single-shot (0x0100), 475SPS (0x00C0), COMP_QUE=disabled (0x0003)
+  uint16_t cfg = 0x8000 | ((uint16_t)(4 + channel) << 12) | 0x0200 | 0x0100 | 0x00C0 | 0x0003;
   Wire.beginTransmission(ADS1115_I2C_ADDR);
   Wire.write(0x01);
   Wire.write((uint8_t)(cfg >> 8));
   Wire.write((uint8_t)(cfg & 0xFF));
-  if (Wire.endTransmission(true) != 0) {
-    if (++adsConsecErr >= 5) { hasADS1115 = false; adsConsecErr = 0; }
-    return false;
-  }
-  // Short poll OS bit (bit 15) thay cho delay(9) để tránh block dài trên Core 0
+  if (Wire.endTransmission(true) != 0) return false;
+
   bool convReady = false;
-  for (int tries = 0; tries < 24; tries++) {
-    delayMicroseconds(500);
+  for (int tries = 0; tries < 16; tries++) {
+    delayMicroseconds(250);
     Wire.beginTransmission(ADS1115_I2C_ADDR);
     Wire.write(0x01);
     if (Wire.endTransmission(false) == 0 && Wire.requestFrom((uint8_t)ADS1115_I2C_ADDR, (size_t)2, true) == 2) {
@@ -1969,32 +2232,190 @@ bool readAds1115MilliVolts(uint8_t channel, float &outMv) {
       if (st & 0x8000) { convReady = true; break; }
     }
   }
-  if (!convReady) {
-    if (++adsConsecErr >= 5) { hasADS1115 = false; adsConsecErr = 0; }
-    return false;
-  }
+  if (!convReady) return false;
+
   Wire.beginTransmission(ADS1115_I2C_ADDR);
   Wire.write(0x00);
   if (Wire.endTransmission(false) != 0 || Wire.requestFrom((uint8_t)ADS1115_I2C_ADDR, (size_t)2, true) != 2) {
-    if (++adsConsecErr >= 5) { hasADS1115 = false; adsConsecErr = 0; }
     return false;
   }
   int16_t raw = (int16_t)(((uint16_t)Wire.read() << 8) | Wire.read());
-  outMv = (float)raw * 0.125f; // 4.096V / 32768
-  if (!isfinite(outMv) || outMv < -10.0f) {
-    if (++adsConsecErr >= 5) { hasADS1115 = false; adsConsecErr = 0; }
-    return false;
-  }
-  adsConsecErr = 0;
+  float mv = (float)raw * 0.125f; // 4.096V / 32768
+  if (!isfinite(mv) || mv < -10.0f) return false;
+  outMv = (mv < 0.0f) ? 0.0f : mv;
   return true;
 }
 
+bool readAds1115MilliVolts(uint8_t channel, float &outMv) {
+  if (!hasADS1115 || channel > 3) return false;
+  static uint8_t adsConsecErr = 0;
+  float s[3] = {0.0f, 0.0f, 0.0f};
+  uint8_t okCnt = 0;
+  for (uint8_t k = 0; k < 3; k++) {
+    float v = 0.0f;
+    if (readAds1115SingleSampleMv(channel, v)) {
+      s[okCnt++] = v;
+    }
+  }
+  if (okCnt == 0) {
+    adsChanValidMask &= (uint8_t)~(1U << channel);
+    valAdsMv[channel] = 0.0f;
+    valAdsSpanMv[channel] = 0.0f;
+    if (++adsConsecErr >= 5) {
+      hasADS1115 = false;
+      adsChanValidMask = 0;
+      for (uint8_t i = 0; i < 4; i++) { valAdsMv[i] = 0.0f; valAdsSpanMv[i] = 0.0f; }
+      adsConsecErr = 0;
+    }
+    return false;
+  }
+  float spanMv = 0.0f;
+  if (okCnt == 1) {
+    outMv = s[0];
+  } else if (okCnt == 2) {
+    outMv = 0.5f * (s[0] + s[1]);
+    spanMv = fabsf(s[0] - s[1]);
+  } else {
+    float mn = min(s[0], min(s[1], s[2]));
+    float mx = max(s[0], max(s[1], s[2]));
+    spanMv = mx - mn;
+    outMv = max(min(s[0], s[1]), min(max(s[0], s[1]), s[2]));
+  }
+  adsConsecErr = 0;
+  valAdsMv[channel] = outMv;
+  valAdsSpanMv[channel] = spanMv;
+  adsChanValidMask |= (uint8_t)(1U << channel);
+  return true;
+}
+
+// =========================================================================
+// 5C. DRIVER NATIVE DHT11 (KHÔNG KHÍ & CẢNH BÁO NGƯNG TỤ KHOANG IP67)
+// =========================================================================
+static portMUX_TYPE dhtMux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool readDht11Sample(int pin, float &outTempC, float &outHumPct) {
+  if (pin < 0) return false;
+  uint8_t data[5] = {0, 0, 0, 0, 0};
+
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
+  vTaskDelay(pdMS_TO_TICKS(18)); // Giữ LOW 18ms nhường Core 0 (không chặn WDT)
+
+  digitalWrite(pin, HIGH);
+  delayMicroseconds(30);
+  pinMode(pin, INPUT_PULLUP);
+
+  auto waitLevel = [&](int targetLvl, uint32_t timeoutUs, int64_t *outEdgeUs = nullptr) -> uint32_t {
+    int64_t t0 = esp_timer_get_time();
+    for (;;) {
+      int lvl = 0;
+      int64_t nowUs = 0;
+      portENTER_CRITICAL(&dhtMux);
+      lvl   = gpio_get_level((gpio_num_t)pin);
+      nowUs = esp_timer_get_time();
+      portEXIT_CRITICAL(&dhtMux);
+      if (lvl == targetLvl) {
+        if (outEdgeUs) *outEdgeUs = nowUs;
+        return (uint32_t)(nowUs - t0);
+      }
+      if ((uint32_t)(nowUs - t0) > timeoutUs) return 0xFFFFFFFFUL;
+    }
+  };
+
+  if (waitLevel(LOW, 120) == 0xFFFFFFFFUL ||
+      waitLevel(HIGH, 120) == 0xFFFFFFFFUL ||
+      waitLevel(LOW, 120) == 0xFFFFFFFFUL) {
+    return false;
+  }
+
+  for (int i = 0; i < 40; i++) {
+    int64_t tHighStart = 0;
+    int64_t tHighEnd   = 0;
+    if (waitLevel(HIGH, 90, &tHighStart) == 0xFFFFFFFFUL) {
+      return false;
+    }
+    if (waitLevel(LOW, 110, &tHighEnd) == 0xFFFFFFFFUL) {
+      return false;
+    }
+    uint32_t highUs = (uint32_t)(tHighEnd - tHighStart);
+    data[i / 8] <<= 1;
+    if (highUs > 45UL) {
+      data[i / 8] |= 1;
+    }
+  }
+
+  uint8_t sum = (uint8_t)(data[0] + data[1] + data[2] + data[3]);
+  if (sum != data[4]) return false;
+
+  float hum  = (float)data[0] + (float)(data[1] % 10) * 0.1f;
+  float temp = (float)data[2] + (float)(data[3] % 10) * 0.1f;
+  if (hum < 5.0f || hum > 99.0f || temp < 0.0f || temp > 55.0f) return false;
+  outHumPct = hum;
+  outTempC  = temp;
+  return true;
+}
+
+void updateDht11Sensor() {
+  static unsigned long lastDhtMs = 0;
+  static uint8_t dhtFailStreak = 0;
+  static bool prevCondWarn = false;
+  unsigned long now = millis();
+  if (PIN_DHT11 < 0) {
+    dht11Valid = false;
+    return;
+  }
+  if (lastDhtMs != 0 && (now - lastDhtMs < 2500UL)) return;
+  lastDhtMs = now;
+
+  float tC = 0.0f, rh = 0.0f;
+  if (readDht11Sample(PIN_DHT11, tC, rh)) {
+    dhtFailStreak = 0;
+    float dp = calcDewPointC(tC, rh);
+    float hi = calcHeatIndexC(tC, rh);
+    bool condWarn = isHullCondensationRisk(tC, rh, dp);
+    portENTER_CRITICAL(&dataMux);
+    dht11Valid           = true;
+    valAirTemp           = tC;
+    valAirHum            = rh;
+    valDewPoint          = dp;
+    valHeatIndex         = hi;
+    hullCondensationWarn = condWarn;
+    portEXIT_CRITICAL(&dataMux);
+    if (condWarn && !prevCondWarn) {
+      Serial.printf("[USV-DHT11] CANH BAO NGUNG TU KHOANG IP67! Temp=%.1fC, RH=%.0f%%, Dew=%.1fC\n",
+                    tC, rh, dp);
+    }
+    prevCondWarn = condWarn;
+  } else {
+    if (dhtFailStreak < 255) dhtFailStreak++;
+    if (dhtFailStreak >= 3) {
+      portENTER_CRITICAL(&dataMux);
+      dht11Valid           = false;
+      valAirTemp           = 0.0f;
+      valAirHum            = 0.0f;
+      valDewPoint          = 0.0f;
+      valHeatIndex         = 0.0f;
+      hullCondensationWarn = false;
+      portEXIT_CRITICAL(&dataMux);
+      prevCondWarn = false;
+    }
+  }
+}
+
 static bool blackboxMounted = false;
-static size_t blackboxQueuedCount = 0;
+static volatile size_t blackboxQueuedCount = 0;
 static size_t blackboxReadOffset = 0;
 static uint8_t bbPopSinceCheckpoint = 0;
+static SemaphoreHandle_t blackboxMutex = nullptr;
+static portMUX_TYPE blackboxStatMux = portMUX_INITIALIZER_UNLOCKED;
 static const char* BLACKBOX_FILE     = "/blackbox.log";
 static const char* BLACKBOX_OFF_FILE = "/bb_off.dat";
+
+static inline void setBlackboxQueuedCountSafe(size_t cnt) {
+  portENTER_CRITICAL(&blackboxStatMux);
+  blackboxQueuedCount = cnt;
+  portEXIT_CRITICAL(&blackboxStatMux);
+}
 
 static size_t readBlackboxOffsetFile() {
   if (!blackboxMounted || !LittleFS.exists(BLACKBOX_OFF_FILE)) return 0;
@@ -2036,16 +2457,22 @@ static size_t recountBlackboxLinesFrom(size_t startOffset) {
 }
 
 void initBlackboxStore() {
-  blackboxMounted = LittleFS.begin(true);
-  if (blackboxMounted) {
+  if (!blackboxMutex) blackboxMutex = xSemaphoreCreateMutex();
+  if (blackboxMutex && xSemaphoreTake(blackboxMutex, pdMS_TO_TICKS(500)) != pdTRUE) return;
+  bool mounted = LittleFS.begin(true);
+  portENTER_CRITICAL(&blackboxStatMux);
+  blackboxMounted = mounted;
+  portEXIT_CRITICAL(&blackboxStatMux);
+  if (mounted) {
     blackboxReadOffset = readBlackboxOffsetFile();
     if (!LittleFS.exists(BLACKBOX_FILE)) {
       if (LittleFS.exists(BLACKBOX_OFF_FILE)) LittleFS.remove(BLACKBOX_OFF_FILE);
-      blackboxReadOffset  = 0;
-      blackboxQueuedCount = 0;
+      blackboxReadOffset = 0;
+      setBlackboxQueuedCountSafe(0);
     } else {
-      blackboxQueuedCount = recountBlackboxLinesFrom(blackboxReadOffset);
-      if (blackboxQueuedCount == 0) {
+      size_t cnt = recountBlackboxLinesFrom(blackboxReadOffset);
+      setBlackboxQueuedCountSafe(cnt);
+      if (cnt == 0) {
         LittleFS.remove(BLACKBOX_FILE);
         if (LittleFS.exists(BLACKBOX_OFF_FILE)) LittleFS.remove(BLACKBOX_OFF_FILE);
         blackboxReadOffset   = 0;
@@ -2055,14 +2482,16 @@ void initBlackboxStore() {
     Serial.printf("[USV-BBOX] LittleFS Blackbox san sang (%u ban ghi, off=%uB).\n",
                   (unsigned int)blackboxQueuedCount, (unsigned int)blackboxReadOffset);
   }
+  if (blackboxMutex) xSemaphoreGive(blackboxMutex);
 }
 
 void recordBlackboxIfOffline(bool forceNow) {
-  if (!blackboxMounted) return;
+  if (!blackboxMounted || !blackboxMutex) return;
   static unsigned long lastBbMs = 0;
   unsigned long now = millis();
   bool bothOffline = (now - lastCmdRxTime > 6000UL) && !simModemOnline;
   if (!forceNow && (!bothOffline || (now - lastBbMs < 6000UL))) return;
+  if (xSemaphoreTake(blackboxMutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
   lastBbMs = now;
 
   File chk = LittleFS.open(BLACKBOX_FILE, "r");
@@ -2072,12 +2501,15 @@ void recordBlackboxIfOffline(bool forceNow) {
     LittleFS.remove(BLACKBOX_FILE);
     if (LittleFS.exists(BLACKBOX_OFF_FILE)) LittleFS.remove(BLACKBOX_OFF_FILE);
     blackboxReadOffset   = 0;
-    blackboxQueuedCount  = 0;
+    setBlackboxQueuedCountSafe(0);
     bbPopSinceCheckpoint = 0;
   }
 
   File f = LittleFS.open(BLACKBOX_FILE, "a");
-  if (!f) return;
+  if (!f) {
+    xSemaphoreGive(blackboxMutex);
+    return;
+  }
   float phS, doS, tdsS, ntuS, tS, depS, batS;
   double latS, lngS;
   int wqiS;
@@ -2089,30 +2521,49 @@ void recordBlackboxIfOffline(bool forceNow) {
   f.printf("seq=%lu&ph=%.2f&do=%.2f&tds=%.0f&ntu=%.0f&temp=%.1f&dep=%.2f&bat=%.2f&lat=%.5f&lng=%.5f&wqi=%d&src=BLACKBOX\n",
            (unsigned long)usvTxSeq, phS, doS, tdsS, ntuS, tS, depS, batS, latS, lngS, wqiS);
   f.close();
+  portENTER_CRITICAL(&blackboxStatMux);
   blackboxQueuedCount++;
+  portEXIT_CRITICAL(&blackboxStatMux);
+  xSemaphoreGive(blackboxMutex);
 }
 
 bool hasBlackboxRecords() {
-  return blackboxMounted && blackboxQueuedCount > 0;
+  portENTER_CRITICAL(&blackboxStatMux);
+  bool has = blackboxMounted && (blackboxQueuedCount > 0);
+  portEXIT_CRITICAL(&blackboxStatMux);
+  return has;
 }
 
 size_t getBlackboxCount() {
-  return blackboxQueuedCount;
+  portENTER_CRITICAL(&blackboxStatMux);
+  size_t cnt = blackboxQueuedCount;
+  portEXIT_CRITICAL(&blackboxStatMux);
+  return cnt;
 }
 
 bool peekNextBlackboxPayload(char* outBuf, size_t maxLen, size_t* outNextOffset) {
-  if (!blackboxMounted || !outBuf || maxLen < 32 || !LittleFS.exists(BLACKBOX_FILE)) {
-    blackboxQueuedCount = 0;
+  if (!blackboxMounted || !blackboxMutex || !outBuf || maxLen < 32) {
+    return false;
+  }
+  if (xSemaphoreTake(blackboxMutex, pdMS_TO_TICKS(100)) != pdTRUE) return false;
+  if (!LittleFS.exists(BLACKBOX_FILE)) {
+    blackboxReadOffset = 0;
+    setBlackboxQueuedCountSafe(0);
+    xSemaphoreGive(blackboxMutex);
     return false;
   }
   File f = LittleFS.open(BLACKBOX_FILE, "r");
-  if (!f) return false;
+  if (!f) {
+    xSemaphoreGive(blackboxMutex);
+    return false;
+  }
   if (blackboxReadOffset >= f.size()) {
     f.close();
     LittleFS.remove(BLACKBOX_FILE);
     if (LittleFS.exists(BLACKBOX_OFF_FILE)) LittleFS.remove(BLACKBOX_OFF_FILE);
-    blackboxReadOffset  = 0;
-    blackboxQueuedCount = 0;
+    blackboxReadOffset = 0;
+    setBlackboxQueuedCountSafe(0);
+    xSemaphoreGive(blackboxMutex);
     return false;
   }
   f.seek(blackboxReadOffset);
@@ -2137,29 +2588,35 @@ bool peekNextBlackboxPayload(char* outBuf, size_t maxLen, size_t* outNextOffset)
   if (!found) {
     LittleFS.remove(BLACKBOX_FILE);
     if (LittleFS.exists(BLACKBOX_OFF_FILE)) LittleFS.remove(BLACKBOX_OFF_FILE);
-    blackboxReadOffset  = 0;
-    blackboxQueuedCount = 0;
+    blackboxReadOffset = 0;
+    setBlackboxQueuedCountSafe(0);
+    xSemaphoreGive(blackboxMutex);
     return false;
   }
   if (outNextOffset) *outNextOffset = nextOff;
+  xSemaphoreGive(blackboxMutex);
   return true;
 }
 
 void commitBlackboxPop(size_t nextOffset) {
-  if (!blackboxMounted) return;
+  if (!blackboxMounted || !blackboxMutex) return;
+  if (xSemaphoreTake(blackboxMutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
   blackboxReadOffset = nextOffset;
+  portENTER_CRITICAL(&blackboxStatMux);
   if (blackboxQueuedCount > 0) blackboxQueuedCount--;
+  size_t curCnt = blackboxQueuedCount;
+  portEXIT_CRITICAL(&blackboxStatMux);
 
   size_t fileSize = 0;
   if (LittleFS.exists(BLACKBOX_FILE)) {
     File f = LittleFS.open(BLACKBOX_FILE, "r");
     if (f) { fileSize = f.size(); f.close(); }
   }
-  if (blackboxQueuedCount == 0 || blackboxReadOffset >= fileSize) {
+  if (curCnt == 0 || blackboxReadOffset >= fileSize) {
     LittleFS.remove(BLACKBOX_FILE);
     if (LittleFS.exists(BLACKBOX_OFF_FILE)) LittleFS.remove(BLACKBOX_OFF_FILE);
     blackboxReadOffset   = 0;
-    blackboxQueuedCount  = 0;
+    setBlackboxQueuedCountSafe(0);
     bbPopSinceCheckpoint = 0;
   } else {
     bbPopSinceCheckpoint++;
@@ -2168,4 +2625,5 @@ void commitBlackboxPop(size_t nextOffset) {
       writeBlackboxOffsetFile(blackboxReadOffset);
     }
   }
+  xSemaphoreGive(blackboxMutex);
 }

@@ -1,0 +1,2150 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Màn Hình LCD Trạm Bờ GCS 240x320 — ChemStation AI</title>
+  <link rel="icon" type="image/png" href="/icons/icon-192.png">
+  <script src="/usv_core.js"></script>
+  <style>
+    :root {
+      --abyss: #040c14;
+      --panel: #091622;
+      --hdr: #0c1e30;
+      --border: #184058;
+      --aqua: #00e8c6;
+      --amber: #ffb224;
+      --coral: #ff445c;
+      --mint: #2aee92;
+      --slate: #84a2ba;
+      --text: #e6f1f8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top left, #0a1f33 0%, #040c14 55%, #02070c 100%);
+      color: var(--text);
+      font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+    }
+    .mono { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      background: rgba(9, 22, 34, 0.92);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, rgba(0,232,198,0.22), rgba(42,238,146,0.12));
+      border: 1px solid rgba(0,232,198,0.55);
+      display: grid;
+      place-items: center;
+      font-size: 18px;
+    }
+    .nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .nav-btn {
+      text-decoration: none;
+      color: #bfe7ff;
+      background: #0d2235;
+      border: 1px solid var(--border);
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: 0.15s ease;
+    }
+    .nav-btn:hover { border-color: var(--aqua); color: #ffffff; }
+    .nav-btn.active {
+      background: rgba(0, 232, 198, 0.18);
+      border-color: var(--aqua);
+      color: var(--mint);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(340px, 490px) 1fr;
+      gap: 18px;
+      padding: 18px;
+      max-width: 1480px;
+      margin: 0 auto;
+    }
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .bezel-card {
+      background: linear-gradient(160deg, #132334, #08131e);
+      border: 2px solid #224a64;
+      border-radius: 22px;
+      padding: 16px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), inset 0 0 24px rgba(0, 232, 198, 0.08);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .bezel-head {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--slate);
+    }
+    .lcd-glass-frame {
+      padding: 10px;
+      border-radius: 14px;
+      background: #02060a;
+      border: 2px solid #274963;
+      box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.9), 0 0 18px rgba(0, 232, 198, 0.12);
+    }
+    #tftCanvas {
+      width: 360px;
+      height: 480px;
+      display: block;
+      image-rendering: pixelated;
+      background: #040c14;
+      border-radius: 6px;
+    }
+    .led-strip {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+    }
+    .led-ind {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      background: #091724;
+      border: 1px solid #1b3f57;
+      border-radius: 7px;
+      padding: 4px 6px;
+      font-size: 10px;
+      color: var(--slate);
+    }
+    .led-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #234057;
+    }
+    .led-dot.on { background: #2aee92; box-shadow: 0 0 8px rgba(42,238,146,0.8); }
+    .led-dot.warn { background: #ffb224; box-shadow: 0 0 8px rgba(255,178,36,0.8); }
+    .led-dot.err { background: #ff445c; box-shadow: 0 0 8px rgba(255,68,92,0.8); }
+    body.outdoor {
+      background: #dbe4ee;
+      color: #0f172a;
+    }
+    body.outdoor .topbar,
+    body.outdoor .side-panel {
+      color: #f1f5f9;
+    }
+    body.outdoor .bezel-card {
+      background: linear-gradient(160deg, #e2e8f0, #cbd5e1);
+      border-color: #334155;
+      color: #0f172a;
+    }
+    body.outdoor .bezel-head, body.outdoor .led-ind {
+      color: #0f172a;
+      background: #f8fafc;
+      border-color: #475569;
+    }
+    .cam-preview-wrap {
+      display: grid;
+      grid-template-columns: 150px 1fr;
+      gap: 10px;
+      align-items: center;
+    }
+    @media (max-width: 640px) { .cam-preview-wrap { grid-template-columns: 1fr; } }
+    .cam-thumb-box {
+      width: 150px; height: 105px; border-radius: 8px; overflow: hidden;
+      background: #030910; border: 1px solid var(--border);
+      display: grid; place-items: center; font-size: 10px; color: var(--slate); text-align: center; padding: 4px;
+    }
+    .cam-thumb-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    @media (max-width: 440px) {
+      #tftCanvas { width: 300px; height: 400px; }
+    }
+    .page-strip, .btn-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: center;
+      width: 100%;
+    }
+    .hw-btn {
+      cursor: pointer;
+      border: 1px solid #285675;
+      background: #0e2438;
+      color: #d6ecff;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: 0.15s ease;
+    }
+    .hw-btn:hover { border-color: var(--aqua); background: #13314c; }
+    .hw-btn.active {
+      background: var(--aqua);
+      color: #021018;
+      border-color: var(--mint);
+    }
+    .hw-btn.warn { border-color: rgba(255, 178, 36, 0.55); color: #ffd479; }
+    .side-panel {
+      background: rgba(9, 22, 34, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .tab-bar {
+      display: flex;
+      gap: 6px;
+      padding: 10px 14px;
+      background: var(--hdr);
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      cursor: pointer;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--slate);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .tab-btn.active {
+      background: rgba(0, 232, 198, 0.16);
+      border-color: var(--aqua);
+      color: var(--mint);
+    }
+    .tab-body { padding: 16px; display: none; }
+    .tab-body.active { display: block; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi-card {
+      background: #07131e;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+    .kpi-lbl { font-size: 11px; color: var(--slate); text-transform: uppercase; }
+    .kpi-val { font-size: 20px; font-weight: 700; margin-top: 4px; color: #fff; }
+    .kpi-sub { font-size: 11px; color: var(--aqua); margin-top: 2px; }
+    .box {
+      background: #07131e;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .box h3 {
+      margin: 0 0 8px 0;
+      font-size: 13px;
+      color: var(--aqua);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .demo-banner {
+      display: none;
+      margin-bottom: 12px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: rgba(255, 178, 36, 0.14);
+      border: 1px solid rgba(255, 178, 36, 0.65);
+      color: #ffe09b;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      padding: 6px 8px;
+      border-bottom: 1px solid rgba(24, 64, 88, 0.5);
+      text-align: left;
+    }
+    th { color: var(--amber); font-weight: 600; }
+    .code-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .code-input {
+      flex: 1;
+      min-width: 160px;
+      background: #040c14;
+      border: 1px solid var(--border);
+      color: #fff;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+    }
+    pre.code-view {
+      margin: 0;
+      max-height: 500px;
+      overflow: auto;
+      background: #030910;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #cde7ff;
+      white-space: pre;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(0, 232, 198, 0.14);
+      border: 1px solid rgba(0, 232, 198, 0.45);
+      color: var(--mint);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">📟</div>
+      <div>
+        <div style="font-weight:800;font-size:15px;">MÀN HÌNH LCD TRẠM BỜ GCS (TFT 2.0" ILI9342 • 240×320)</div>
+        <div class="mono" style="font-size:11px;color:var(--slate);">Abyssal Naval Instrument • Đồng bộ dữ liệu Real-Time SSE + Telemetry + Analytics</div>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a class="nav-btn active" href="/lcd">🖥️ LCD Trạm Bờ</a>
+      <a class="nav-btn" href="/lidar3d">📡 LiDAR &amp; Ô nhiễm 3D</a>
+      <a class="nav-btn" href="/">Dashboard</a>
+      <a class="nav-btn" href="/cockpit">Buồng Lái</a>
+      <a class="nav-btn" href="/3d">3D Lòng Hồ</a>
+      <a class="nav-btn" href="/map">Bản Đồ</a>
+      <a class="nav-btn" href="/diag">X-Ray Sync</a>
+      <a class="nav-btn" href="/ai_studio">AI Studio</a>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <!-- LEFT: HANDHELD GCS TFT 240x320 MIRROR -->
+    <section class="bezel-card">
+      <div class="bezel-head mono">
+        <span>ESP32 GCS • IP67 CONSOLE • 8 TRANG</span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button id="btnSyncPage" class="hw-btn" onclick="sendLcdHwCmd('tft_page=' + currentPage, 'DONG BO TRANG ' + (currentPage + 1))" style="padding:3px 8px;font-size:10px;">🔄 Đồng bộ Trang</button>
+          <button id="btnResetLcd" class="hw-btn warn" onclick="sendLcdHwCmd('tft_recover=1', 'RESET MAN HINH TFT ILI9342')" style="padding:3px 8px;font-size:10px;">🖥️ Reset LCD</button>
+          <button id="btnOutdoor" class="hw-btn" onclick="toggleOutdoorMode()" style="padding:3px 8px;font-size:10px;">☀️ Nắng gắt</button>
+          <span id="syncPill" class="pill">● ĐANG ĐỒNG BỘ SSE</span>
+        </div>
+      </div>
+
+      <div class="led-strip mono" aria-label="Đèn trạng thái phần cứng ngoài trời">
+        <div class="led-ind"><span id="ledPwr" class="led-dot on"></span>PWR</div>
+        <div class="led-ind"><span id="ledWifi" class="led-dot"></span>WIFI</div>
+        <div class="led-ind"><span id="ledLora" class="led-dot"></span>LORA</div>
+        <div class="led-ind"><span id="ledSrv" class="led-dot"></span>SRV</div>
+        <div class="led-ind"><span id="ledCam" class="led-dot"></span>CAM</div>
+      </div>
+
+      <div class="lcd-glass-frame">
+        <canvas id="tftCanvas" width="240" height="320" aria-label="Gương màn hình TFT LCD 240x320 Trạm Bờ"></canvas>
+      </div>
+
+      <div class="page-strip mono" aria-label="Chọn nhanh 8 trang màn hình LCD">
+        <button class="hw-btn active" data-page="0" onclick="setPage(0)">P1 Cockpit</button>
+        <button class="hw-btn" data-page="1" onclick="setPage(1)">P2 3 Tầng</button>
+        <button class="hw-btn" data-page="2" onclick="setPage(2)">P3 16 HW</button>
+        <button class="hw-btn" data-page="3" onclick="setPage(3)">P4 3D+Ô nhiễm</button>
+        <button class="hw-btn" data-page="4" onclick="setPage(4)">P5 Radar LiDAR</button>
+        <button class="hw-btn" data-page="5" onclick="setPage(5)">P6 ADC/Pin</button>
+        <button class="hw-btn" data-page="6" onclick="setPage(6)">P7 24 Lệnh</button>
+        <button class="hw-btn" data-page="7" onclick="setPage(7)">P8 Cam AI</button>
+      </div>
+
+      <div class="btn-strip mono">
+        <button class="hw-btn warn" onclick="handleGcsBtn(1, false)">BTN1 (G32): Đổi Trang</button>
+        <button class="hw-btn" onclick="handleGcsBtn(2, false)">BTN2 Auto 3T</button>
+        <button class="hw-btn" onclick="handleGcsBtn(3, false)">BTN3 RTH/Neo</button>
+        <button class="hw-btn" onclick="handleGcsBtn(4, false)">BTN4 E-STOP</button>
+        <button class="hw-btn" onclick="handleJswPress()">JSW D27 OK/Cấp số</button>
+      </div>
+      <div class="btn-strip mono" style="margin-top:6px;">
+        <button class="hw-btn" onclick="handleJoyMove('up')" title="Joystick Lên (Menu Page 7 / WB Dưới nước Page 8)">▲ Joy Up</button>
+        <button class="hw-btn" onclick="handleJoyMove('down')" title="Joystick Xuống (Menu Page 7 / Auto-Flash Page 8)">▼ Joy Dn</button>
+        <button class="hw-btn" onclick="handleJoyMove('left')" title="Joystick Trái (Giảm Radar PWM Page 8)">◀ Joy L</button>
+        <button class="hw-btn" onclick="handleJoyMove('right')" title="Joystick Phải (Tăng Radar PWM Page 8)">▶ Joy R</button>
+        <button class="hw-btn warn" onclick="handleGcsBtn(1, true)" title="Giữ BTN1: Chạy mục Menu / Về Trang 1">B1 Giữ: OK</button>
+        <button class="hw-btn" onclick="handleGcsBtn(2, true)" title="Giữ BTN2: Thu Tời Home 0.0m">B2 Giữ: Thu Tời</button>
+        <button class="hw-btn" onclick="handleGcsBtn(3, true)" title="Giữ BTN3: Bật/Tắt Neo Ảo GPS">B3 Giữ: Neo Ảo</button>
+        <button class="hw-btn" onclick="handleGcsBtn(4, true)" title="Giữ BTN4: Bật/Tắt Né Vật Cản">B4 Giữ: Né Cản</button>
+      </div>
+    </section>
+
+    <!-- RIGHT: SYNC TELEMETRY + SOURCE CODE VIEWER -->
+    <section class="side-panel">
+      <div class="tab-bar">
+        <button class="tab-btn active" id="tabBtnSync" onclick="switchTab('sync')">🔄 Đồng Bộ Dữ Liệu Trực Tiếp</button>
+        <button class="tab-btn" id="tabBtnCode" onclick="switchTab('code')">💻 Code Màn Hình TFT (C++)</button>
+      </div>
+
+      <div class="tab-body active" id="tabSync">
+        <div id="demoBanner" class="demo-banner mono"></div>
+
+        <div class="kpi-grid mono">
+          <div class="kpi-card">
+            <div class="kpi-lbl">VN-WQI Đồng Bộ</div>
+            <div class="kpi-val" id="kpiWqi">--</div>
+            <div class="kpi-sub" id="kpiWqiGrade">Chờ dữ liệu...</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Phân Loại QCVN 08</div>
+            <div class="kpi-val" id="kpiQcvn" style="font-size:15px;">--</div>
+            <div class="kpi-sub" id="kpiQualFlag">GOOD</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Phân Tầng 3 Lớp</div>
+            <div class="kpi-val" id="kpiStrat" style="font-size:16px;">--</div>
+            <div class="kpi-sub" id="kpiStratDelta">ΔT: -- | ΔDO: --</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Cảnh Báo Ngập Lụt</div>
+            <div class="kpi-val" id="kpiFlood" style="font-size:16px;">--</div>
+            <div class="kpi-sub" id="kpiLinkMode">Link: --</div>
+          </div>
+        </div>
+
+        <div class="box">
+          <h3>
+            <span>⚡ Nguồn Dữ Liệu &amp; Kịch Bản Đồng Bộ Toàn Hệ Thống</span>
+            <span class="mono" id="lblDataSource" style="font-size:11px;color:var(--mint);">LIVE / STREAM</span>
+          </h3>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <button class="hw-btn active" data-scenario="off" onclick="setScenarioPreview('off')">📡 Dữ Liệu Thật (Live GCS)</button>
+            <button class="hw-btn" data-scenario="healthy_pond" onclick="setScenarioPreview('healthy_pond')">🌿 Demo Ao Nuôi Khỏe</button>
+            <button class="hw-btn warn" data-scenario="song_may_turnover" onclick="setScenarioPreview('song_may_turnover')">🌀 Demo Đảo Nước Sông Mây</button>
+            <button class="hw-btn warn" data-scenario="urban_canal_flood" onclick="setScenarioPreview('urban_canal_flood')">🌊 Demo Lũ &amp; Đục Kênh Đô Thị</button>
+          </div>
+          <div class="mono" style="font-size:11px;color:var(--slate);">
+            Khi chọn kịch bản demo, cả chế độ xem LCD này và toàn bộ Dashboard/3D (nếu đã mở khóa quản trị hoặc kích hoạt từ Bảng Điều Khiển) đều tính chung một nguồn từ <code>water_analytics_ai.py</code> mà không làm bẩn file CSV/SQLite thực.
+          </div>
+        </div>
+
+        <div class="box">
+          <h3>
+            <span>🌊 Bảng Thủy Văn 3 Tầng Đồng Bộ (0.3m • 1.0m • 1.8m)</span>
+            <span class="mono" id="lblSeqAge" style="font-size:11px;color:var(--slate);">Seq #0</span>
+          </h3>
+          <table class="mono">
+            <thead>
+              <tr><th>Tầng Độ Sâu</th><th>pH</th><th>Nhiệt (°C)</th><th>DO (mg/L)</th><th>TDS / Đục</th></tr>
+            </thead>
+            <tbody id="layersTableBody">
+              <tr><td>0.3m (Mặt)</td><td>--</td><td>--</td><td>--</td><td>--</td></tr>
+              <tr><td>1.0m (Giữa)</td><td>--</td><td>--</td><td>--</td><td>--</td></tr>
+              <tr><td>1.8m (Đáy)</td><td>--</td><td>--</td><td>--</td><td>--</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="box">
+          <h3>
+            <span>📶 Kết Nối Wi-Fi (ESP32-S3 + Trạm Bờ) &amp; Động Cơ 2 Dây L298N</span>
+            <span class="mono" style="font-size:11px;color:var(--aqua);">AP + STA + CLOUD</span>
+          </h3>
+          <div class="mono" style="font-size:11px;color:var(--slate);margin-bottom:8px;line-height:1.5;">
+            • AP Trạm Bờ: <strong style="color:#fff">ChemStation-AI-GCS</strong> (<code>192.168.4.1</code>) • AP Phao S3: <strong style="color:#fff">ChemStation-USV-OTA</strong> (<code>192.168.5.1</code>)<br>
+            • Động cơ đẩy chìm 2 dây → <strong style="color:var(--mint)">L298N OUT1/OUT2</strong> &amp; <strong style="color:var(--mint)">OUT3/OUT4</strong> • PWM an toàn <code>165/255</code>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+            <input id="wifiSsidIn" class="code-input mono" placeholder="Tên Wi-Fi 2.4GHz (VD: Ten_WiFi_Nha)" />
+            <input id="wifiPassIn" type="password" class="code-input mono" placeholder="Mật khẩu Wi-Fi" />
+            <button class="hw-btn" onclick="applyQuickWifi()">📡 Gửi / Copy Lệnh Wi-Fi</button>
+          </div>
+          <div id="wifiSetupHint" class="mono" style="font-size:11px;color:var(--mint);"></div>
+        </div>
+
+        <div class="box">
+          <h3>
+            <span>☁️ Máy Chủ Thu Nhận Dữ Liệu Tự Động &amp; Camera ESP32-CAM</span>
+            <span class="mono" id="srvStatusBadge" style="font-size:11px;color:var(--mint);">SQLITE WAL READY</span>
+          </h3>
+          <div class="cam-preview-wrap">
+            <div class="cam-thumb-box mono" id="lcdCamBox">
+              <img id="lcdCamPreview" alt="ESP32-CAM Snapshot" style="display:none;" />
+              <span id="lcdCamPlaceholder">📷 Chưa nhận ảnh từ ESP32-CAM</span>
+            </div>
+            <div class="mono" style="font-size:11px;color:var(--slate);line-height:1.55;">
+              <div>• Tổng bản ghi DB: <strong id="srvDbRows" style="color:#fff">0</strong> | Gói Wi-Fi Ingest: <strong id="srvIngestRx" style="color:var(--aqua)">0</strong></div>
+              <div>• Khung ESP32-CAM: <strong id="camFramesInfo" style="color:var(--amber)">0 khung (Chờ kết nối)</strong></div>
+              <div>• Endpoint Trạm Bờ: <code id="srvIngestEp">/api/ingest</code> <button class="hw-btn" onclick="copyText('/api/ingest')" style="padding:2px 6px;font-size:10px;">Copy</button></div>
+              <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                <button class="hw-btn" onclick="pollServerAndCam(true)">🔄 Làm mới Camera &amp; Server</button>
+                <a class="hw-btn" href="/lidar3d" style="text-decoration:none;">📡 Mở 3D LiDAR &amp; Ô nhiễm</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-body" id="tabCode">
+        <div class="code-toolbar">
+          <button class="hw-btn active" id="btnFileCpp" onclick="selectCodeFile(0)">gcs_ui_tft.cpp</button>
+          <button class="hw-btn" id="btnFileHeader" onclick="selectCodeFile(1)">gcs_config.h</button>
+          <input id="codeSearch" class="code-input mono" placeholder="Tìm hàm trong code LCD (VD: drawStaticScreenPage0, drawTriLinkBar, refreshScreenValues)..." oninput="renderCodeView()">
+          <button class="hw-btn" onclick="copyCurrentCode()">📋 Copy Code</button>
+        </div>
+        <div class="code-toolbar mono" style="font-size:11px;">
+          <span>Nhảy nhanh:</span>
+          <button class="hw-btn" onclick="jumpCode('drawStaticScreenPage0')">Static Page 0..6</button>
+          <button class="hw-btn" onclick="jumpCode('drawTriLinkBar')">Tri-Link Bar</button>
+          <button class="hw-btn" onclick="jumpCode('draw3DWaterMapTFT')">3D Lòng Hồ</button>
+          <button class="hw-btn" onclick="jumpCode('drawRadarAutopilotTFT')">Radar 360°</button>
+          <button class="hw-btn" onclick="jumpCode('refreshHeaderAndFooter')">Header/Footer</button>
+          <button class="hw-btn" onclick="jumpCode('drawCamAiPageTFT')">Cam AI P8</button>
+          <button class="hw-btn" onclick="jumpCode('refreshScreenValues')">Refresh 8 Trang</button>
+        </div>
+        <div class="mono" id="codeMeta" style="font-size:11px;color:var(--aqua);margin-bottom:6px;">Đang tải mã nguồn từ server...</div>
+        <pre class="code-view mono" id="codePre">Đang tải code màn hình TFT...</pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const C_ABYSS_BG   = '#080d16';
+    const C_PANEL_BG   = '#121d2e';
+    const C_HDR_BG     = '#0d1523';
+    const C_BORDER_SUB = '#2e4a68';
+    const C_AQUA       = '#00e2ff';
+    const C_AMBER      = '#ffbe2a';
+    const C_CORAL      = '#ff4a62';
+    const C_MINT       = '#22f09a';
+    const C_SLATE      = '#96b0ca';
+    const C_WHITE      = '#ffffff';
+    const C_YELLOW     = '#ffe600';
+    const C_BLACK      = '#000000';
+    const C_TAB_IDLE   = '#18263a';
+    const C_SKY_DEEP   = '#164474';
+    const C_SEA_DEEP   = '#082236';
+    const C_LED_OFF    = '#1e2e44';
+    const C_SEL_ROW    = '#007694';
+
+    const canvas = document.getElementById('tftCanvas');
+    const ctx = canvas.getContext('2d');
+
+    let currentPage = 0;
+    let menuIdx = 0;
+    let menuScroll = 0;
+    let currentGear = 1;
+    let manualPageLockUntil = 0;
+    let camFlashOn = false;
+    let camAutoFlash = false;
+    let camUnderwater = false;
+    let lidarPwmLocal = 180;
+    let demoPreviewScenario = 'off';
+    let replayOverride = null;
+    let toastText = '';
+    let toastUntil = 0;
+    let histPh = [];
+    let histTemp = [];
+    let histTds = [];
+    let codeFiles = [];
+    let activeCodeIdx = 0;
+    let lidarSnap = null;
+    let diagSnap = null;
+    let pollMapSnap = null;
+    let serverSnap = null;
+    let outdoorMode = false;
+    let lcd3dYaw = 35;
+    let camPreviewImg = null;
+    let camPreviewReady = false;
+    let camPreviewLastSrc = '';
+    let hasLocalApi = false;
+    let tftRafId = 0;
+    let serverCamTimer = null;
+    let lidarPollTimer = null;
+    let staticCloudTimer = null;
+    let lcdSse = null;
+
+    function toggleOutdoorMode() {
+      outdoorMode = !outdoorMode;
+      document.body.classList.toggle('outdoor', outdoorMode);
+      const b = document.getElementById('btnOutdoor');
+      if (b) {
+        b.classList.toggle('active', outdoorMode);
+        b.textContent = outdoorMode ? '🌙 Ban đêm (Naval)' : '☀️ Nắng gắt';
+      }
+    }
+
+    function copyText(suffix) {
+      const full = location.origin + suffix;
+      if (navigator.clipboard) navigator.clipboard.writeText(full).catch(() => {});
+      triggerToast('COPY: ' + full);
+    }
+
+    async function pollServerAndCam(forceImg = false) {
+      if (!hasLocalApi) {
+        if (forceImg) triggerToast('Chỉ khả dụng khi mở qua Trạm Bờ GCS nội bộ');
+        return;
+      }
+      try {
+        const res = await fetch('/api/server_status', { cache: 'no-store' });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || !ct.includes('application/json')) return;
+        const s = await res.json();
+        serverSnap = s;
+        const dbEl = document.getElementById('srvDbRows');
+        const rxEl = document.getElementById('srvIngestRx');
+        const cmEl = document.getElementById('camFramesInfo');
+        const epEl = document.getElementById('srvIngestEp');
+        const bdg = document.getElementById('srvStatusBadge');
+        if (dbEl && s.db) dbEl.textContent = `${s.db.total_rows || 0} dòng (${s.db.db_size_kb || 0} KB)`;
+        if (rxEl) rxEl.textContent = String(s.ingest_rx_count || 0);
+        if (epEl) epEl.textContent = location.origin + '/api/ingest';
+        if (bdg) bdg.textContent = `UPTIME ${s.uptime_s || 0}s | DB OK`;
+
+        const cam = s.cam || {};
+        const ai = cam.ai || {};
+        const ledSrv = document.getElementById('ledSrv');
+        const ledCam = document.getElementById('ledCam');
+        if (ledSrv) ledSrv.className = 'led-dot ' + ((s.ingest_rx_count || 0) > 0 ? 'on' : 'warn');
+        if (ledCam) ledCam.className = 'led-dot ' + (cam.online ? 'on' : 'err');
+
+        const img = document.getElementById('lcdCamPreview');
+        const ph = document.getElementById('lcdCamPlaceholder');
+        if (cmEl) {
+          const aiTag = ai.ok ? ` • AI: ${ai.label || 'OK'} (T${ai.algae_pct || 0}%/B${ai.mud_pct || 0}%/D${ai.oil_pct || 0}%/R${ai.debris_pct || 0}%)` : '';
+          cmEl.textContent = cam.online
+            ? `ONLINE • ${cam.frames_rx} khung (${Math.round((cam.size_bytes || 0) / 1024)} KB)${aiTag}`
+            : `${cam.frames_rx || 0} khung (Chờ kết nối)${aiTag}`;
+        }
+        if ((cam.online || forceImg) && (cam.frames_rx || 0) > 0) {
+          const nextUrl = '/api/cam/latest.jpg?_t=' + Date.now();
+          if (img) {
+            img.onload = () => {
+              camPreviewImg = img;
+              camPreviewReady = true;
+            };
+            img.onerror = () => {
+              camPreviewReady = false;
+            };
+            if (camPreviewLastSrc !== nextUrl) {
+              camPreviewLastSrc = nextUrl;
+              img.src = nextUrl;
+            }
+            img.style.display = 'block';
+          }
+          if (ph) ph.style.display = 'none';
+        } else if (!cam.online && !forceImg) {
+          camPreviewReady = false;
+          camPreviewImg = null;
+          camPreviewLastSrc = '';
+          if (img) {
+            img.removeAttribute('src');
+            img.style.display = 'none';
+          }
+          if (ph) ph.style.display = 'block';
+        }
+      } catch (_) {}
+    }
+
+    let tele = {
+      seq: 0, online: false, age: 0, rssi: -120, snr: 0, bat: 0, amp: 0,
+      ph: 0, tds: 0, ntu: 0, temp: 0, do: 0, ec: 0, depth: 0.3, depth_m: 0.3,
+      wqi: 0, vn_wqi: 0, vn_wqi_grade: '--', qcvn_label: '--', quality_flag: 'GOOD',
+      strat_risk: 'CHUA_DO', strat_delta_t: 0, strat_delta_do: 0, flood_level: 'BINH_THUONG',
+      roll: 0, pitch: 0, hdg: 0, lat: 0, lng: 0, hwm: 0, adf: 0,
+      mot_l: 0, mot_r: 0, link_tier: 'LORA_RF', link_mode: 'LORA/4G',
+      is_demo: false, demo_scenario: 'off', demo_banner: '',
+      prf: { s: {}, m: {}, b: {} }
+    };
+
+    const HW_NAMES_SHORT = [
+      'DS18B20', 'PH_ADC', 'TDS_ADC', 'NTU_ADC', 'ACS712', 'BAT_3S', 'MPU6050',
+      'GY271', 'LORA_RF', 'SIM_4G', 'GPS_M8', 'SONAR', 'SOLAR', 'BOOST', 'DHT11', 'LIDAR'
+    ];
+
+    const MENU_24 = [
+      ['[RF]', '01. LoRa ADR Tu dong', C_AQUA, 'Tu dong doi SF theo RSSI'],
+      ['[RF]', '02. Ho so LoRa P0-P4', C_AQUA, 'Chuyen P0(500k)->P4(SF10)'],
+      ['[MT]', '03. Cap so L298N', C_MINT, 'Ga ECO(60%)/CRUISE/TURBO'],
+      ['[NV]', '04. Auto do 3 tang', C_AQUA, 'Do tu dong 0.3/1.0/1.8m'],
+      ['[NV]', '05. Thu toi 0.0m', C_AQUA, 'Thu long cam bien ve 0.0m'],
+      ['[NV]', '06. Neo ao GPS (DP)', C_AQUA, 'Giu vi tri phao tai cho'],
+      ['[NV]', '07. Luu Home GPS', C_AQUA, 'Luu toa do GPS lam Home'],
+      ['[NV]', '08. Quay ve Home RTH', C_AMBER, 'Tu lai quay ve toa do Home'],
+      ['[NV]', '09. Ne can LD/JSN', C_AQUA, 'Ne can LiDAR & JSN-SR04T'],
+      ['[pH]', '10. Chuan pH 4.01', C_MINT, 'Chuan Axit pH 4.01 (NVS)'],
+      ['[pH]', '11. Chuan pH 6.86', C_MINT, 'Chuan Trung tinh pH 6.86'],
+      ['[pH]', '12. Chuan pH 9.18', C_MINT, 'Chuan Kiem pH 9.18 (3-pt)'],
+      ['[RF]', '13. Wi-Fi Direct Phao', C_MINT, 'Wi-Fi 20Hz & OTA tren Phao'],
+      ['[PW]', '14. Solar Eco Mode', C_AMBER, 'Giam tai de sac pin Solar'],
+      ['[PW]', '15. Coi dinh vi', C_AMBER, '3 bip + den chop tim Phao'],
+      ['[!!]', '16. DUNG KHAN E-STOP', C_CORAL, 'Ngat L298N & thu toi khan'],
+      ['[RF]', '17. SIM 4G Turbo', C_AMBER, 'Day SIM 4G song song 2.5s'],
+      ['[RF]', '18. Tri-Link Auto', C_MINT, 'Auto Wi-Fi <-> LoRa <-> 4G'],
+      ['[MT]', '19. Go Rac Chan Vit', C_AMBER, 'Dao chieu chan vit go rac'],
+      ['[RF]', '20. LoRa Binary 86B', C_AQUA, 'Che do CSV / DUAL / BIN86'],
+      ['[LD]', '21. Toc do Radar PWM', C_AQUA, 'Quay LiDAR 0/110/180/255'],
+      ['[CM]', '22. Den Flash ESP-CAM', C_AMBER, 'Bat/Tat Flash tren ESP-CAM'],
+      ['[CM]', '23. Auto Flash AI CAM', C_MINT, 'Auto-Flash khi thieu sang'],
+      ['[CM]', '24. CAM Duoi Nuoc WB', C_AQUA, 'WB Mat nuoc <-> Duoi nuoc']
+    ];
+
+    function num(v, d = 0) {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : d;
+    }
+
+    function drawRoundRect(x, y, w, h, r, fill, stroke) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+
+    function drawText(txt, x, y, col = C_WHITE, size = 9, bold = false, align = 'left') {
+      ctx.fillStyle = col;
+      ctx.font = `${bold ? '700' : '500'} ${size}px "Consolas", "Courier New", monospace`;
+      ctx.textAlign = align;
+      ctx.textBaseline = 'top';
+      ctx.fillText(String(txt), x, y);
+    }
+
+    function drawNavalCard(x, y, w, h, accent, title = '', titleCol = C_AQUA) {
+      drawRoundRect(x, y, w, h, 4, C_PANEL_BG, C_BORDER_SUB);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x + 6, y); ctx.lineTo(x + w - 6, y);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      if (title) {
+        ctx.fillStyle = accent;
+        ctx.fillRect(x + 5, y + 4, 3, 7);
+        drawText(title, x + 11, y + 4, titleCol, 8, true);
+      }
+    }
+
+    function drawHeaderAndFooter(d) {
+      ctx.fillStyle = C_HDR_BG;
+      ctx.fillRect(0, 0, 240, 38);
+      ctx.strokeStyle = C_BORDER_SUB;
+      ctx.beginPath(); ctx.moveTo(0, 19); ctx.lineTo(240, 19); ctx.stroke();
+      ctx.strokeStyle = C_AQUA;
+      ctx.beginPath(); ctx.moveTo(0, 38); ctx.lineTo(240, 38); ctx.stroke();
+
+      const isDemo = !!d.is_demo;
+      const online = !!d.online || isDemo;
+      ctx.fillStyle = online ? (isDemo ? C_AMBER : C_MINT) : C_CORAL;
+      ctx.beginPath(); ctx.arc(7, 10, 3, 0, Math.PI * 2); ctx.fill();
+      if (isDemo) {
+        drawText(`DEMO#${num(d.seq, 0)}`, 14, 4, C_AMBER, 10, true);
+      } else if (d.online) {
+        drawText(`USV#${num(d.seq, 0)}`, 14, 4, C_MINT, 10, true);
+      } else {
+        drawText(`CHO PHAO`, 14, 4, C_AMBER, 10, true);
+      }
+
+      const tier = String(d.link_tier || 'LORA_RF');
+      const isWifi = tier.includes('WIFI');
+      const badgeTxt = !online ? 'OFF' : (isDemo ? 'DM' : (isWifi ? 'WF' : 'P0'));
+      const badgeCol = !online ? C_SLATE : (isDemo ? C_AMBER : (isWifi ? C_MINT : C_AQUA));
+      drawRoundRect(82, 3, 24, 13, 2, C_PANEL_BG, badgeCol);
+      drawText(badgeTxt, 85, 6, badgeCol, 8, true);
+
+      const rssi = online ? num(d.rssi, -120) : -120;
+      const bars = !online ? 0 : (rssi >= -75 ? 4 : (rssi >= -90 ? 3 : (rssi >= -105 ? 2 : 1)));
+      const sigCol = !online ? C_SLATE : (bars >= 3 ? C_MINT : (bars === 2 ? C_AMBER : C_CORAL));
+      for (let b = 0; b < 4; b++) {
+        const bx = 109 + b * 5;
+        const bh = 3 + b * 3;
+        ctx.fillStyle = b < bars ? sigCol : C_ABYSS_BG;
+        ctx.fillRect(bx, 15 - bh, 3, bh);
+      }
+      drawText(online ? `${Math.round(rssi)}d` : '--', 131, 6, sigCol, 8, true);
+
+      const srvOn = !!(serverSnap && (serverSnap.ingest_rx_count || 0) > 0);
+      ctx.fillStyle = srvOn ? C_MINT : C_LED_OFF;
+      ctx.beginPath(); ctx.arc(161, 9, 3, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = srvOn ? C_WHITE : C_BORDER_SUB;
+      ctx.stroke();
+
+      const bat = online ? num(d.bat, 0) : 0;
+      const batPct = online
+        ? (d.batpct != null && Number.isFinite(Number(d.batpct))
+          ? Math.max(0, Math.min(100, Math.round(Number(d.batpct))))
+          : Math.max(0, Math.min(100, Math.round(((bat - 9.9) / 2.7) * 100))))
+        : 0;
+      const batCol = !online ? C_SLATE : (batPct >= 50 ? C_MINT : (batPct >= 20 ? C_AMBER : C_CORAL));
+      drawRoundRect(169, 4, 20, 11, 2, C_ABYSS_BG, online ? batCol : C_BORDER_SUB);
+      if (online) {
+        ctx.fillStyle = batCol;
+        ctx.fillRect(171, 6, Math.round((batPct / 100) * 16), 7);
+      }
+      drawText(online ? `${bat.toFixed(1)}V` : '--.-V', 193, 2, batCol, 8, true);
+      drawText(online ? `${batPct}%` : '---', 193, 10, batCol, 7, true);
+
+      // Header Row 2: 8 tabs hoặc Toast banner
+      const now = Date.now();
+      const tabNames = ['1:HM', '2:3T', '3:RF', '4:3D', '5:RD', '6:IO', '7:MN', '8:CM'];
+      if (now < toastUntil && toastText) {
+        drawRoundRect(2, 21, 236, 15, 2, C_AMBER, C_WHITE);
+        drawText(toastText.slice(0, 34), 8, 25, C_BLACK, 8, true);
+      } else {
+        for (let p = 0; p < 8; p++) {
+          const px = 4 + p * 29;
+          const active = p === currentPage;
+          drawRoundRect(px, 22, 28, 13, 3, active ? C_AQUA : C_TAB_IDLE, active ? C_WHITE : C_BORDER_SUB);
+          drawText(tabNames[p], px + 2, 25, active ? C_BLACK : C_SLATE, 7.5, true);
+        }
+      }
+
+      // Footer Aero-Marine Siêu Gọn (Y=264..318, H=54px)
+      drawNavalCard(3, 264, 234, 54, C_AQUA);
+      ctx.strokeStyle = C_BORDER_SUB;
+      ctx.beginPath();
+      ctx.moveTo(8, 286); ctx.lineTo(232, 286);
+      ctx.stroke();
+
+      const motL = online ? num(d.mot_l, 0) : 0;
+      const motR = online ? num(d.mot_r, 0) : 0;
+      const gearVal = (d.gear != null && Number.isFinite(Number(d.gear))) ? Number(d.gear) : currentGear;
+      const gearBadgeTxt = gearVal === 0 ? 'ECO' : (gearVal === 2 ? 'TRB' : 'CRS');
+      drawText(`L:${online ? (motL >= 0 ? '+' : '') + motL + '%' : '+0%'}`, 8, 268, motL !== 0 ? C_MINT : C_WHITE, 8, true);
+      drawRoundRect(103, 267, 30, 10, 2, currentPage === 6 ? C_AMBER : (gearVal === 2 ? C_CORAL : C_AQUA));
+      drawText(currentPage === 6 ? 'MNU' : gearBadgeTxt, 109, 268, C_BLACK, 7, true);
+      drawText(`R:${online ? (motR >= 0 ? '+' : '') + motR + '%' : '+0%'}`, 146, 268, motR !== 0 ? C_MINT : C_WHITE, 8, true);
+
+      // 8-cell thrust bars
+      [8, 138].forEach((bx0, idx) => {
+        const pct = idx === 0 ? motL : motR;
+        const bCx = bx0 + 45;
+        const lit = Math.min(4, Math.floor((Math.abs(pct) + 12) / 25));
+        for (let i = 0; i < 4; i++) {
+          ctx.fillStyle = (pct > 0 && i < lit) ? C_MINT : C_LED_OFF;
+          ctx.fillRect(bCx + 2 + i * 11, 279, 10, 5);
+          ctx.fillStyle = (pct < 0 && i < lit) ? C_CORAL : C_LED_OFF;
+          ctx.fillRect(bCx - 2 - (i + 1) * 11 + 1, 279, 10, 5);
+        }
+        ctx.fillStyle = C_WHITE;
+        ctx.fillRect(bCx, 278, 1, 7);
+      });
+
+      const b2Active = online && Boolean(d.auto || (d.stage != null && Number(d.stage) > 0 && Number(d.stage) < 4));
+      const b3Rth = online && Boolean(d.rth || (((Number(d.flags2 || 0)) & 0x0001) !== 0));
+      const b3Neo = online && Boolean(d.neo || d.anchor || d.dp || (((Number(d.flags2 || 0)) & 0x0100) !== 0));
+      const b4Active = online && (d.obs_avoid != null ? Boolean(d.obs_avoid) : (((Number(d.s3_bflags || 0)) & 0x02) !== 0));
+      const camFoot = (serverSnap && serverSnap.cam) ? serverSnap.cam : {};
+      const camLiveFoot = Boolean(camFoot.online || (d.cam_ai && d.cam_ai.ok));
+
+      if (currentPage === 6) {
+        drawRoundRect(7, 289, 226, 12, 2, C_HDR_BG, C_AMBER);
+        drawText('JOY:CHON | JSW/B1g:OK | B1:DOI TRG', 14, 291, C_AMBER, 8, true);
+      } else {
+        const gShort = gearVal === 0 ? 'JSW:ECO' : (gearVal === 2 ? 'JSW:TRB' : 'JSW:CRU');
+        const pills = currentPage === 7 ? [
+          [b2Active ? 'B2:3TG*' : 'B2:3TG ', b2Active, C_MINT],
+          [b3Rth ? 'B3:RTH*' : (b3Neo ? 'B3:NEO*' : 'B3:RTH '), (b3Rth || b3Neo), b3Rth ? C_CORAL : C_MINT],
+          [camLiveFoot ? 'CAM:AI*' : 'CAM:-- ', camLiveFoot, C_AQUA],
+          ['JSW:FLS', camFlashOn, C_AMBER]
+        ] : [
+          [b2Active ? 'B2:3TG*' : 'B2:3TG ', b2Active, C_MINT],
+          [b3Rth ? 'B3:RTH*' : (b3Neo ? 'B3:NEO*' : 'B3:RTH '), (b3Rth || b3Neo), b3Rth ? C_CORAL : C_MINT],
+          [b4Active ? 'B4:OBS*' : 'B4:OBS ', b4Active, C_MINT],
+          [gShort, gearVal === 2, C_AMBER]
+        ];
+        pills.forEach(([txt, on, col], i) => {
+          const px = 7 + i * 56;
+          drawRoundRect(px, 289, 54, 11, 2, on ? col : C_TAB_IDLE, on ? col : C_BORDER_SUB);
+          drawText(txt, px + 4, 291, on ? C_BLACK : C_SLATE, 7, true);
+        });
+      }
+
+      const wqiVal = online ? num(d.vn_wqi ?? d.wqi, 0) : 0;
+      const srcStr = online ? `LIVE | WQI:${wqiVal} | ${d.qcvn_label || '--'}` : 'CHO PHAO USV | 4 NUT G32-26 + JOY G34/35/27';
+      drawText(srcStr.slice(0, 38), 8, 304, online ? C_MINT : C_SLATE, 7, true);
+    }
+
+    function drawPage0(d) {
+      drawNavalCard(3, 40, 115, 84, C_AQUA, 'CHAN TROI & MUI', C_AQUA);
+      drawNavalCard(122, 40, 115, 84, C_MINT, 'WQI & TOI', C_MINT);
+      drawNavalCard(3, 128, 115, 64, C_MINT, 'pH / DO', C_MINT);
+      drawNavalCard(122, 128, 115, 64, C_AQUA, 'TDS / EC', C_AQUA);
+      drawNavalCard(3, 196, 115, 64, C_AMBER, 'DO DUC NTU', C_AMBER);
+      drawNavalCard(122, 196, 115, 64, C_YELLOW, 'NHIET DO', C_YELLOW);
+
+      // Artificial Horizon (cx=44, cy=81, R=24)
+      const cx = 44, cy = 81, R = 24;
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+      ctx.fillStyle = C_SKY_DEEP; ctx.fillRect(cx - R, cy - R, R * 2, R);
+      ctx.fillStyle = C_SEA_DEEP; ctx.fillRect(cx - R, cy, R * 2, R);
+      const rollRad = (-num(d.roll, 0) * Math.PI) / 180;
+      const pitchOff = Math.max(-14, Math.min(14, num(d.pitch, 0) * 0.6));
+      ctx.translate(cx, cy);
+      ctx.rotate(rollRad);
+      ctx.fillStyle = C_SKY_DEEP; ctx.fillRect(-36, -36, 72, 36 + pitchOff);
+      ctx.fillStyle = C_SEA_DEEP; ctx.fillRect(-36, pitchOff, 72, 36);
+      ctx.strokeStyle = C_WHITE; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(-24, pitchOff); ctx.lineTo(24, pitchOff); ctx.stroke();
+      ctx.restore();
+      ctx.strokeStyle = C_AQUA; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = C_CORAL; ctx.beginPath(); ctx.arc(cx, cy, 2, 0, Math.PI * 2); ctx.fill();
+
+      const isLive = !!d.online || !!d.is_demo;
+      const hasHwm = d.hwm != null && Number.isFinite(Number(d.hwm)) && Number(d.hwm) !== 0;
+      const hwmVal = d.hwm != null && Number.isFinite(Number(d.hwm)) ? Number(d.hwm) : 0;
+      const hasBit = (bit) => (!hasHwm || (hwmVal & (1 << bit)) !== 0);
+      const ct1On = isLive && Number(d.ct1 || 0) !== 0;
+      const ct2On = isLive && Number(d.ct2 || 0) !== 0;
+      drawRoundRect(84, 55, 30, 14, 2, ct1On ? C_CORAL : C_TAB_IDLE, ct1On ? C_CORAL : C_BORDER_SUB);
+      drawText('CT1', 89, 58, ct1On ? C_BLACK : C_SLATE, 8, true);
+      drawRoundRect(84, 72, 30, 14, 2, ct2On ? C_MINT : C_TAB_IDLE, ct2On ? C_MINT : C_BORDER_SUB);
+      drawText('CT2', 89, 75, ct2On ? C_BLACK : C_SLATE, 8, true);
+      const qRaw = String(d.qcvn_label || d.qcvn || '');
+      const qShort = !isLive ? '--' : (qRaw.includes('A1') ? 'A1' : (qRaw.includes('A2') ? 'A2' : (qRaw.includes('B') ? 'B' : (qRaw.includes('C') ? 'C' : (qRaw.includes('D') ? 'D' : (qRaw.slice(0, 2) || 'A2'))))));
+      drawRoundRect(84, 89, 30, 14, 2, !isLive ? C_TAB_IDLE : (qShort === 'D' ? C_CORAL : (qShort === 'C' || qShort === 'B' ? C_AMBER : C_MINT)), !isLive ? C_BORDER_SUB : null);
+      drawText(qShort, 91, 92, isLive ? C_BLACK : C_SLATE, 8, true);
+
+      drawText(isLive && d.roll != null && d.pitch != null ? `R:${num(d.roll, 0).toFixed(1)} P:${num(d.pitch, 0).toFixed(1)}` : 'R:+0.0 P:+0.0', 8, 111, isLive ? C_WHITE : C_SLATE, 8);
+
+      // Depth bar (14x54 at 126, 54) + Large WQI Arc
+      drawRoundRect(126, 54, 14, 54, 1, C_ABYSS_BG, C_BORDER_SUB);
+      ctx.fillStyle = C_AQUA; ctx.fillRect(127, 55, 12, 17);
+      ctx.fillStyle = C_SEL_ROW; ctx.fillRect(127, 72, 12, 17);
+      ctx.fillStyle = C_HDR_BG; ctx.fillRect(127, 89, 12, 18);
+      const hasDepth = isLive && (d.depth_m ?? d.depth ?? d.dep) != null && Number.isFinite(Number(d.depth_m ?? d.depth ?? d.dep));
+      const dVal = hasDepth ? Number(d.depth_m ?? d.depth ?? d.dep) : 0.0;
+      const py = hasDepth ? Math.max(55, Math.min(101, 55 + (dVal / 2.0) * 46)) : 55;
+      const probeCol = !hasDepth ? C_SLATE : (ct1On ? C_CORAL : (ct2On ? C_AQUA : C_MINT));
+      drawRoundRect(127, py, 12, 6, 1, probeCol, C_WHITE);
+      drawText(hasDepth ? `${dVal.toFixed(2)}m` : '--.-m', 143, 54, hasDepth ? C_AQUA : C_SLATE, 11, true);
+      drawText(isLive ? `MUI:${Math.round(num(d.hdg, 0))}d` : 'MUI:---', 143, 85, C_SLATE, 8);
+      const kkTxt = (isLive && diagSnap && diagSnap.dht_ok)
+        ? (diagSnap.hull_cond_warn ? 'NGUNG TU!' : `KK:${Math.round(Number(diagSnap.air_temp || 0))}C${Math.round(Number(diagSnap.air_hum || 0))}%`)
+        : 'KK:--/--%';
+      drawText(kkTxt, 143, 97, (diagSnap && diagSnap.hull_cond_warn) ? C_CORAL : ((isLive && diagSnap && diagSnap.dht_ok) ? C_MINT : C_SLATE), 7, true);
+
+      const hasPh = isLive && hasBit(1) && d.ph != null && Number.isFinite(Number(d.ph)) && Number(d.ph) > 0;
+      const hasDo = isLive && hasBit(1) && d.do != null && Number.isFinite(Number(d.do));
+      const hasTds = isLive && hasBit(2) && d.tds != null && Number.isFinite(Number(d.tds)) && (Number(d.tds) > 0 || (hasHwm && (hwmVal & (1 << 2)) !== 0));
+      const hasEc = isLive && hasBit(2) && (d.ec != null || hasTds);
+      const hasNtu = isLive && hasBit(3) && d.ntu != null && Number.isFinite(Number(d.ntu)) && (Number(d.ntu) > 0 || (hasHwm && (hwmVal & (1 << 3)) !== 0));
+      const hasTemp = isLive && hasBit(0) && d.temp != null && Number.isFinite(Number(d.temp)) && Number(d.temp) > 0;
+
+      const hasWqi = isLive && (hasPh || hasTds || Number(d.vn_wqi ?? d.wqi ?? 0) > 0) && (d.vn_wqi ?? d.wqi) != null && Number.isFinite(Number(d.vn_wqi ?? d.wqi));
+      const wqi = hasWqi ? Math.max(0, Math.min(100, Number(d.vn_wqi ?? d.wqi))) : 0;
+      const wCol = !hasWqi ? C_SLATE : (wqi >= 76 ? C_MINT : (wqi >= 51 ? C_AMBER : C_CORAL));
+      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = C_LED_OFF;
+      ctx.beginPath(); ctx.arc(210, 81, 17, Math.PI, Math.PI * 2); ctx.stroke();
+      if (hasWqi) {
+        ctx.strokeStyle = wCol;
+        ctx.beginPath(); ctx.arc(210, 81, 17, Math.PI, Math.PI + (wqi / 100) * Math.PI); ctx.stroke();
+      }
+      ctx.lineWidth = 1;
+      drawText(hasWqi ? `${Math.round(wqi)}` : '--', 210, 69, wCol, 10, true, 'center');
+      drawText('WQI', 210, 85, C_SLATE, 7, true, 'center');
+
+      const lidMm = (d.lidar_cm != null && Number.isFinite(Number(d.lidar_cm)))
+        ? Math.round(Number(d.lidar_cm) * 10)
+        : ((d.dist_f != null && Number.isFinite(Number(d.dist_f)))
+          ? Math.round(Number(d.dist_f) * 10)
+          : (d.lid_mm != null && Number.isFinite(Number(d.lid_mm)) ? Math.round(Number(d.lid_mm)) : null));
+      const okDistP1 = isLive && (hasBit(11) || hasBit(15)) && lidMm != null && lidMm > 10;
+      const ldTxt = isLive
+        ? (okDistP1 ? `LD:${lidMm}mm` : 'LD:--')
+        : 'LD:--  CHO PHAO';
+      drawText(ldTxt, 126, 111, okDistP1 ? (lidMm <= 750 ? C_CORAL : (lidMm <= 1600 ? C_AMBER : C_AQUA)) : C_SLATE, 8, true);
+
+      // 4 Large Water Cards (Y=128..260, each 115x64)
+      drawText(hasPh ? Number(d.ph).toFixed(2) : '--.-', 8, 146, hasPh ? ((Number(d.ph) < 6.0 || Number(d.ph) > 8.5) ? C_CORAL : C_WHITE) : C_SLATE, 18, true);
+      drawText(hasDo ? `DO:${Number(d.do).toFixed(1)}` : 'DO:--', 72, 146, hasDo ? C_AQUA : C_SLATE, 8, true);
+      drawText(hasPh ? `${d.quality_flag || 'OK'}`.slice(0, 7) : 'CHO', 72, 159, hasPh ? C_MINT : C_SLATE, 8, true);
+      ctx.fillStyle = hasPh ? C_CORAL : C_BORDER_SUB; ctx.fillRect(7, 180, 30, 3);
+      ctx.fillStyle = hasPh ? C_MINT : C_BORDER_SUB;  ctx.fillRect(37, 180, 42, 3);
+      ctx.fillStyle = hasPh ? C_AQUA : C_BORDER_SUB;  ctx.fillRect(79, 180, 34, 3);
+
+      drawText(hasTds ? `${Math.round(Number(d.tds))}` : '---', 127, 146, hasTds ? C_WHITE : C_SLATE, 18, true);
+      drawText(hasTds ? 'ppm' : 'CHO', 189, 146, C_SLATE, 8, true);
+      drawText(hasEc ? `EC:${Math.round(num(d.ec, num(d.tds, 0) * 2))}` : 'EC:--', 189, 159, hasEc ? C_AQUA : C_SLATE, 8);
+      ctx.fillStyle = hasTds ? C_AQUA : C_BORDER_SUB;  ctx.fillRect(126, 180, 24, 3);
+      ctx.fillStyle = hasTds ? C_MINT : C_BORDER_SUB;  ctx.fillRect(150, 180, 44, 3);
+      ctx.fillStyle = hasTds ? C_AMBER : C_BORDER_SUB; ctx.fillRect(194, 180, 38, 3);
+
+      drawText(hasNtu ? `${Number(d.ntu).toFixed(1)}` : '---', 8, 214, hasNtu ? (Number(d.ntu) > 100 ? C_AMBER : C_WHITE) : C_SLATE, 18, true);
+      drawText(hasNtu ? 'NTU' : 'CHO', 72, 214, hasNtu ? C_AMBER : C_SLATE, 8, true);
+      drawText(hasNtu ? (Number(d.ntu) <= 50 ? 'TRONG' : 'DUC') : '--', 72, 227, hasNtu ? C_MINT : C_SLATE, 8, true);
+      ctx.fillStyle = hasNtu ? C_AQUA : C_BORDER_SUB;  ctx.fillRect(7, 248, 26, 3);
+      ctx.fillStyle = hasNtu ? C_MINT : C_BORDER_SUB;  ctx.fillRect(33, 248, 38, 3);
+      ctx.fillStyle = hasNtu ? C_AMBER : C_BORDER_SUB; ctx.fillRect(71, 248, 42, 3);
+
+      drawText(hasTemp ? `${Number(d.temp).toFixed(1)}` : '--.-', 127, 214, hasTemp ? C_WHITE : C_SLATE, 18, true);
+      drawText(hasTemp ? 'oC' : 'CHO', 189, 214, hasTemp ? C_AMBER : C_SLATE, 8, true);
+      const dsAd = (diagSnap && diagSnap.ads1115) ? 'A16' : 'S3';
+      const s3c = (isLive && d.s3t != null) ? Math.round(Number(d.s3t)) : '--';
+      drawText(`${hasTemp ? dsAd : '--'} ${s3c}C`, 189, 227, (diagSnap && diagSnap.ads1115) ? C_MINT : C_AQUA, 8, true);
+      ctx.fillStyle = hasTemp ? C_AQUA : C_BORDER_SUB;  ctx.fillRect(126, 248, 26, 3);
+      ctx.fillStyle = hasTemp ? C_MINT : C_BORDER_SUB;  ctx.fillRect(152, 248, 52, 3);
+      ctx.fillStyle = hasTemp ? C_CORAL : C_BORDER_SUB; ctx.fillRect(204, 248, 28, 3);
+    }
+
+    function drawPage1(d) {
+      drawNavalCard(3, 40, 234, 102, C_AQUA, '1. DO THI pH(MINT) & NHIET(AQUA)', C_AQUA);
+      drawNavalCard(3, 146, 234, 114, C_MINT, '2. HO SO 3 TANG (0.3 / 1.0 / 1.8m)', C_MINT);
+      drawText('TANG    pH   TDS  NTU  T    DO   | 3T', 8, 160, C_AMBER, 8, true);
+
+      drawRoundRect(10, 55, 220, 68, 2, C_ABYSS_BG, C_BORDER_SUB);
+      if (histPh.length > 1) {
+        ctx.strokeStyle = C_MINT; ctx.lineWidth = 1.5; ctx.beginPath();
+        histPh.forEach((v, i) => {
+          const x = 14 + (i / Math.max(1, histPh.length - 1)) * 212;
+          const y = 117 - Math.max(0, Math.min(1, (v - 4.5) / 5.5)) * 54;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.strokeStyle = C_AQUA; ctx.beginPath();
+        histTemp.forEach((v, i) => {
+          const x = 14 + (i / Math.max(1, histTemp.length - 1)) * 212;
+          const y = 117 - Math.max(0, Math.min(1, (v - 18) / 22)) * 54;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
+      const isLive = !!d.online || !!d.is_demo;
+      drawText(`DO:${isLive ? num(d.do, 0).toFixed(1) : '--'} EC:${isLive ? Math.round(num(d.ec, num(d.tds, 0) * 2)) : '--'} Sau:${isLive ? num(d.depth_m ?? d.depth ?? d.dep, 0.3).toFixed(2) : '--'}m WQI:${isLive ? Math.round(num(d.vn_wqi ?? d.wqi, 0)) : '--'}`, 8, 129, C_AQUA, 7.5, true);
+
+      const prf = d.prf || {};
+      const rows = [
+        ['0.3m', prf.s],
+        ['1.0m', prf.m],
+        ['1.8m', prf.b]
+      ];
+      rows.forEach(([lbl, r], idx) => {
+        const y = 175 + idx * 20;
+        if (isLive && r && r.v) {
+          const rPh = r.ph != null ? Number(r.ph).toFixed(2) : '--';
+          const rTds = (r.tds ?? d.tds) != null ? Math.round(Number(r.tds ?? d.tds)).toString().padStart(4) : '  --';
+          const rNtu = (r.ntu ?? d.ntu) != null ? Math.round(Number(r.ntu ?? d.ntu)).toString().padStart(4) : '  --';
+          const rT = (r.t ?? r.temp) != null ? Number(r.t ?? r.temp).toFixed(1) : '--.-';
+          const rDo = r.do != null ? Number(r.do).toFixed(1) : '--';
+          drawText(`${lbl}  ${rPh} ${rTds} ${rNtu} ${rT} ${rDo}`, 8, y, idx === 0 ? C_AQUA : (idx === 1 ? C_MINT : C_AMBER), 8, true);
+        } else {
+          drawText(`${lbl}  CHO DO TANG NAY`, 8, y, C_SLATE, 8);
+        }
+      });
+
+      const all3Valid = isLive && prf.s && prf.s.v && prf.m && prf.m.v && prf.b && prf.b.v;
+      const surfT = all3Valid ? num(prf.s.t ?? prf.s.temp, 0) : 0;
+      const botT = all3Valid ? num(prf.b.t ?? prf.b.temp, 0) : 0;
+      const botDo = all3Valid ? num(prf.b.do, 0) : 0;
+      const dT = all3Valid ? (botT - surfT) : num(d.strat_delta_t, 0);
+      const thermalInv = all3Valid && (dT > 0.5 || String(d.strat_risk || '').includes('DAO'));
+      const benthicHyp = all3Valid && (botDo < 3.5 || String(d.strat_risk || '').includes('NGUY_HIEM'));
+
+      let stBg = C_TAB_IDLE, stFg = C_SLATE;
+      let stTxt = isLive ? `TT:${d.strat_risk || 'CHUA_DO'} (${d.qcvn_label || '--'})` : 'CHO DU 3 TANG (OFFLINE)';
+      if (all3Valid) {
+        if (thermalInv && benthicHyp) {
+          stBg = C_CORAL; stFg = C_BLACK;
+          stTxt = 'DAO TANG NHIET! DAY THIEU OXY!';
+        } else if (thermalInv) {
+          stBg = C_CORAL; stFg = C_BLACK;
+          stTxt = `DAO TANG NHIET! dT=${dT >= 0 ? '+' : ''}${dT.toFixed(1)}C`;
+        } else if (benthicHyp) {
+          stBg = C_AMBER; stFg = C_BLACK;
+          stTxt = `DAY THIEU OXY! DO:${botDo.toFixed(1)}mg/L`;
+        } else {
+          stBg = C_MINT; stFg = C_BLACK;
+          stTxt = `PHAN TANG ON DINH dT:${dT >= 0 ? '+' : ''}${dT.toFixed(1)}C`;
+        }
+      }
+      drawRoundRect(7, 238, 226, 15, 2, stBg, !all3Valid ? C_BORDER_SUB : null);
+      drawText(stTxt.slice(0, 34), 11, 241, stFg, 8, true);
+    }
+
+    function drawPage2(d) {
+      drawNavalCard(3, 40, 234, 118, C_MINT, '1. MA TRAN 16 LINH KIEN PHAO USV', C_MINT);
+      drawNavalCard(3, 162, 234, 98, C_AQUA, '2. TRI-LINK, RF/4G & SYSTEM LOG', C_AQUA);
+      const isLive = !!d.online || !!d.is_demo;
+      const hasMask = isLive && d.hwm != null && Number.isFinite(Number(d.hwm));
+      const mask = hasMask ? Number(d.hwm) : 0;
+      for (let i = 0; i < 16; i++) {
+        const col = i < 8 ? 0 : 1;
+        const row = i % 8;
+        const x = col === 0 ? 10 : 126;
+        const y = 54 + row * 12;
+        const ok = hasMask && (mask & (1 << i)) !== 0;
+        ctx.fillStyle = ok ? C_MINT : C_CORAL;
+        ctx.beginPath(); ctx.arc(x + 3, y + 4, 3, 0, Math.PI * 2); ctx.fill();
+        drawText(HW_NAMES_SHORT[i], x + 10, y, ok ? C_WHITE : C_SLATE, 7);
+        drawText(ok ? 'OK' : (isLive ? 'OFF' : '--'), x + 78, y, ok ? C_MINT : C_SLATE, 7, true);
+      }
+      const isWifi = isLive && String(d.link_tier || '').includes('WIFI');
+      const isLora = isLive && !isWifi;
+      drawRoundRect(8, 176, 68, 13, 2, isWifi ? C_MINT : C_TAB_IDLE, C_BORDER_SUB);
+      drawText('WIFI 20Hz', 12, 178, isWifi ? C_BLACK : C_SLATE, 8, true);
+      drawRoundRect(84, 176, 58, 13, 2, isLora ? C_AQUA : C_TAB_IDLE, C_BORDER_SUB);
+      drawText('LORA P0', 90, 178, isLora ? C_BLACK : C_SLATE, 8, true);
+      drawRoundRect(150, 176, 72, 13, 2, C_TAB_IDLE, C_BORDER_SUB);
+      drawText('4G TURBO', 156, 178, C_SLATE, 8, true);
+
+      drawRoundRect(8, 198, 224, 52, 2, C_ABYSS_BG, C_BORDER_SUB);
+      const loraRdy = isLive || Boolean(diagSnap && diagSnap.lora_ready);
+      const binRxN = (diagSnap && diagSnap.bin_rx != null) ? Number(diagSnap.bin_rx) : 0;
+      const slpStr = (isLive && d.ph_slope_pct != null) ? `${Math.round(Number(d.ph_slope_pct))}%` : '--%';
+      drawText(isLive ? `[SYNC] RF:${loraRdy ? 'OK' : 'OFF'} BIN:${binRxN} Slp:${slpStr}` : `[SYNC] CHO TIN HIEU PHAO USV...`, 12, 204, isLive ? C_MINT : C_SLATE, 7.5);
+      drawText(`[WQI ] VN-WQI=${isLive && (d.vn_wqi ?? d.wqi) != null ? Math.round(num(d.vn_wqi ?? d.wqi, 0)) : '--'} (${isLive ? (d.qcvn_label || '--') : 'OFFLINE'})`.slice(0, 34), 12, 219, isLive ? C_AQUA : C_SLATE, 7.5);
+      drawText(`[RISK] IR:${isLive && d.thermal_max_c != null ? Number(d.thermal_max_c).toFixed(0) : '--'}C Strat:${isLive ? (d.strat_risk || 'CHUA_DO') : '--'}`, 12, 234, isLive ? C_AMBER : C_SLATE, 7.5);
+    }
+
+    function proj3D(x, y, z, pitchDeg, yawDeg, cx = 120, cy = 122) {
+      const ry = yawDeg * Math.PI / 180;
+      const x1 = x * Math.cos(ry) - z * Math.sin(ry);
+      const z1 = x * Math.sin(ry) + z * Math.cos(ry);
+      const rp = pitchDeg * Math.PI / 180;
+      const y2 = y * Math.cos(rp) - z1 * Math.sin(rp);
+      const z2 = y * Math.sin(rp) + z1 * Math.cos(rp);
+      const dist = z2 + 120;
+      if (dist < 20) return null;
+      const f = 175 / dist;
+      return { x: cx + x1 * f, y: cy - y2 * f };
+    }
+
+    function drawPage3(d) {
+      drawNavalCard(3, 40, 234, 220, C_AQUA, '4. 3D LIDAR & O NHIEM NUOC', C_AQUA);
+      drawRoundRect(12, 55, 216, 144, 2, C_ABYSS_BG, C_BORDER_SUB);
+      const isLive = !!d.online || !!d.is_demo;
+      lcd3dYaw = (lcd3dYaw + 0.55) % 360;
+
+      const wqiV = isLive ? Number(d.vn_wqi ?? d.wqi ?? 0) : 0;
+      const pSummary = (pollMapSnap && pollMapSnap.summary) ? pollMapSnap.summary : null;
+      const pollPct = (isLive && wqiV > 0)
+        ? Math.max(0, Math.min(100, 100 - wqiV))
+        : (pSummary && pollMapSnap.point_count > 0 ? Number(pSummary.max_severity || 0) : null);
+      const pollCol = pollPct == null ? C_BORDER_SUB : (pollPct < 20 ? C_MINT : (pollPct < 45 ? C_AQUA : (pollPct < 65 ? C_AMBER : C_CORAL)));
+
+      const draw3DLine = (x1, y1, z1, x2, y2, z2, col) => {
+        const a = proj3D(x1, y1, z1, 30, lcd3dYaw);
+        const b = proj3D(x2, y2, z2, 30, lcd3dYaw);
+        if (!a || !b) return;
+        ctx.strokeStyle = col;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      };
+
+      const steps = [-34, -17, 0, 17, 34];
+      const bedY = (gx, gz) => -20 + 6 * Math.cos(gx * 0.05) * Math.cos(gz * 0.05);
+      for (let i = 0; i < 5; i++) {
+        for (let j = 0; j < 4; j++) {
+          const inCore = Math.abs(steps[i]) <= 17 && (Math.abs(steps[j]) <= 17 || Math.abs(steps[j + 1]) <= 17);
+          draw3DLine(steps[j], bedY(steps[j], steps[i]), steps[i], steps[j + 1], bedY(steps[j + 1], steps[i]), steps[i], inCore ? pollCol : C_BORDER_SUB);
+          draw3DLine(steps[i], bedY(steps[i], steps[j]), steps[j], steps[i], bedY(steps[i], steps[j + 1]), steps[j + 1], inCore ? pollCol : C_BORDER_SUB);
+        }
+      }
+      draw3DLine(-34, 8, -34, 34, 8, -34, C_AQUA);
+      draw3DLine(34, 8, -34, 34, 8, 34, C_AQUA);
+      draw3DLine(34, 8, 34, -34, 8, 34, C_AQUA);
+      draw3DLine(-34, 8, 34, -34, 8, -34, C_AQUA);
+      draw3DLine(-6, 9, -7, -6, 9, 7, C_AMBER);
+      draw3DLine(6, 9, -7, 6, 9, 7, C_AMBER);
+      draw3DLine(-6, 9, 0, 6, 9, 0, C_WHITE);
+
+      const lPts = (lidarSnap && Array.isArray(lidarSnap.points)) ? lidarSnap.points : [];
+      if (lPts.length > 0) {
+        for (let i = 0; i < lPts.length; i += Math.max(1, Math.floor(lPts.length / 48))) {
+          const [deg, mm] = lPts[i];
+          if (mm <= 0 || mm > 5000) continue;
+          const rad = deg * Math.PI / 180;
+          const rm = Math.min(34, mm / 120);
+          const wx = rm * Math.sin(rad), wz = rm * Math.cos(rad);
+          draw3DLine(wx, 8, wz, wx, 15, wz, mm < 600 ? C_CORAL : (mm < 1500 ? C_AMBER : C_AQUA));
+        }
+      }
+      const hasDepth = isLive && (d.depth_m ?? d.depth) != null && Number.isFinite(Number(d.depth_m ?? d.depth));
+      if (hasDepth) {
+        const py = 8 - Math.min(26, Number(d.depth_m ?? d.depth) * 10);
+        draw3DLine(0, 9, 0, 0, py, 0, C_WHITE);
+      } else if (lPts.length === 0 && pollPct == null) {
+        drawText('CHO LIDAR / DU LIEU NUOC THUC', 120, 64, C_SLATE, 8, true, 'center');
+      }
+      if (pollPct != null) {
+        drawText(`O NHIEM:${Math.round(pollPct)}%`, 16, 59, pollCol, 8, true);
+      }
+      const mL = (isLive && d.mot_l != null && Number.isFinite(Number(d.mot_l))) ? Math.round(Number(d.mot_l)) : '--';
+      const mR = (isLive && d.mot_r != null && Number.isFinite(Number(d.mot_r))) ? Math.round(Number(d.mot_r)) : '--';
+      const depTxt = hasDepth ? Number(d.depth_m ?? d.depth).toFixed(2) : '--.--';
+      const wqiTxt = (isLive && (d.vn_wqi ?? d.wqi) != null && Number.isFinite(Number(d.vn_wqi ?? d.wqi))) ? Math.round(Number(d.vn_wqi ?? d.wqi)) : '--';
+      const ntuTxt = (isLive && d.ntu != null && Number.isFinite(Number(d.ntu))) ? Number(d.ntu).toFixed(1) : '--';
+      drawText(`MTR L:${mL}% R:${mR}% | SAU:${depTxt}m`, 10, 207, isLive ? C_MINT : C_SLATE, 9, true);
+      drawText(`WQI:${wqiTxt} | NTU:${ntuTxt} | PTS:${lPts.length}`, 10, 223, (isLive || lPts.length > 0) ? C_AMBER : C_SLATE, 9, true);
+      drawText(`Goc 3D: Yaw ${Math.round(lcd3dYaw)}d | Touch/Joy Xoay`, 10, 239, C_SLATE, 8);
+    }
+
+    function drawPage4(d) {
+      drawNavalCard(3, 40, 234, 220, C_AQUA, '5. RADAR 360d: YDS2MD & JSN', C_AQUA);
+      drawRoundRect(12, 55, 216, 144, 2, C_ABYSS_BG, C_BORDER_SUB);
+      const isLive = !!d.online || !!d.is_demo;
+      const hasHdg = isLive && d.hdg != null && Number.isFinite(Number(d.hdg));
+      const hasGps = isLive && d.lat != null && d.lng != null && Number.isFinite(Number(d.lat)) && Number.isFinite(Number(d.lng)) && (Math.abs(Number(d.lat)) > 0.001 || Math.abs(Number(d.lng)) > 0.001);
+      const cx = 120, cy = 127;
+      ctx.strokeStyle = C_BORDER_SUB;
+      [20, 40, 60].forEach(r => {
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+      });
+      const lPts = (lidarSnap && Array.isArray(lidarSnap.points)) ? lidarSnap.points : [];
+      if (lPts.length > 0) {
+        lPts.forEach(([deg, mm]) => {
+          if (mm <= 0 || mm > 6000) return;
+          const rPx = Math.min(60, Math.max(4, (mm / 4000) * 60));
+          const rad = (deg - 90) * Math.PI / 180;
+          ctx.fillStyle = mm < 600 ? C_CORAL : (mm < 1500 ? C_AMBER : C_AQUA);
+          ctx.fillRect(cx + rPx * Math.cos(rad) - 1, cy + rPx * Math.sin(rad) - 1, 2, 2);
+        });
+      }
+      if (hasHdg) {
+        const hRad = ((Number(d.hdg) - 90) * Math.PI) / 180;
+        ctx.strokeStyle = C_MINT; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + 52 * Math.cos(hRad), cy + 52 * Math.sin(hRad)); ctx.stroke();
+        ctx.lineWidth = 1;
+      } else if (lPts.length === 0) {
+        drawText('NO LIDAR / IMU FIX', cx, cy - 4, C_SLATE, 8, true, 'center');
+      }
+      const jsnTxt = (diagSnap && diagSnap.sonar_ok) ? `${Math.round(Number(diagSnap.sonar_f_cm))}cm` : '--';
+      const sr04Txt = (diagSnap && diagSnap.hcsr04_ok) ? `${Math.round(Number(diagSnap.hcsr04_cm))}cm` : '--';
+      const lidMin = (lidarSnap && lidarSnap.status && lidarSnap.status.min_mm > 0) ? `${lidarSnap.status.min_mm}mm` : '--';
+      drawText(hasGps ? `GPS: ${Number(d.lat).toFixed(5)}, ${Number(d.lng).toFixed(5)}` : `JSN:${jsnTxt} S4:${sr04Txt} | LD:${lidMin}`, 10, 207, (hasGps || lPts.length > 0) ? C_AQUA : C_SLATE, 8, true);
+      drawText(`HUONG:${hasHdg ? Math.round(Number(d.hdg)) + 'd' : '--'} | ${lPts.length > 0 ? lPts.length + ' tia 360d' : 'CHUA CO TIA'}`, 10, 223, (isLive || lPts.length > 0) ? C_MINT : C_SLATE, 8, true);
+      drawText('QCVN 08 & Tránh va cham 360 do', 10, 239, C_SLATE, 8);
+    }
+
+    function drawPage5(d) {
+      drawNavalCard(3, 40, 234, 50, C_AQUA, '1. DIEN AP CHAN ADC / ADS1115 (mV)', C_AQUA);
+      drawNavalCard(3, 93, 234, 50, C_AMBER, '2. NANG LUONG PIN / SOLAR / WH', C_AMBER);
+      drawNavalCard(3, 146, 234, 48, C_MINT, '3. DUAL-MCU & WIFI COCKPIT LINK', C_MINT);
+      drawNavalCard(3, 197, 234, 63, C_AQUA, '4. JOYSTICK & 4 NUT BAM GCS', C_AQUA);
+
+      const isLive = !!d.online || !!d.is_demo;
+      const adsOk = !!(diagSnap && diagSnap.ads1115);
+      const adsTag = isLive ? (adsOk ? 'ADS16(0x48)' : 'ADC12') : 'CHO PHAO';
+      const phMv = (isLive && d.ph_mv != null && Number.isFinite(Number(d.ph_mv))) ? `${Math.round(Number(d.ph_mv))}mV` : '--mV';
+      const tdsMv = (isLive && d.tds_mv != null && Number.isFinite(Number(d.tds_mv)))
+        ? `${Math.round(Number(d.tds_mv))}mV`
+        : ((isLive && d.tds != null && Number.isFinite(Number(d.tds))) ? `${Math.round(Number(d.tds) * 2)}mV` : '--mV');
+      const batV = (isLive && d.bat != null && Number.isFinite(Number(d.bat))) ? Number(d.bat) : null;
+      const ampA = (isLive && d.amp != null && Number.isFinite(Number(d.amp))) ? Number(d.amp) : null;
+      const pSlp = (isLive && d.ph_slope_pct != null && Number.isFinite(Number(d.ph_slope_pct))) ? `${Math.round(Number(d.ph_slope_pct))}%` : '--%';
+
+      drawText(`pH:${phMv} TDS:${tdsMv} [${adsTag}]`, 10, 56, isLive ? (adsOk ? C_MINT : C_WHITE) : C_SLATE, 7.5);
+      drawText(`Slp:${pSlp} | IR:${isLive && d.thermal_max_c != null ? Number(d.thermal_max_c).toFixed(1) : '--'}C`, 10, 70, isLive ? C_AQUA : C_SLATE, 7.5);
+      drawText(`Pin:${batV !== null ? batV.toFixed(2) + 'V' : '--.--V'} Tai:${(batV !== null && ampA !== null) ? (batV * ampA).toFixed(1) + 'W' : '--.-W'}`, 10, 110, isLive ? C_AMBER : C_SLATE, 7.5, true);
+      const hwOkCnt = (isLive && d.hwm != null) ? [...Array(16)].filter((_, i) => (Number(d.hwm) & (1 << i)) !== 0).length : 0;
+      const dhtTag = (isLive && diagSnap && diagSnap.dht_ok) ? (diagSnap.hull_cond_warn ? 'NGUNG_TU!' : 'DHT:OK') : 'DHT:--';
+      const sr04Tag = (isLive && diagSnap && diagSnap.hcsr04_ok) ? `SR:${Math.round(Number(diagSnap.hcsr04_cm || 0))}` : 'SR:--';
+      drawText(`HW:${hwOkCnt}/16 ${dhtTag} ${sr04Tag} #${isLive && d.seq != null ? Math.round(num(d.seq, 0)) : 0}`, 10, 162, (diagSnap && diagSnap.hull_cond_warn) ? C_CORAL : (isLive ? C_MINT : C_SLATE), 7.5, true);
+      drawText(`RF:${(diagSnap && diagSnap.lora_ready) ? 'OK' : '--'} BIN:${diagSnap && diagSnap.bin_rx != null ? diagSnap.bin_rx : 0}`, 10, 175, C_AQUA, 7.5);
+      drawText(`JOY: G34/35 | JSW: D27`, 10, 211, C_WHITE, 8);
+      const bShow = ['B1:G32 TRG/OK', 'B2:G33 3T/HM', 'B3:G25 RTH/NE', 'B4:G26 STP/OB'];
+      bShow.forEach((lbl, i) => {
+        const bx = 8 + (i % 2) * 114;
+        const by = 223 + Math.floor(i / 2) * 15;
+        drawRoundRect(bx, by, 110, 12, 2, C_HDR_BG, C_AQUA);
+        drawText(lbl, bx + 5, by + 2, C_AQUA, 7, true);
+      });
+    }
+
+    function getMenuStateBadge(rowIdx, d) {
+      const online = !!d.online || !!d.is_demo;
+      const bflags = Number(d.s3_bflags || 0);
+      const hasExt = Number(d.s3_heap || 0) > 0;
+      const obsOn = hasExt ? ((bflags & 0x02) !== 0) : Boolean(d.obs_avoid);
+      const ecoOn = hasExt ? ((bflags & 0x04) !== 0) : false;
+      const otaOn = hasExt && ((bflags & 0x01) !== 0);
+      const gearVal = d.gear != null ? Number(d.gear) : currentGear;
+      switch (rowIdx) {
+        case 0: return [d.adr ? 'BAT' : 'TAT', d.adr ? C_MINT : C_SLATE];
+        case 1: return [`P${d.lora_prof != null ? d.lora_prof : 0}`, C_AMBER];
+        case 2: return [gearVal === 0 ? 'ECO' : (gearVal === 2 ? 'TRB' : 'CRS'), C_AQUA];
+        case 3: return [d.auto ? 'BAT' : 'TAT', d.auto ? C_MINT : C_SLATE];
+        case 4: return ['0.0m', C_AQUA];
+        case 5: return [(d.neo || d.anchor || d.dp) ? 'BAT' : 'TAT', (d.neo || d.anchor || d.dp) ? C_MINT : C_SLATE];
+        case 6: return [(((Number(d.flags2 || 0)) & 0x0004) !== 0) ? 'CO' : 'LUU', (((Number(d.flags2 || 0)) & 0x0004) !== 0) ? C_MINT : C_AMBER];
+        case 7: return [d.rth ? 'BAT' : 'TAT', d.rth ? C_CORAL : C_SLATE];
+        case 8: return [obsOn ? 'BAT' : 'TAT', obsOn ? C_MINT : C_SLATE];
+        case 9:
+        case 10:
+        case 11: return ['CAL', C_AQUA];
+        case 12: return [otaOn ? 'ON' : 'OFF', otaOn ? C_MINT : C_SLATE];
+        case 13: return [ecoOn ? 'BAT' : 'TAT', ecoOn ? C_MINT : C_SLATE];
+        case 14: return ['BIP', C_AMBER];
+        case 15: return ['STOP', C_CORAL];
+        case 16: return [d.sim4g_trb ? 'BAT' : 'TAT', d.sim4g_trb ? C_MINT : C_SLATE];
+        case 17: return [Number(d.trilink) === 2 ? 'LORA' : 'AUTO', Number(d.trilink) === 2 ? C_AMBER : C_MINT];
+        case 18: return ['REV', C_AMBER];
+        case 19: return [Number(d.bin_mode) === 2 ? 'BIN' : (Number(d.bin_mode) === 1 ? 'DUAL' : 'CSV'), Number(d.bin_mode) > 0 ? C_MINT : C_AQUA];
+        case 20: {
+          const lp = online && d.lidar_pwm != null ? Number(d.lidar_pwm) : lidarPwmLocal;
+          return [String(lp), lp === 0 ? C_CORAL : C_AQUA];
+        }
+        case 21: return [camFlashOn ? 'BAT' : 'TAT', camFlashOn ? C_AMBER : C_SLATE];
+        case 22: return [camAutoFlash ? 'AUTO' : 'TAT', camAutoFlash ? C_MINT : C_SLATE];
+        case 23:
+        default: return [camUnderwater ? 'NUOC' : 'TREN', camUnderwater ? C_AQUA : C_SLATE];
+      }
+    }
+
+    function moveMenuCursor(delta) {
+      menuIdx = Math.max(0, Math.min(MENU_24.length - 1, menuIdx + delta));
+      if (menuIdx < menuScroll) menuScroll = menuIdx;
+      if (menuIdx >= menuScroll + 7) menuScroll = menuIdx - 6;
+      menuScroll = Math.max(0, Math.min(MENU_24.length - 7, menuScroll));
+    }
+
+    function drawPage6(d) {
+      drawNavalCard(3, 40, 234, 220, C_AQUA, '7. MENU DIEU KHIEN NHANH (24 LENH)', C_AQUA);
+      drawRoundRect(12, 55, 216, 144, 2, C_ABYSS_BG, C_BORDER_SUB);
+      const visRows = 7;
+      const rowH = 20;
+      const idx = Math.max(0, Math.min(MENU_24.length - 1, menuIdx));
+      if (idx < menuScroll) menuScroll = idx;
+      if (idx >= menuScroll + visRows) menuScroll = idx - (visRows - 1);
+      menuScroll = Math.max(0, Math.min(MENU_24.length - visRows, menuScroll));
+
+      for (let r = 0; r < visRows; r++) {
+        const itemIdx = menuScroll + r;
+        if (itemIdx >= MENU_24.length) break;
+        const [cat, label, col] = MENU_24[itemIdx];
+        const ry = 58 + r * rowH;
+        const sel = itemIdx === idx;
+        if (sel) {
+          drawRoundRect(14, ry, 204, rowH - 2, 2, C_SEL_ROW, C_AQUA);
+          ctx.fillStyle = C_AQUA;
+          ctx.fillRect(14, ry, 4, rowH - 2);
+        } else {
+          drawRoundRect(14, ry, 204, rowH - 2, 2, C_PANEL_BG, null);
+        }
+        drawText(cat, 20, ry + 5, sel ? C_WHITE : col, 7.5, true);
+        drawText(label.slice(0, 22), 45, ry + 5, sel ? C_WHITE : C_SLATE, 7.5, sel);
+
+        const [stTxt, stCol] = getMenuStateBadge(itemIdx, d || tele);
+        drawRoundRect(181, ry + 2, 34, rowH - 6, 2, sel ? C_ABYSS_BG : C_HDR_BG, stCol);
+        drawText(stTxt, 185, ry + 5, stCol, 7, true);
+      }
+
+      // Vertical scrollbar on right (x=222)
+      ctx.fillStyle = C_PANEL_BG;
+      ctx.fillRect(222, 58, 3, 138);
+      const thumbH = Math.max(16, Math.round((138 * visRows) / MENU_24.length));
+      const thumbY = 58 + Math.round(((138 - thumbH) * menuScroll) / Math.max(1, MENU_24.length - visRows));
+      ctx.fillStyle = C_AQUA;
+      ctx.fillRect(222, thumbY, 3, thumbH);
+
+      const desc = (MENU_24[idx] && MENU_24[idx][3]) ? MENU_24[idx][3] : '';
+      drawText(`Muc ${idx + 1}/${MENU_24.length}: ${desc}`.slice(0, 36), 8, 207, C_AQUA, 7.5, true);
+      drawText('JOY:Len/Xuong | JSW hoac Giu B1:Chay', 8, 223, C_WHITE, 7.5);
+      drawText('[AN TOAN] Khoa ga 0% khi mo Menu', 8, 239, C_AMBER, 7.5, true);
+    }
+
+    function drawPage7(d) {
+      drawNavalCard(3, 40, 234, 220, C_AQUA, '8. ESP32-CAM & VISION AI', C_AQUA);
+      drawRoundRect(12, 55, 216, 144, 2, C_ABYSS_BG, C_BORDER_SUB);
+      const cam = (serverSnap && serverSnap.cam) ? serverSnap.cam : {};
+      const teleAi = (d && d.cam_ai) ? d.cam_ai : {};
+      const ai = (cam.ai && cam.ai.ok) ? cam.ai : (teleAi.ok ? teleAi : (cam.ai || teleAi || {}));
+      const camLive = Boolean(cam.online && camPreviewReady && camPreviewImg);
+      if (camLive) {
+        try {
+          ctx.drawImage(camPreviewImg, 13, 56, 214, 142);
+        } catch (_) {}
+      } else {
+        drawText('CHO ESP32-CAM LIVE', 58, 114, C_AMBER, 9, true);
+        drawText('192.168.4.20/tft565', 56, 130, C_SLATE, 8);
+      }
+
+      const classId = Number(ai.class_id ?? ai.class ?? 0);
+      const personDet = Boolean(
+        ai.ok && (classId === 5 || ai.person_det || ai.person_detected || ((Number(ai.flags || 0) & 0x08) !== 0))
+      );
+      const anom = Boolean(ai.ok && (ai.anomaly || ((Number(ai.flags || 0) & 0x04) !== 0)));
+      const badgeBg = !ai.ok ? C_SLATE : ((personDet || anom) ? C_CORAL : (classId === 0 ? C_MINT : C_AMBER));
+
+      drawRoundRect(15, 58, 90, 13, 2, ai.ok ? badgeBg : C_ABYSS_BG, ai.ok ? badgeBg : C_SLATE);
+      drawText(
+        ai.ok ? (personDet ? 'SAR: NGUOI!' : `${classId === 5 ? 'NGUOI (SAR)' : (ai.label || 'OK')}`.slice(0, 13)) : 'AI: STANDBY',
+        18, 60, ai.ok ? C_BLACK : C_SLATE, 7, true
+      );
+
+      // FPS & Flash status badge at top-right (152, 58, 72, 13)
+      const fpsVal = ai.fps != null ? Number(ai.fps) : (ai.fps_x10 != null ? Number(ai.fps_x10) / 10 : (cam.fps != null ? Number(cam.fps) : 0));
+      const flDuty = Number(ai.flash_duty ?? (camFlashOn ? 140 : 0));
+      const flTag = flDuty > 0 ? 'FL+' : ((camAutoFlash || ((Number(ai.flags || 0) & 0x02) !== 0)) ? 'AF' : 'OF');
+      drawRoundRect(152, 58, 72, 13, 2, C_HDR_BG, C_AQUA);
+      drawText(`${fpsVal.toFixed(1)}FPS ${flTag}`, 155, 60, C_AQUA, 7, true);
+
+      // Optical AI / SAR target reticle (98, 114, 44, 26)
+      if (ai.ok || camLive) {
+        ctx.strokeStyle = badgeBg;
+        ctx.strokeRect(98, 114, 44, 26);
+        ctx.fillStyle = badgeBg;
+        ctx.fillRect(116, 127, 8, 1);
+        ctx.fillRect(120, 123, 1, 8);
+      }
+
+      const isRadarLive = Boolean(
+        (d && (d.online || d.is_demo) && d.lidar_pwm != null) ||
+        (hasLocalApi && diagSnap && (diagSnap.online || diagSnap.wifi_buoy_online || diagSnap.lidar_ok) && diagSnap.lidar_pwm != null)
+      );
+      const lpVal = (d && d.lidar_pwm != null) ? d.lidar_pwm : (diagSnap ? diagSnap.lidar_pwm : lidarPwmLocal);
+      const lpTxt = isRadarLive ? String(lpVal) : String(lidarPwmLocal);
+      const algae = ai.algae_pct ?? ai.algae ?? '--';
+      const mud = ai.mud_pct ?? ai.mud ?? '--';
+      const oil = ai.oil_pct ?? ai.oil ?? '--';
+      const debris = ai.debris_pct ?? ai.debris ?? '--';
+
+      if (ai.ok) {
+        const line1 = personDet
+          ? `SAR: NGUOI! | TAO:${algae}% BUN:${mud}%`
+          : `AI:${ai.label || 'OK'} | TAO:${algae}% BUN:${mud}%`;
+        drawText(line1.slice(0, 36), 8, 206, personDet ? C_CORAL : (anom ? C_AMBER : C_MINT), 7.5, true);
+        drawText(`DAU:${oil}% RAC:${debris}% SANG:${ai.bright_pct ?? ai.bright ?? 0}% | LD:${lpTxt}`, 8, 220, C_AQUA, 7.5);
+      } else {
+        const rpmTxt = (d.lidar_rpm != null && Number(d.lidar_rpm) > 0) ? `/${d.lidar_rpm}r` : '';
+        drawText('AI:-- | CHO KET NOI ESP32-CAM', 8, 206, C_SLATE, 7.5, true);
+        drawText(`RADA PWM:${lpTxt} (${Number(d.lidar_hz || 0).toFixed(1)}Hz${rpmTxt}) | FL:${camFlashOn ? 'ON' : 'OF'}`, 8, 220, C_AQUA, 7.5);
+      }
+      drawText('L/R:Rada|U/D:Nuoc/AF|JSW:Flash', 8, 236, C_AMBER, 7.5, true);
+    }
+
+    function renderTftFrame() {
+      if (document.hidden) {
+        tftRafId = 0;
+        return;
+      }
+      const d = replayOverride ? { ...tele, ...replayOverride, is_demo: true } : tele;
+      ctx.fillStyle = C_ABYSS_BG;
+      ctx.fillRect(0, 0, 240, 320);
+
+      if (currentPage === 0) drawPage0(d);
+      else if (currentPage === 1) drawPage1(d);
+      else if (currentPage === 2) drawPage2(d);
+      else if (currentPage === 3) drawPage3(d);
+      else if (currentPage === 4) drawPage4(d);
+      else if (currentPage === 5) drawPage5(d);
+      else if (currentPage === 6) drawPage6(d);
+      else drawPage7(d);
+
+      drawHeaderAndFooter(d);
+      tftRafId = requestAnimationFrame(renderTftFrame);
+    }
+
+    function setSyncPillVisual(label, state) {
+      const pill = document.getElementById('syncPill');
+      if (!pill) return;
+      pill.textContent = label;
+      if (state === 'offline') {
+        pill.style.background = 'rgba(255, 68, 92, 0.16)';
+        pill.style.borderColor = 'rgba(255, 68, 92, 0.6)';
+        pill.style.color = '#ff8596';
+      } else if (state === 'demo') {
+        pill.style.background = 'rgba(255, 178, 36, 0.16)';
+        pill.style.borderColor = 'rgba(255, 178, 36, 0.6)';
+        pill.style.color = '#ffd479';
+      } else {
+        pill.style.background = 'rgba(0, 232, 198, 0.14)';
+        pill.style.borderColor = 'rgba(0, 232, 198, 0.45)';
+        pill.style.color = '#2aee92';
+      }
+    }
+
+    function updateSyncPanel(d) {
+      const liveOrDemo = !!d.online || !!d.is_demo;
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      setTxt('kpiWqi', liveOrDemo ? num(d.vn_wqi ?? d.wqi, 0) : '--');
+      setTxt('kpiWqiGrade', liveOrDemo ? (d.vn_wqi_grade || 'Đã đồng bộ') : 'Chưa kết nối phao');
+      setTxt('kpiQcvn', liveOrDemo ? (d.qcvn_label || '--') : 'CHƯA KẾT NỐI');
+      setTxt('kpiQualFlag', liveOrDemo ? `Chất lượng mẫu: ${d.quality_flag || 'GOOD'}` : 'Đang chờ tín hiệu thực');
+      setTxt('kpiStrat', liveOrDemo ? (d.strat_risk || 'CHUA_DO') : '--');
+      setTxt('kpiStratDelta', liveOrDemo
+        ? `ΔT: ${num(d.strat_delta_t, 0).toFixed(1)}°C | ΔDO: ${num(d.strat_delta_do, 0).toFixed(1)} mg/L`
+        : 'ΔT: -- | ΔDO: --');
+      setTxt('kpiFlood', liveOrDemo ? (d.flood_level || 'BINH_THUONG') : '--');
+      setTxt('kpiLinkMode', liveOrDemo ? `Link: ${d.link_mode || 'LORA/4G'}` : 'Link: OFFLINE');
+      setTxt('lblSeqAge', liveOrDemo ? `Seq #${num(d.seq, 0)} • Pin ${num(d.bat, 0).toFixed(2)}V` : 'OFFLINE • Chưa có gói tin');
+
+      const demoBox = document.getElementById('demoBanner');
+      if (d.is_demo) {
+        if (demoBox) {
+          demoBox.style.display = 'block';
+          demoBox.textContent = d.demo_banner || `CHẾ ĐỘ DEMO SHOWCASE (${d.demo_scenario || demoPreviewScenario}) — KHÔNG GHI CSV/SQLITE`;
+        }
+        setTxt('lblDataSource', `DEMO: ${(d.demo_scenario || demoPreviewScenario).toUpperCase()}`);
+      } else {
+        if (demoBox) demoBox.style.display = 'none';
+        setTxt('lblDataSource', d.online ? 'ONLINE STREAM' : 'CHƯA KẾT NỐI PHẦN CỨNG');
+      }
+
+      const ledW = document.getElementById('ledWifi');
+      const ledL = document.getElementById('ledLora');
+      if (ledW) ledW.className = 'led-dot ' + (liveOrDemo ? 'on' : 'warn');
+      if (ledL) ledL.className = 'led-dot ' + (d.online ? 'on' : 'err');
+
+      const prf = d.prf || {};
+      const rows = [
+        ['0.3m (Tầng Mặt)', prf.s || {}],
+        ['1.0m (Tầng Giữa)', prf.m || {}],
+        ['1.8m (Tầng Đáy)', prf.b || {}]
+      ];
+      const tbody = document.getElementById('layersTableBody');
+      if (tbody) {
+        tbody.innerHTML = rows.map(([lbl, r]) => `
+        <tr>
+          <td>${lbl}</td>
+          <td>${liveOrDemo ? (r.ph != null ? num(r.ph).toFixed(2) : num(d.ph, 0).toFixed(2)) : '--'}</td>
+          <td>${liveOrDemo ? (r.t != null ? num(r.t).toFixed(1) : num(d.temp, 0).toFixed(1)) : '--'}</td>
+          <td>${liveOrDemo ? (r.do != null ? num(r.do).toFixed(2) : num(d.do, 0).toFixed(2)) : '--'}</td>
+          <td>${liveOrDemo ? `${Math.round(num(d.tds, 0))} ppm / ${num(d.ntu, 0).toFixed(1)} NTU` : '--'}</td>
+        </tr>
+      `).join('');
+      }
+    }
+
+    function ingestSample(d) {
+      if (!d || typeof d !== 'object') return;
+      tele = { ...tele, ...d };
+      if (d.gear != null && Number.isFinite(Number(d.gear))) currentGear = Number(d.gear);
+      if (d.lidar_pwm != null && Number.isFinite(Number(d.lidar_pwm))) lidarPwmLocal = Number(d.lidar_pwm);
+      if (d.tft_page != null && Number.isFinite(Number(d.tft_page)) && Date.now() > manualPageLockUntil) {
+        const tp = ((Number(d.tft_page) % 8) + 8) % 8;
+        if (tp !== currentPage) setPage(tp, false);
+      }
+      if (num(tele.ph, 0) > 0) {
+        histPh.push(num(tele.ph, 7));
+        histTemp.push(num(tele.temp, 28));
+        histTds.push(num(tele.tds, 250));
+        if (histPh.length > 36) { histPh.shift(); histTemp.shift(); histTds.shift(); }
+      }
+      updateSyncPanel(tele);
+    }
+
+    async function sendLcdHwCmd(qs, okMsg) {
+      if (!hasLocalApi || isStaticCloud) return { ok: false, reason: 'offline_or_cloud' };
+      if (!window.UsvCore || typeof window.UsvCore.sendHardwareCmd !== 'function') {
+        return { ok: false, reason: 'missing_core' };
+      }
+      const res = await window.UsvCore.sendHardwareCmd(qs, ['/api/cmd']);
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.reason === 'unauthorized') {
+          triggerToast('401: CAN X-GCS-TOKEN QUAN TRI');
+        } else {
+          triggerToast(res.message || 'LOI GUI LENH GCS');
+        }
+        return res;
+      }
+      if (okMsg) triggerToast(okMsg);
+      return res;
+    }
+
+    function setPage(p, syncHw = true) {
+      currentPage = ((p % 8) + 8) % 8;
+      document.querySelectorAll('.page-strip .hw-btn').forEach(b => {
+        b.classList.toggle('active', Number(b.dataset.page) === currentPage);
+      });
+      if (syncHw) {
+        manualPageLockUntil = Date.now() + 3800;
+        if (hasLocalApi && !isStaticCloud) {
+          sendLcdHwCmd(`tft_page=${currentPage}`);
+        }
+      }
+    }
+    function nextPage(syncHw = true) { setPage(currentPage + 1, syncHw); }
+    function triggerToast(msg) { toastText = msg; toastUntil = Date.now() + 2600; }
+
+    function executeMenuAction(idx) {
+      const item = Math.max(0, Math.min(MENU_24.length - 1, idx));
+      const cmdMap = {
+        0: 'adr=' + (tele.adr ? '0' : '1'),
+        1: 'lora_prof=' + (((Number(tele.lora_prof || 0)) + 1) % 5),
+        2: null,
+        3: tele.auto ? 'winch_home=1' : 'auto=1',
+        4: 'winch_home=1',
+        5: (tele.neo || tele.anchor || tele.dp) ? 'anchor_off=1' : 'anchor_on=1',
+        6: 'cmd=CMD:0,90,6',
+        7: tele.rth ? 'stopall=1' : 'goto=1',
+        8: tele.obs_avoid ? 'obs_off=1' : 'obs_on=1',
+        9: 'cal_ph=401',
+        10: 'cal_ph=686',
+        11: 'cal_ph=918',
+        12: (((Number(tele.s3_bflags || 0)) & 0x01) !== 0) ? 'cmd=CMD:0,90,30' : 'cmd=CMD:0,90,29',
+        13: (((Number(tele.s3_bflags || 0)) & 0x04) !== 0) ? 'cmd=CMD:0,90,28' : 'cmd=CMD:1,90,28',
+        14: 'find_buoy=1',
+        15: 'estop=1',
+        16: 'sim4g_turbo=' + (tele.sim4g_trb ? '0' : '1'),
+        17: 'trilink=' + (Number(tele.trilink) === 2 ? '0' : '2'),
+        18: 'debris=1',
+        19: 'bin_mode=' + (((Number(tele.bin_mode || 0)) + 1) % 3),
+        20: null,
+        21: null,
+        22: null,
+        23: null
+      };
+      if (item === 2) {
+        currentGear = (currentGear + 1) % 3;
+        const gLabel = currentGear === 0 ? 'ECO' : (currentGear === 2 ? 'TURBO' : 'CRUISE');
+        triggerToast(`MENU: CAP SO -> ${gLabel}`);
+        sendLcdHwCmd(`gear=${currentGear}`);
+        return;
+      }
+      if (item === 20) {
+        const steps = [0, 110, 180, 225, 255];
+        const nextVal = steps.find(v => v > lidarPwmLocal) ?? steps[0];
+        lidarPwmLocal = nextVal;
+        triggerToast(`MENU: RADA PWM=${lidarPwmLocal}`);
+        sendLcdHwCmd(`lidar_pwm=${lidarPwmLocal}`);
+        return;
+      }
+      if (item === 21) {
+        camFlashOn = !camFlashOn;
+        camAutoFlash = false;
+        triggerToast(camFlashOn ? 'CAM: BAT DEN FLASH' : 'CAM: TAT DEN FLASH');
+        sendLcdHwCmd(`cam_flash=${camFlashOn ? 140 : 0}`);
+        return;
+      }
+      if (item === 22) {
+        camAutoFlash = !camAutoFlash;
+        triggerToast(camAutoFlash ? 'CAM: AUTO FLASH ON' : 'CAM: AUTO FLASH OFF');
+        sendLcdHwCmd(`cam_af=${camAutoFlash ? 1 : 0}`);
+        return;
+      }
+      if (item === 23) {
+        camUnderwater = !camUnderwater;
+        triggerToast(camUnderwater ? 'CAM: CHE DO DUOI NUOC' : 'CAM: MAT NUOC');
+        sendLcdHwCmd(`cam_wb=${camUnderwater ? 1 : 0}`);
+        return;
+      }
+      const qs = cmdMap[item];
+      const lbl = MENU_24[item] ? MENU_24[item][1] : `Muc ${item + 1}`;
+      triggerToast(`MENU: ${lbl.slice(0, 26)}`);
+      if (qs) sendLcdHwCmd(qs);
+    }
+
+    function handleGcsBtn(btnNum, isLong = false) {
+      if (btnNum === 1) {
+        if (!isLong) {
+          nextPage(false);
+          manualPageLockUntil = Date.now() + 3800;
+          triggerToast(`BTN1 (G32): TRANG ${currentPage + 1}/8`);
+          sendLcdHwCmd('btn=1');
+        } else if (currentPage === 6) {
+          if (hasLocalApi && !isStaticCloud) sendLcdHwCmd(`menu_exec=${menuIdx}`);
+          else executeMenuAction(menuIdx);
+        } else {
+          setPage(0, false);
+          manualPageLockUntil = Date.now() + 3800;
+          triggerToast('B1 GIU: VE TRANG 1');
+          sendLcdHwCmd('btn_long=1');
+        }
+        return;
+      }
+      const labels = {
+        2: isLong ? 'B2 GIU: THU TOI HOME' : 'BTN2 (G33): AUTO DO 3 TANG',
+        3: isLong ? 'B3 GIU: NEO AO GPS' : 'BTN3 (G25): RTH VE HOME',
+        4: isLong ? 'B4 GIU: NE VAT CAN' : 'BTN4 (G26): E-STOP KHAN!'
+      };
+      triggerToast(labels[btnNum] || `BTN${btnNum}`);
+      sendLcdHwCmd(`${isLong ? 'btn_long' : 'btn'}=${btnNum}`);
+    }
+
+    function handleJswPress() {
+      if (currentPage === 6) {
+        executeMenuAction(menuIdx);
+        return;
+      }
+      if (currentPage === 7) {
+        camFlashOn = !camFlashOn;
+        camAutoFlash = false;
+        triggerToast(camFlashOn ? 'JSW: BAT FLASH CAM' : 'JSW: TAT FLASH CAM');
+        sendLcdHwCmd(`cam_flash=${camFlashOn ? 140 : 0}`);
+        return;
+      }
+      currentGear = (currentGear + 1) % 3;
+      const gLabel = currentGear === 0 ? 'ECO 60%' : (currentGear === 2 ? 'TURBO 100%' : 'CRUISE 82%');
+      triggerToast(`JSW (D27): ${gLabel}`);
+      sendLcdHwCmd(`gear=${currentGear}`);
+    }
+
+    function handleJoyMove(dir) {
+      if (currentPage === 6) {
+        if (dir === 'up') moveMenuCursor(-1);
+        else if (dir === 'down') moveMenuCursor(1);
+        else if (dir === 'left') moveMenuCursor(-7);
+        else if (dir === 'right') moveMenuCursor(7);
+        return;
+      }
+      if (currentPage === 7) {
+        const steps = [0, 110, 180, 225, 255];
+        if (dir === 'left' || dir === 'right') {
+          let sIdx = steps.findIndex(v => v >= lidarPwmLocal);
+          if (sIdx < 0) sIdx = 2;
+          sIdx = dir === 'right' ? Math.min(steps.length - 1, sIdx + 1) : Math.max(0, sIdx - 1);
+          lidarPwmLocal = steps[sIdx];
+          triggerToast(`JOY: RADA PWM=${lidarPwmLocal}`);
+          sendLcdHwCmd(`lidar_pwm=${lidarPwmLocal}`);
+        } else if (dir === 'up') {
+          camUnderwater = !camUnderwater;
+          triggerToast(camUnderwater ? 'CAM: DUOI NUOC WB' : 'CAM: MAT NUOC WB');
+          sendLcdHwCmd(`cam_wb=${camUnderwater ? 1 : 0}`);
+        } else if (dir === 'down') {
+          camAutoFlash = !camAutoFlash;
+          triggerToast(camAutoFlash ? 'CAM: AUTO FLASH ON' : 'CAM: AUTO FLASH OFF');
+          sendLcdHwCmd(`cam_af=${camAutoFlash ? 1 : 0}`);
+        }
+        return;
+      }
+      if (currentPage === 3) {
+        lcd3dYaw = (lcd3dYaw + (dir === 'left' ? -15 : (dir === 'right' ? 15 : 0)) + 360) % 360;
+      }
+    }
+
+    canvas.addEventListener('click', (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = ((ev.clientX - rect.left) / (rect.width || 1)) * 240;
+      const y = ((ev.clientY - rect.top) / (rect.height || 1)) * 320;
+      if (y >= 20 && y <= 37) {
+        const p = Math.floor((x - 4) / 29);
+        if (p >= 0 && p < 8) setPage(p, true);
+        return;
+      }
+      if (currentPage === 6 && x >= 12 && x <= 220 && y >= 58 && y <= 198) {
+        const row = Math.floor((y - 58) / 20);
+        const target = menuScroll + row;
+        if (target >= 0 && target < MENU_24.length) {
+          if (target === menuIdx) executeMenuAction(menuIdx);
+          else menuIdx = target;
+        }
+      }
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (currentPage === 6 || currentPage === 7) {
+        if (ev.key === 'ArrowUp') { ev.preventDefault(); handleJoyMove('up'); }
+        else if (ev.key === 'ArrowDown') { ev.preventDefault(); handleJoyMove('down'); }
+        else if (ev.key === 'ArrowLeft') { ev.preventDefault(); handleJoyMove('left'); }
+        else if (ev.key === 'ArrowRight') { ev.preventDefault(); handleJoyMove('right'); }
+        else if (ev.key === 'Enter') { ev.preventDefault(); handleJswPress(); }
+      }
+    });
+
+    function switchTab(name) {
+      document.getElementById('tabBtnSync').classList.toggle('active', name === 'sync');
+      document.getElementById('tabBtnCode').classList.toggle('active', name === 'code');
+      document.getElementById('tabSync').classList.toggle('active', name === 'sync');
+      document.getElementById('tabCode').classList.toggle('active', name === 'code');
+      if (name === 'code' && codeFiles.length === 0) loadLcdSourceCode();
+    }
+
+    let isStaticCloud = false;
+    let cloudTick = 0;
+    let demoTimer = null;
+
+    function resetOfflineTele() {
+      tele = {
+        ...tele,
+        seq: 0, online: false, age: 0, rssi: -120, snr: 0, bat: 0, amp: 0,
+        ph: 0, tds: 0, ntu: 0, temp: 0, do: 0, ec: 0, depth: 0.3, depth_m: 0.3,
+        wqi: 0, vn_wqi: 0, vn_wqi_grade: '--', qcvn_label: 'CHƯA KẾT NỐI', quality_flag: 'OFFLINE',
+        strat_risk: 'CHUA_DO', strat_delta_t: 0, strat_delta_do: 0, flood_level: 'BINH_THUONG',
+        is_demo: false, demo_scenario: 'off', demo_banner: '', prf: { s: {}, m: {}, b: {} }
+      };
+      updateSyncPanel(tele);
+    }
+
+    function buildClientDemoSample(sc, tick) {
+      const scenario = (sc && sc !== 'off') ? sc : 'song_may_turnover';
+      const w = Math.sin(tick * 0.45);
+      if (scenario === 'healthy_pond') {
+        const ph = +(7.25 + 0.08 * w).toFixed(2);
+        const tds = Math.round(235 + 10 * Math.cos(tick * 0.3));
+        const ntu = +(6.5 + 1.5 * Math.abs(w)).toFixed(1);
+        const temp = +(28.4 + 0.2 * w).toFixed(1);
+        return {
+          seq: tick + 1, online: true, is_demo: true, demo_scenario: scenario,
+          demo_banner: 'CHẾ ĐỘ WEB CÔNG KHAI (CLOUD DEMO: AO NUÔI KHỎE — MÔ PHỎNG KHKT)',
+          link_tier: 'DEMO_SIM', link_mode: 'CLOUD/DEMO', rssi: -64, bat: 12.25, batpct: 87, amp: 1.85,
+          ph, tds, ec: tds * 2, ntu, temp, do: 6.95, depth_m: 1.0,
+          wqi: 89, vn_wqi: 89, vn_wqi_grade: 'Tốt', quality_flag: 'GOOD',
+          qcvn_label: 'MỨC A2: ĐẠT CHUẨN NUÔI THỦY SẢN',
+          strat_risk: 'BINH_THUONG', strat_delta_t: 0.4, strat_delta_do: 1.2,
+          flood_level: 'BINH_THUONG', roll: +(1.1 * w).toFixed(1), pitch: +(-0.6 * w).toFixed(1),
+          hdg: (120 + tick * 3) % 360, lat: 10.97425, lng: 106.99248, hwm: 16383, mot_l: 32, mot_r: 34,
+          ct1: 0, ct2: 1, gear: 1, lidar_cm: 240, obs_avoid: true,
+          prf: {
+            s: { v: true, ph: +(ph + 0.1).toFixed(2), tds, ntu, t: +(temp + 0.2).toFixed(1), do: 6.95 },
+            m: { v: true, ph, tds, ntu, t: temp, do: 6.35 },
+            b: { v: true, ph: +(ph - 0.1).toFixed(2), tds, ntu, t: +(temp - 0.2).toFixed(1), do: 5.75 }
+          }
+        };
+      }
+      if (scenario === 'urban_canal_flood') {
+        const ph = +(6.25 + 0.08 * w).toFixed(2);
+        const tds = Math.round(690 + 25 * w);
+        const ntu = +(132 + 12 * Math.abs(w)).toFixed(1);
+        const temp = +(26.8 + 0.2 * w).toFixed(1);
+        return {
+          seq: tick + 1, online: true, is_demo: true, demo_scenario: scenario,
+          demo_banner: 'CHẾ ĐỘ WEB CÔNG KHAI (CLOUD DEMO: LŨ & ĐỤC KÊNH ĐÔ THỊ)',
+          link_tier: 'DEMO_SIM', link_mode: 'CLOUD/DEMO', rssi: -74, bat: 12.02, batpct: 79, amp: 3.10,
+          ph, tds, ec: tds * 2, ntu, temp, do: 4.30, depth_m: 1.43,
+          wqi: 38, vn_wqi: 38, vn_wqi_grade: 'Kém', quality_flag: 'NOISY',
+          qcvn_label: 'MỨC D: Ô NHIỄM NẶNG (Nước chảy tràn!)',
+          strat_risk: 'CANH_BAO', strat_delta_t: 1.4, strat_delta_do: 1.6,
+          flood_level: 'NGUY_HIEM_NGAP', roll: +(3.2 * w).toFixed(1), pitch: +(-1.8 * w).toFixed(1),
+          hdg: (145 + tick * 2) % 360, lat: 10.97455, lng: 106.99290, hwm: 16383, mot_l: 58, mot_r: 55,
+          ct1: 0, ct2: 0, gear: 2, lidar_cm: 95, obs_avoid: true,
+          prf: {
+            s: { v: true, ph: +(ph + 0.1).toFixed(2), tds, ntu, t: +(temp + 0.7).toFixed(1), do: 4.30 },
+            m: { v: true, ph, tds, ntu, t: temp, do: 3.60 },
+            b: { v: true, ph: +(ph - 0.2).toFixed(2), tds, ntu, t: +(temp - 0.7).toFixed(1), do: 2.70 }
+          }
+        };
+      }
+      const ph = +(6.80 + 0.05 * w).toFixed(2);
+      const tds = Math.round(405 + 12 * w);
+      const ntu = +(38.0 + 3.0 * Math.abs(w)).toFixed(1);
+      const temp = +(27.8 + 0.15 * w).toFixed(1);
+      return {
+        seq: tick + 1, online: true, is_demo: true, demo_scenario: scenario,
+        demo_banner: 'CHẾ ĐỘ WEB CÔNG KHAI (CLOUD DEMO: ĐẢO NƯỚC SÔNG MÂY)',
+        link_tier: 'DEMO_SIM', link_mode: 'CLOUD/DEMO', rssi: -68, bat: 12.00, batpct: 78, amp: 2.20,
+        ph, tds, ec: tds * 2, ntu, temp, do: 2.15, depth_m: 1.80,
+        wqi: 63, vn_wqi: 63, vn_wqi_grade: 'Trung bình', quality_flag: 'GOOD',
+        qcvn_label: 'MỨC D: Ô NHIỄM NẶNG (Thiếu Oxy Đáy!)',
+        strat_risk: 'NGUY_HIEM', strat_delta_t: 2.7, strat_delta_do: 3.8,
+        flood_level: 'BINH_THUONG', roll: +(1.2 * w).toFixed(1), pitch: +(-0.8 * w).toFixed(1),
+        hdg: (124 + tick * 4) % 360, lat: 10.97420, lng: 106.99335, hwm: 16383, mot_l: 28, mot_r: 32,
+        ct1: 1, ct2: 0, gear: 1, lidar_cm: 185, obs_avoid: true,
+        prf: {
+          s: { v: true, ph: +(ph + 0.15).toFixed(2), tds, ntu, t: 29.2, do: 5.90 },
+          m: { v: true, ph, tds, ntu, t: 28.0, do: 3.80 },
+          b: { v: true, ph: +(ph - 0.25).toFixed(2), tds, ntu, t: 26.5, do: 2.15 }
+        }
+      };
+    }
+
+    async function setScenarioPreview(sc) {
+      demoPreviewScenario = sc;
+      document.querySelectorAll('[data-scenario]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.scenario === sc);
+      });
+      if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+      if (sc === 'off') {
+        replayOverride = null;
+        histPh = [];
+        histTemp = [];
+        histTds = [];
+      }
+      if (isStaticCloud) {
+        if (sc === 'off') {
+          setSyncPillVisual('⛔ CHƯA KẾT NỐI PHẦN CỨNG', 'offline');
+          resetOfflineTele();
+          pollStaticCloudTelemetry();
+        } else {
+          setSyncPillVisual(`🧪 DEMO: ${sc.toUpperCase()}`, 'demo');
+          ingestSample(buildClientDemoSample(sc, ++cloudTick));
+          demoTimer = setInterval(() => {
+            if (demoPreviewScenario !== 'off') {
+              ingestSample(buildClientDemoSample(demoPreviewScenario, ++cloudTick));
+            }
+          }, 1200);
+        }
+        return;
+      }
+      const tok = (window.UsvCore && typeof window.UsvCore.getGcsToken === 'function' ? window.UsvCore.getGcsToken() : '') || sessionStorage.getItem('gcs_token') || localStorage.getItem('usv_gcs_token') || '';
+      if (tok) {
+        try {
+          const dRes = await fetch('/api/demo_showcase', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-GCS-Token': tok },
+            body: JSON.stringify({ scenario: sc })
+          });
+          if (dRes.status === 401 || dRes.status === 403) {
+            triggerToast('401/403: X-GCS-Token khong hop le cho Demo Server');
+          }
+        } catch (_) {}
+      }
+      const url = sc === 'off' ? '/api/telemetry' : `/api/telemetry?demo=1&scenario=${encodeURIComponent(sc)}`;
+      try {
+        const res = await fetch(url);
+        if (res.status === 401 || res.status === 403) {
+          triggerToast('401/403: Khong co quyen truy cap Telemetry/Demo');
+          return;
+        }
+        if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+          const j = await res.json();
+          ingestSample(j);
+          setSyncPillVisual(j.is_demo ? `🧪 DEMO: ${sc.toUpperCase()}` : (j.online ? '● ĐÃ KẾT NỐI PHAO' : '⛔ CHƯA KẾT NỐI PHẦN CỨNG'), j.is_demo ? 'demo' : (j.online ? 'live' : 'offline'));
+        }
+      } catch (_) {}
+    }
+
+    async function loadLcdSourceCode() {
+      for (const endpoint of ['/api/lcd_code', '/lcd_code_bundle.json']) {
+        try {
+          const res = await fetch(endpoint);
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (!res.ok || !ct.includes('application/json')) continue;
+          const data = await res.json();
+          if (data && data.ok && Array.isArray(data.files)) {
+            codeFiles = data.files;
+            selectCodeFile(0);
+            return;
+          }
+        } catch (_) {}
+      }
+      document.getElementById('codePre').textContent = 'Không tải được mã nguồn màn hình LCD.';
+    }
+
+    function selectCodeFile(idx) {
+      activeCodeIdx = idx;
+      document.getElementById('btnFileCpp').classList.toggle('active', idx === 0);
+      document.getElementById('btnFileHeader').classList.toggle('active', idx === 1);
+      renderCodeView();
+    }
+
+    function renderCodeView() {
+      const f = codeFiles[activeCodeIdx];
+      if (!f) return;
+      const q = (document.getElementById('codeSearch').value || '').trim().toLowerCase();
+      document.getElementById('codeMeta').textContent = `${f.path} — ${f.lines} dòng C++`;
+      const lines = f.content.split('\n');
+      const formatted = lines.map((line, i) => `${String(i + 1).padStart(4, ' ')} | ${line}`);
+      const filtered = q ? formatted.filter(l => l.toLowerCase().includes(q)) : formatted;
+      document.getElementById('codePre').textContent = filtered.join('\n');
+    }
+
+    function jumpCode(sym) {
+      document.getElementById('codeSearch').value = '';
+      selectCodeFile(0);
+      const f = codeFiles[0];
+      if (!f) return;
+      const idx = f.content.split('\n').findIndex(l => l.includes(sym));
+      const pre = document.getElementById('codePre');
+      if (idx >= 0) {
+        const total = Math.max(1, f.lines);
+        pre.scrollTop = Math.max(0, (idx / total) * pre.scrollHeight - 40);
+      }
+    }
+
+    async function copyCurrentCode() {
+      const f = codeFiles[activeCodeIdx];
+      if (!f) return;
+      try {
+        await navigator.clipboard.writeText(f.content);
+        triggerToast('DA COPY CODE MAN HINH TFT');
+      } catch (_) {}
+    }
+
+    async function applyQuickWifi() {
+      const ssid = (document.getElementById('wifiSsidIn').value || '').replace(/[,|~*:\r\n]/g, '').trim();
+      const pass = (document.getElementById('wifiPassIn').value || '').replace(/[,|~*:\r\n]/g, '');
+      const hint = document.getElementById('wifiSetupHint');
+      if (!ssid) {
+        hint.style.color = '#ff8596';
+        hint.textContent = 'Vui lòng nhập tên Wi-Fi 2.4GHz trước.';
+        return;
+      }
+      const cmdStr = `WIFI_SET:${ssid},${pass}`;
+      if (!isStaticCloud && hasLocalApi) {
+        const tok = (window.UsvCore && typeof window.UsvCore.getGcsToken === 'function' ? window.UsvCore.getGcsToken() : '') || sessionStorage.getItem('gcs_token') || localStorage.getItem('usv_gcs_token') || '';
+        if (tok) {
+          try {
+            const res = await fetch('/api/cmd', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-GCS-Token': tok },
+              body: JSON.stringify({ cmd: cmdStr })
+            });
+            if (res.status === 401 || res.status === 403) {
+              hint.style.color = '#ff8596';
+              hint.textContent = 'Lỗi 401/403: Thiếu hoặc sai X-GCS-Token quản trị để gửi lệnh Wi-Fi xuống Trạm Bờ.';
+              triggerToast('401/403: CAN TOKEN GCS');
+              return;
+            }
+            if (res.ok) {
+              hint.style.color = '#2aee92';
+              hint.textContent = `Đã gửi lệnh Wi-Fi xuống Trạm Bờ & đồng bộ sang Phao S3 (${ssid}).`;
+              return;
+            }
+          } catch (_) {}
+        }
+      }
+      try { await navigator.clipboard.writeText(cmdStr); } catch (_) {}
+      hint.style.color = '#00e8c6';
+      hint.textContent = `Đã copy lệnh Serial (115200 baud cho COM9/COM14): WIFI_SET:${ssid},***`;
+    }
+
+    async function pollStaticCloudTelemetry() {
+      if (!isStaticCloud || demoPreviewScenario !== 'off' || !window.UsvCore) return;
+      try {
+        const gasUrl = window.UsvCore.GAS_DEFAULT_URL;
+        const json = await window.UsvCore.safeFetchJson(`${gasUrl}?mode=status&_t=${Date.now()}`, { method: 'GET' }, 6500);
+        const norm = window.UsvCore.normalizeTelemetry(json);
+        if (norm && norm.online && !norm.stale) {
+          ingestSample({
+            ...norm,
+            vn_wqi: norm.wqi ?? 0,
+            vn_wqi_grade: norm.qcvn || '--',
+            qcvn_label: norm.qcvn || '--',
+            depth_m: norm.dep ?? 0.3,
+            hdg: norm.hdg ?? 0,
+            is_demo: false,
+            link_mode: norm.src || 'CLOUD'
+          });
+          setSyncPillVisual(`● CLOUD ONLINE (${norm.src || 'WI-FI/4G'})`, 'live');
+          return;
+        }
+      } catch (_) {}
+      if (demoPreviewScenario === 'off') {
+        setSyncPillVisual('⛔ CHƯA KẾT NỐI PHẦN CỨNG', 'offline');
+        resetOfflineTele();
+      }
+    }
+
+    window.addEventListener('chemstation:replay_frame', (ev) => {
+      if (ev && ev.detail) {
+        replayOverride = ev.detail;
+        updateSyncPanel({ ...tele, ...replayOverride, is_demo: true });
+      }
+    });
+
+    async function pollLidarAndPoll() {
+      if (!hasLocalApi || document.hidden) return;
+      try {
+        const [rl, rd, rp] = await Promise.all([
+          fetch('/api/lidar_scan').then(r => r.ok ? r.json() : null).catch(() => null),
+          fetch('/api/diag').then(r => r.ok ? r.json() : null).catch(() => null),
+          fetch('/api/pollution_map?metric=composite').then(r => r.ok ? r.json() : null).catch(() => null)
+        ]);
+        if (rl) lidarSnap = rl;
+        if (rd) diagSnap = rd;
+        if (rp) pollMapSnap = rp;
+      } catch (_) {}
+    }
+
+    function connectLcdSse() {
+      if (!hasLocalApi) return;
+      if (lcdSse) { lcdSse.close(); lcdSse = null; }
+      const es = new EventSource('/api/stream');
+      lcdSse = es;
+      es.onmessage = (ev) => {
+        if (demoPreviewScenario !== 'off') return;
+        try {
+          const parsed = JSON.parse(ev.data);
+          ingestSample(parsed);
+          if (parsed.is_demo) setSyncPillVisual(`🧪 DEMO: ${String(parsed.demo_scenario || '').toUpperCase()}`, 'demo');
+          else if (parsed.online) setSyncPillVisual('● SSE 10Hz ĐÃ KẾT NỐI PHAO', 'live');
+          else setSyncPillVisual('⛔ CHƯA KẾT NỐI PHẦN CỨNG', 'offline');
+        } catch (_) {}
+      };
+      es.onerror = () => {
+        setSyncPillVisual('⛔ MẤT KẾT NỐI SERVER', 'offline');
+      };
+    }
+
+    function stopLcdTimers() {
+      if (tftRafId) { cancelAnimationFrame(tftRafId); tftRafId = 0; }
+      if (serverCamTimer) { clearInterval(serverCamTimer); serverCamTimer = null; }
+      if (lidarPollTimer) { clearInterval(lidarPollTimer); lidarPollTimer = null; }
+      if (staticCloudTimer) { clearInterval(staticCloudTimer); staticCloudTimer = null; }
+      if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+      if (lcdSse) { lcdSse.close(); lcdSse = null; }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopLcdTimers();
+      } else {
+        if (!tftRafId) tftRafId = requestAnimationFrame(renderTftFrame);
+        if (hasLocalApi) {
+          pollServerAndCam(false);
+          pollLidarAndPoll();
+          if (!serverCamTimer) serverCamTimer = setInterval(() => pollServerAndCam(false), 3000);
+          if (!lidarPollTimer) lidarPollTimer = setInterval(pollLidarAndPoll, 1200);
+          if (!lcdSse) connectLcdSse();
+        } else if (isStaticCloud) {
+          pollStaticCloudTelemetry();
+          if (!staticCloudTimer) staticCloudTimer = setInterval(pollStaticCloudTelemetry, 5000);
+        }
+      }
+    });
+
+    window.addEventListener('pagehide', stopLcdTimers);
+
+    (async function init() {
+      if (!document.hidden) tftRafId = requestAnimationFrame(renderTftFrame);
+      try {
+        const res = await fetch('/api/telemetry');
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && ct.includes('application/json')) {
+          hasLocalApi = true;
+          ingestSample(await res.json());
+        }
+      } catch (_) {}
+
+      if (hasLocalApi) {
+        pollServerAndCam(false);
+        pollLidarAndPoll();
+        if (!document.hidden) {
+          serverCamTimer = setInterval(() => pollServerAndCam(false), 3000);
+          lidarPollTimer = setInterval(pollLidarAndPoll, 1200);
+          connectLcdSse();
+        }
+      } else {
+        isStaticCloud = true;
+        demoPreviewScenario = 'off';
+        setSyncPillVisual('⛔ CHƯA KẾT NỐI PHẦN CỨNG', 'offline');
+        resetOfflineTele();
+        pollStaticCloudTelemetry();
+        if (!document.hidden) {
+          staticCloudTimer = setInterval(pollStaticCloudTelemetry, 5000);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -181,7 +181,8 @@ enum WinchCmdCode : int {
   WINCH_CMD_SIM4G_TURBO        = 38, // Bật/Tắt tăng tốc song song SIM 4G LTE Turbo (m=1: Bật, 0: Tắt)
   WINCH_CMD_WIFI_LINK_MODE     = 39, // Chế độ Tri-Link (m=0: Auto Wi-Fi/LoRa/4G, 1: Ưu tiên Wi-Fi, 2: Chỉ LoRa/4G)
   WINCH_CMD_REVERSE_DEBRIS     = 40, // Đảo chiều chân vịt gỡ rác/rong rêu không chặn (Non-blocking FSM)
-  WINCH_CMD_BINARY_TELE_MODE   = 41  // Giao thức LoRa nhị phân <90B (m=0: CSV, 1: Song song Dual, 2: Binary ưu tiên)
+  WINCH_CMD_BINARY_TELE_MODE   = 41, // Giao thức LoRa nhị phân <90B (m=0: CSV, 1: Song song Dual, 2: Binary ưu tiên)
+  WINCH_CMD_LIDAR_PWM          = 42  // Chỉnh tốc độ quay Radar LiDAR YDS2MD-3-1 (m = 0..255 PWM)
 };
 
 enum ActiveLinkTier : uint8_t {
@@ -289,24 +290,36 @@ enum SystemFlags2 : uint16_t {
 #define MLX90640_I2C_ADDR     0x33 // Camera nhiệt IR Array 32x24 MLX90640 (tùy chọn I2C)
 
 
-// Bitmask 14 linh kiện phần cứng độc lập trên Phao ESP32-S3 (Tuyệt đối không gộp ảo!)
+// Bitmask 16 linh kiện phần cứng độc lập trên Phao ESP32-S3 (Tuyệt đối không gộp ảo!)
 enum HardwareHealthBits : uint16_t {
   HW_OK_DS18B20 = (1U << 0),  // 0x0001: Cảm biến nhiệt độ nước DS18B20 (GPIO 6)
-  HW_OK_PH      = (1U << 1),  // 0x0002: Cảm biến độ pH (GPIO 7)
-  HW_OK_TDS     = (1U << 2),  // 0x0004: Cảm biến tổng khoáng TDS (GPIO 4)
-  HW_OK_NTU     = (1U << 3),  // 0x0008: Cảm biến độ đục NTU (GPIO 5)
-  HW_OK_ACS712  = (1U << 4),  // 0x0010: Cảm biến dòng điện ACS712 20A (GPIO 8)
+  HW_OK_PH      = (1U << 1),  // 0x0002: Cảm biến độ pH (GPIO 7 / ADS1115 AIN0)
+  HW_OK_TDS     = (1U << 2),  // 0x0004: Cảm biến tổng khoáng TDS (GPIO 4 / ADS1115 AIN1)
+  HW_OK_NTU     = (1U << 3),  // 0x0008: Cảm biến độ đục NTU (GPIO 5 / ADS1115 AIN2)
+  HW_OK_ACS712  = (1U << 4),  // 0x0010: Cảm biến dòng điện ACS712 20A (GPIO 8 / ADS1115 AIN3)
   HW_OK_BAT3S   = (1U << 5),  // 0x0020: Mạch đo áp Pin 3S (GPIO 3)
   HW_OK_MPU6050 = (1U << 6),  // 0x0040: Cảm biến góc nghiêng 6 trục MPU6050 (I2C 0x68)
   HW_OK_GY271   = (1U << 7),  // 0x0080: La bàn số GY-271 / QMC5883L (I2C 0x0D)
   HW_OK_LORA    = (1U << 8),  // 0x0100: Module thu phát LoRa Ra-02 433MHz (SPI NSS=15)
   HW_OK_SIM4G   = (1U << 9),  // 0x0200: Module 4G LTE SIM A7680C (UART2 GPIO 41/42)
   HW_OK_GPS     = (1U << 10), // 0x0400: Module định vị vệ tinh GPS NEO-6M (UART1 GPIO 17/18)
-  HW_OK_DIST    = (1U << 11), // 0x0800: Cảm biến khoảng cách (3x HC-SR04 TRIG=35 ECHO=36/37/47 hoặc VL53L0X I2C 0x29)
+  HW_OK_DIST    = (1U << 11), // 0x0800: Cảm biến siêu âm chống nước JSN-SR04T & HC-SR04 #2
   HW_OK_SOLAR   = (1U << 12), // 0x1000: Mạch chuyển đổi Pin Mặt Trời (INA219 0x40 / Dòng nạp)
-  HW_OK_BOOST   = (1U << 13)  // 0x2000: Mạch Tăng Áp DC-DC (INA219 0x41 / ADC)
+  HW_OK_BOOST   = (1U << 13), // 0x2000: Mạch Tăng Áp DC-DC (INA219 0x41 / ADC)
+  HW_OK_DHT11   = (1U << 14), // 0x4000: Cảm biến nhiệt/ẩm không khí & khoang IP67 DHT11 (GPIO 48)
+  HW_OK_LIDAR   = (1U << 15)  // 0x8000: Radar LiDAR 360° YDS2MD-3-1 / TFmini-Plus / VL53L0X
 };
-#define HW_TOTAL_COMPONENTS 14
+#define HW_TOTAL_COMPONENTS 16
+
+enum EnvDiagFlags : uint8_t {
+  ENV_FLAG_DHT_OK        = 0x01,
+  ENV_FLAG_HCSR04_OK     = 0x02,
+  ENV_FLAG_SONAR_F_OK    = 0x04,
+  ENV_FLAG_LIDAR_OK      = 0x08,
+  ENV_FLAG_ADS1115_OK    = 0x10,
+  ENV_FLAG_CONDENSATION  = 0x20,
+  ENV_FLAG_REAR_OBS_STOP = 0x40
+};
 
 // Cờ chẩn đoán trạng thái bo mạch ESP32-S3 truyền trong trường #45
 enum UsvBoardDiagFlags : uint8_t {
@@ -689,6 +702,47 @@ inline float calcSalinityPpt(float tdsPpm) {
   return max(0.0f, tdsPpm * 0.001f);
 }
 
+// =========================================================================
+// 3B. VẬT LÝ MÔI TRƯỜNG KHÔNG KHÍ (DHT11): ĐIỂM SƯƠNG, CHỈ SỐ NÓNG & TỐC ĐỘ ÂM
+// =========================================================================
+inline float calcDewPointC(float tempC, float rhPct) {
+  if (!isfinite(tempC) || !isfinite(rhPct) || rhPct < 5.0f || rhPct > 100.0f || tempC < -20.0f || tempC > 70.0f) {
+    return 0.0f;
+  }
+  const float a = 17.625f;
+  const float b = 243.04f;
+  float alpha = logf(rhPct / 100.0f) + (a * tempC) / (b + tempC);
+  float denom = a - alpha;
+  if (fabsf(denom) < 1e-4f) return tempC;
+  return (b * alpha) / denom;
+}
+
+inline float calcHeatIndexC(float tempC, float rhPct) {
+  if (!isfinite(tempC) || !isfinite(rhPct) || rhPct <= 0.0f) return 0.0f;
+  if (tempC < 27.0f || rhPct < 40.0f) return tempC;
+  float hi = -8.78469475556f
+             + 1.61139411f * tempC
+             + 2.33854883889f * rhPct
+             - 0.14611605f * tempC * rhPct
+             - 0.012308094f * tempC * tempC
+             - 0.0164248277778f * rhPct * rhPct
+             + 0.002211732f * tempC * tempC * rhPct
+             + 0.00072546f * tempC * rhPct * rhPct
+             - 0.000003582f * tempC * tempC * rhPct * rhPct;
+  return isfinite(hi) ? hi : tempC;
+}
+
+inline float calcAirSoundSpeedCmPerUs(float airTempC, float airHumPct) {
+  float t  = (isfinite(airTempC) && airTempC >= -10.0f && airTempC <= 60.0f) ? airTempC : 28.0f;
+  float rh = (isfinite(airHumPct) && airHumPct >= 0.0f && airHumPct <= 100.0f) ? airHumPct : 60.0f;
+  return (331.3f + 0.606f * t + 0.0124f * rh) * 0.0001f;
+}
+
+inline bool isHullCondensationRisk(float airTempC, float airHumPct, float dewPointC) {
+  if (!isfinite(airTempC) || !isfinite(airHumPct) || airHumPct <= 0.0f) return false;
+  return (airHumPct >= 82.0f) || ((airTempC - dewPointC) <= 2.5f);
+}
+
 // Chỉ đánh giá vượt ngưỡng trên các cảm biến ĐÃ CẮM (Giá trị > 0)
 inline int evaluateWaterQuality(float ph, float tds, float ntu, float temp) {
   if ((ph > 0.1f && (ph < 5.5f || ph > 9.0f)) ||
@@ -1044,9 +1098,10 @@ struct PhElectrodeHealth {
 };
 
 inline PhElectrodeHealth diagnosePhElectrode(float v401, float v686, float v918, float tempC = 25.0f) {
-  float ideal = calcNernstSlopeMvPerPh(tempC);
   float spanMv = fabsf(v401 - v918);
   float obsSlope = spanMv / 5.17f; // 9.18 - 4.01 = 5.17 pH units
+  float gainScale = (obsSlope > 90.0f) ? 3.0426f : 1.0f; // PH-4502C op-amp ~3.0426x (~180 mV/pH) vs raw 59.16 mV/pH
+  float ideal = calcNernstSlopeMvPerPh(tempC) * gainScale;
   float slopePct = constrain((obsSlope / max(40.0f, ideal)) * 100.0f, 0.0f, 130.0f);
   float offsetMv = v686 - 2500.0f; // Điểm trung tính chuẩn ~2500mV trên module PH-4502C
   bool warn = (slopePct < 85.0f || fabsf(offsetMv) > 55.0f);
@@ -1153,3 +1208,50 @@ inline bool verifyBinaryTelemetryV5(const UsvBinaryTelemetryV5 &pkt) {
   uint32_t expMac = chemHmac32((const char*)raw, offsetof(UsvBinaryTelemetryV5, hmac32));
   return expMac == pkt.hmac32;
 }
+
+// =========================================================================
+// 9. KHUNG HÌNH ESP32-CAM LIVE BGR565 + EDGE VISION AI CHO MÀN HÌNH TFT
+// =========================================================================
+#define CAM_TFT_W 108
+#define CAM_TFT_H 72
+
+enum CamAiClass : uint8_t {
+  CAM_AI_CLEAR      = 0,
+  CAM_AI_ALGAE      = 1,
+  CAM_AI_MUD        = 2,
+  CAM_AI_OIL_DEBRIS = 3,
+  CAM_AI_LOW_LIGHT  = 4,
+  CAM_AI_PERSON     = 5
+};
+
+inline const char* getCamAiClassLabel(uint8_t cls) {
+  switch (cls) {
+    case CAM_AI_ALGAE:      return "TAO NO HOA";
+    case CAM_AI_MUD:        return "DUC BUN";
+    case CAM_AI_OIL_DEBRIS: return "VANG DAU/RAC";
+    case CAM_AI_LOW_LIGHT:  return "THIEU SANG";
+    case CAM_AI_PERSON:     return "NGUOI (SAR)";
+    case CAM_AI_CLEAR:
+    default:                return "NUOC SACH";
+  }
+}
+
+#pragma pack(push, 1)
+struct CamTftFrameHdr {
+  uint8_t magic[4]; // 'C','A','M','5'
+  uint8_t w;
+  uint8_t h;
+  uint8_t algaePct;
+  uint8_t mudPct;
+  uint8_t oilPct;
+  uint8_t debrisPct;
+  uint8_t brightPct;
+  uint8_t aiClass;
+  uint8_t flashDuty;
+  uint8_t fpsX10;
+  uint8_t flags;    // bit0=underwater, bit1=autoFlash, bit2=anomaly, bit3=personDetected
+  uint8_t crc8;     // calcKeyedCRC8 tren 15 byte dau
+};
+#pragma pack(pop)
+
+static_assert(sizeof(CamTftFrameHdr) == 16, "CamTftFrameHdr must be exact 16 bytes");

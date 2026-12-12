@@ -23,7 +23,9 @@ import queue
 import re
 import secrets
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -34,9 +36,14 @@ import xml.sax.saxutils as saxutils
 import zlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
+import water_analytics_ai as wai
+import usv_cloud_db as cloud_db
+
 from usv_protocol import (
+    CAM_AI_LABELS,
     FW_VERSION,
     HW_NAMES,
+    WINCH_CMD_MAX,
     append_csv_row,
     atomic_write_json,
     calc_battery_cell_count,
@@ -48,6 +55,7 @@ from usv_protocol import (
     evaluate_qcvn_status,
     evaluate_stratification_anomaly,
     load_or_create_local_admin_token,
+    _CSV_LOCK,
     safe_float,
     safe_int,
     sanitize_serial_line,
@@ -94,7 +102,11 @@ HEARTBEAT_PATH = os.path.join(DATA_DIR, "gcs_server_heartbeat.json")
 GCS_CFG_PATH = os.path.join(BASE_DIR, "gcs_local_config.json")
 CAM_CONFIG_FILE = os.path.join(BASE_DIR, "cam_config.json")
 BUOY_WIFI_CONFIG_PATH = os.path.join(DATA_DIR, "buoy_wifi_config.json")
+FIELD_NOTES_PATH = os.path.join(DATA_DIR, "field_notes.json")
+HMAC_SEQ_PATH = os.path.join(DATA_DIR, "hmac_seq.json")
 config_lock = threading.Lock()
+field_notes_lock = threading.Lock()
+showcase_sim = wai.ShowcaseSimulator()
 _server_start_mono = time.monotonic()
 
 MAX_BODY_BYTES = 65536
@@ -107,6 +119,7 @@ LOGIN_FAIL_TTL_SEC = 300.0
 WAYPOINT_MAX_COUNT = 32
 SAR_DROP_COOLDOWN_SEC = 8.0
 CAM_STREAM_SEMAPHORE = threading.BoundedSemaphore(3)
+SSE_STREAM_SEMAPHORE = threading.BoundedSemaphore(12)
 
 _ALLOWED_CAM_PROXY_MIMES = frozenset({"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"})
 _ALLOWED_CAM_STREAM_MIMES = frozenset({"multipart/x-mixed-replace", "image/jpeg", "image/jpg", "image/png", "image/webp"})
@@ -129,8 +142,28 @@ _last_sar_drop_ts = 0.0
 _ai_cache_lock = threading.Lock()
 _ai_advice_cache = {"ts": 0.0, "key": None, "summary": "", "inflight": False}
 
+def _load_hmac_seq() -> int:
+    try:
+        if os.path.isfile(HMAC_SEQ_PATH):
+            with open(HMAC_SEQ_PATH, "r", encoding="utf-8") as f:
+                obj = json.load(f)
+            if isinstance(obj, dict):
+                return max(0, safe_int(obj.get("last_seq"), 0))
+    except Exception:
+        pass
+    return 0
+
+
+def _save_hmac_seq(seq_val: int) -> None:
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(HMAC_SEQ_PATH)), exist_ok=True)
+        atomic_write_json(HMAC_SEQ_PATH, {"last_seq": int(seq_val), "ts": round(time.time(), 2)})
+    except Exception:
+        pass
+
+
 _cmd_hmac_lock = threading.Lock()
-_cmd_last_seq = 0
+_cmd_last_seq = _load_hmac_seq()
 
 _geofence_lock = threading.Lock()
 _geofence_cfg = None
@@ -167,6 +200,7 @@ last_usv_rx_mono = 0.0
 wifi_buoy_udp_sock = None
 last_wifi_rx_ts = 0.0
 last_joy_state = {"thr": 0, "str": 0, "mot_l": 0, "mot_r": 0, "ts": 0}
+_joy_udp_seq = 0
 _buoy_wifi_cfg_cache = None
 
 latest_telemetry = {
@@ -215,6 +249,24 @@ latest_telemetry = {
     "dist_f": -1.0,
     "dist_l": -1.0,
     "dist_r": -1.0,
+    "sonar_f_cm": -1.0,
+    "sonar_ok": False,
+    "hcsr04_cm": -1.0,
+    "hcsr04_ok": False,
+    "rear_obs_stop": False,
+    "lidar_cm": -1.0,
+    "lidar_hz": 0.0,
+    "lidar_rpm": 0,
+    "air_temp": 0.0,
+    "air_hum": 0.0,
+    "dew_point": 0.0,
+    "heat_idx": 0.0,
+    "dht_ok": False,
+    "hull_cond_warn": False,
+    "sound_spd_ms": None,
+    "ads_mask": 0,
+    "ads_mv": [0.0, 0.0, 0.0, 0.0],
+    "ads_span_mv": [0.0, 0.0, 0.0, 0.0],
     "solv": 0.0,
     "bstv": 0.0,
     "solw": 0.0,
@@ -227,10 +279,25 @@ latest_telemetry = {
     "bat_mv": 0,
     "s3_heap": 0,
     "s3_bflags": 0,
+    "tft_page": 0,
     "gear": 1,
     "auto": False,
+    "obs_avoid": False,
+    "rth": False,
+    "anchor": False,
+    "cam_flash": False,
+    "tft_ms": 0,
+    "tft_max_ms": 0,
+    "lora_poll_us": 0,
+    "gcs_heap": 0,
+    "gcs_min_heap": 0,
+    "max_alloc_heap": 0,
+    "gcs_temp": None,
+    "pkt_drop": 0,
+    "lora_rec": 0,
+    "lora_lbt": 0,
     "stage": 0,
-    "age": 0,
+    "age": None,
     "crc_ok": 0,
     "crc_err": 0,
     "prf": {
@@ -239,7 +306,7 @@ latest_telemetry = {
         "b": {"v": False, "ph": 0.0, "tds": 0.0, "ntu": 0.0, "t": 0.0, "do": 0.0},
     },
     "sta": False,
-    "wifi": -55,
+    "wifi": None,
     "ip": "127.0.0.1",
     "fw": FW_VERSION,
     "proto": 3,
@@ -249,7 +316,10 @@ latest_telemetry = {
     "link_mode": "LORA/4G",
     "link_tier": "LORA_RF",
     "ho_cnt": 0,
-    "sim4g_trb": True,
+    "adr": True,
+    "lora_prof": 0,
+    "bin_mode": 2,
+    "sim4g_trb": None,
     "trilink": 0,
     "discord_ok": 0,
     "discord_last_status": 0,
@@ -258,9 +328,26 @@ latest_telemetry = {
     "wifi_rx_age_s": None,
     "dr_active": False,
     "has_thermal": False,
-    "ph_slope_pct": 100,
+    "ph_slope_pct": None,
     "thermal_max_c": 0.0,
+    "lidar_pwm": 180,
     "geofence_violated": False,
+    "cam_ai": {
+        "ok": False,
+        "class_id": 0,
+        "label": "CHUA_CO",
+        "algae_pct": 0,
+        "mud_pct": 0,
+        "oil_pct": 0,
+        "debris_pct": 0,
+        "bright_pct": 0,
+        "person_pct": 0,
+        "person_detected": False,
+        "person_box": [0, 0, 0, 0],
+        "infer_ms": 0,
+        "model_ver": "",
+        "anomaly": False,
+    },
     "vision": {
         "people_count": 0,
         "objects": [],
@@ -359,6 +446,33 @@ def enqueue_serial_cmd(line: str) -> bool:
         return False
 
 
+def enqueue_priority_estop(cmd: str = "CMD:0,90,8") -> bool:
+    """Flush queued non-emergency commands and enqueue an immediate E-STOP command."""
+    clean = sanitize_serial_line(cmd) or "CMD:0,90,8"
+    while True:
+        try:
+            cmd_queue.get_nowait()
+        except queue.Empty:
+            break
+    return enqueue_serial_cmd(clean)
+
+
+_ALLOWED_RAW_CMD_PREFIXES = (
+    "CMD:", "PING:", "PAGE:", "GEAR:", "BTN:", "BTN_LONG:",
+    "CAL_JOY", "CAL_BAT:", "LORA_PWR:", "LORA_PROF:", "ADR:", "CPU:",
+    "WIFI_SET:", "PUSH", "PUSHPRF", "TFT_RECOVER", "MENU_EXEC:",
+    "CAM_FLASH:", "CAM_AUTOFLASH:", "CAM_WB:", "SCAN_ADC", "STAT",
+    "STATUS", "HMI:", "HMAC:", "WP:",
+)
+
+
+def _is_allowed_raw_cmd(cmd_str: str) -> bool:
+    if not cmd_str:
+        return False
+    up = cmd_str.strip().upper()
+    return any(up == p or up.startswith(p) for p in _ALLOWED_RAW_CMD_PREFIXES)
+
+
 def is_truthy(val) -> bool:
     """Parse boolean/numeric/string flag safely without treating '0' or 'false' as True."""
     if isinstance(val, bool):
@@ -401,14 +515,14 @@ def _is_allowed_origin(origin: str) -> bool:
 
 def load_gcs_config() -> dict:
     """Read gcs_local_config.json safely under config_lock (excludes admin_token)."""
-    cfg = {"url": GAS_DEFAULT_URL, "discord": "", "ssid": ""}
+    cfg = {"url": GAS_DEFAULT_URL, "discord": "", "ssid": "", "wifi_pass": ""}
     with config_lock:
         if os.path.exists(GCS_CFG_PATH):
             try:
                 with open(GCS_CFG_PATH, "r", encoding="utf-8") as cf:
                     loaded = json.load(cf)
                 if isinstance(loaded, dict):
-                    for k in ("url", "discord", "ssid"):
+                    for k in ("url", "discord", "ssid", "wifi_pass"):
                         if isinstance(loaded.get(k), str):
                             cfg[k] = loaded[k]
             except Exception:
@@ -840,10 +954,23 @@ def save_cam_config(cfg: dict) -> bool:
 _BUOY_HOST_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
 )
+_RFC1918_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_buoy_opener = urllib.request.build_opener(_NoRedirectHandler())
 
 
 def _is_valid_buoy_host(host: str) -> bool:
-    """Validate non-empty safe hostname or IP address for direct Wi-Fi buoy UDP target."""
+    """Validate RFC1918 IPv4 or .local mDNS hostname for direct Wi-Fi buoy UDP target."""
     if not isinstance(host, str):
         return False
     h = host.strip()
@@ -853,9 +980,38 @@ def _is_valid_buoy_host(host: str) -> bool:
         return False
     try:
         ip_obj = ipaddress.ip_address(h)
-        return not (ip_obj.is_unspecified or ip_obj.is_multicast)
+        if ip_obj.version == 6 and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if ip_obj.version != 4:
+            return False
+        if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+            return False
+        return any(ip_obj in net for net in _RFC1918_NETS)
     except ValueError:
-        return bool(_BUOY_HOST_RE.match(h))
+        low = h.lower().rstrip(".")
+        if low in ("localhost", "ip6-localhost") or low.endswith(".localhost"):
+            return False
+        if not low.endswith(".local"):
+            return False
+        if not _BUOY_HOST_RE.match(low):
+            return False
+        try:
+            infos = socket.getaddrinfo(low, 80, type=socket.SOCK_STREAM)
+            for info in infos:
+                resolved_ip = ipaddress.ip_address(info[4][0].split("%")[0])
+                if resolved_ip.version == 6 and resolved_ip.ipv4_mapped is not None:
+                    resolved_ip = resolved_ip.ipv4_mapped
+                if resolved_ip.version != 4 or not any(resolved_ip in net for net in _RFC1918_NETS):
+                    return False
+        except OSError:
+            pass
+        return True
+
+
+def _sanitize_wifi_field(val: str) -> str:
+    """Strip serial control chars and forbidden WIFI_SET delimiters (, | ~ * :)."""
+    cleaned = sanitize_serial_line(val)
+    return re.sub(r"[,|~*:]", "", cleaned)
 
 
 def load_buoy_wifi_config() -> dict:
@@ -938,7 +1094,7 @@ def build_telemetry_snapshot() -> dict:
         snap["age"] = age
         snap["online"] = age < 12.0
     else:
-        snap["age"] = 0
+        snap["age"] = None
         snap["online"] = wifi_online
     snap["mot_l"] = joy_snap["mot_l"]
     snap["mot_r"] = joy_snap["mot_r"]
@@ -954,15 +1110,22 @@ def build_telemetry_snapshot() -> dict:
 
 def send_joy_command(thr, steer, winch=None) -> dict:
     """Mix differential joystick thrust/steer and send via Wi-Fi UDP with LoRa Serial fallback."""
-    global last_joy_state
+    global last_joy_state, _joy_udp_seq
     thr_v = safe_int(thr, 0, -100, 100)
     str_v = safe_int(steer, 0, -100, 100)
-    w_v = safe_int(winch, 0, 0, 37) if winch is not None and str(winch).strip() != "" else 0
+    w_v = safe_int(winch, 0, 0, WINCH_CMD_MAX) if winch is not None and str(winch).strip() != "" else 0
+    if w_v in (1, 2, 3):
+        thr_v = 0
+        str_v = 0
     mot_l = max(-100, min(100, thr_v + str_v))
     mot_r = max(-100, min(100, thr_v - str_v))
     now_ts = time.time()
 
     with telemetry_lock:
+        if latest_telemetry.get("geofence_violated") and thr_v != 0:
+            bridge_log.warning("[GEOFENCE] Joy thrust active (%d,%d) while geofence violated", thr_v, str_v)
+        _joy_udp_seq = max(int(now_ts) & 0xFFFFFFFF, _joy_udp_seq + 1)
+        joy_seq = _joy_udp_seq
         last_joy_state = {
             "thr": thr_v,
             "str": str_v,
@@ -978,7 +1141,7 @@ def send_joy_command(thr, steer, winch=None) -> dict:
     cfg = load_buoy_wifi_config()
     wifi_sent = False
     if cfg.get("enabled") and cfg.get("buoy_ip"):
-        pkt = f"JOY:{thr_v},{str_v},{w_v}".encode("utf-8")
+        pkt = sign_hmac_command(f"JOY:{thr_v},{str_v},{w_v}", seq=joy_seq).encode("utf-8")
         target = (cfg["buoy_ip"], int(cfg["udp_port"]))
         if sock_ref is not None:
             try:
@@ -1045,13 +1208,14 @@ def init_history_cache_from_csv():
     if not os.path.exists(CSV_FILE_PATH):
         return
     try:
-        col_map = _read_csv_header_map(CSV_FILE_PATH)
-        file_size = os.path.getsize(CSV_FILE_PATH)
-        read_bytes = min(file_size, 180 * 1024)
-        with open(CSV_FILE_PATH, "rb") as f:
-            if file_size > read_bytes:
-                f.seek(file_size - read_bytes)
-            raw = f.read().decode("utf-8-sig", errors="replace")
+        with _CSV_LOCK:
+            col_map = _read_csv_header_map(CSV_FILE_PATH)
+            file_size = os.path.getsize(CSV_FILE_PATH)
+            read_bytes = min(file_size, 180 * 1024)
+            with open(CSV_FILE_PATH, "rb") as f:
+                if file_size > read_bytes:
+                    f.seek(file_size - read_bytes)
+                raw = f.read().decode("utf-8-sig", errors="replace")
         lines = [ln for ln in raw.splitlines() if ln.strip()]
         if file_size > read_bytes and lines:
             # Drop potentially partial first line after seek
@@ -1117,24 +1281,167 @@ def append_offline_csv(d: dict, port_name: str):
 
         hist_entry = {
             "time": now_str,
-            "seq": d["seq"],
-            "ph": d["ph"],
-            "do": d["do"],
-            "tds": d["tds"],
-            "ec": d["ec"],
-            "ntu": d["ntu"],
-            "temp": d["temp"],
-            "depth": d["dep"],
-            "amp": d["amp"],
-            "bat": d["bat"],
-            "lat": d["lat"],
-            "lng": d["lng"],
-            "wqi": d.get("wqi", 0),
+            "seq": safe_int(d.get("seq"), 0),
+            "ph": safe_float(d.get("ph"), 0.0),
+            "do": safe_float(d.get("do"), 0.0),
+            "tds": safe_float(d.get("tds"), 0.0),
+            "ec": safe_float(d.get("ec"), 0.0),
+            "ntu": safe_float(d.get("ntu"), 0.0),
+            "temp": safe_float(d.get("temp"), 0.0),
+            "depth": safe_float(d.get("dep", d.get("depth")), 0.0),
+            "amp": safe_float(d.get("amp"), 0.0),
+            "bat": safe_float(d.get("bat"), 0.0),
+            "lat": safe_float(d.get("lat"), 0.0),
+            "lng": safe_float(d.get("lng"), 0.0),
+            "wqi": safe_int(d.get("wqi"), 0),
         }
         with telemetry_lock:
             history_cache.append(hist_entry)
     except OSError as exc:
         bridge_log.debug("Lỗi ghi CSV: %s", exc)
+
+
+def load_field_notes() -> list:
+    """Load persisted field observation notes from JSON safely."""
+    with field_notes_lock:
+        if not os.path.exists(FIELD_NOTES_PATH):
+            return []
+        try:
+            with open(FIELD_NOTES_PATH, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, list):
+                return [wai.sanitize_field_note(x) for x in data[-200:]]
+        except Exception:
+            pass
+        return []
+
+
+def append_field_note(raw_note: dict) -> dict:
+    """Sanitize and atomically append a field observation note."""
+    clean = wai.sanitize_field_note(raw_note)
+    with field_notes_lock:
+        notes = []
+        if os.path.exists(FIELD_NOTES_PATH):
+            try:
+                with open(FIELD_NOTES_PATH, "r", encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, list):
+                    notes = loaded[-199:]
+            except Exception:
+                notes = []
+        notes.append(clean)
+        atomic_write_json(FIELD_NOTES_PATH, notes)
+    return clean
+
+
+def _get_analytics_context(query: dict = None, include_history: bool = True) -> tuple:
+    """Return (sample, history, is_demo, rain_mm_h, scenario) without mutating live storage."""
+    q = query or {}
+    demo_req = "demo" in q and is_truthy(q["demo"][0])
+    sc_req = (q.get("scenario", [""])[0] or "").strip().lower()
+    rain_override = safe_float(q.get("rain", [None])[0], None) if "rain" in q else None
+
+    if demo_req or showcase_sim.is_active():
+        if demo_req and sc_req in wai.VALID_SHOWCASE_SCENARIOS and sc_req != "off":
+            tmp_sim = wai.ShowcaseSimulator()
+            tmp_sim.set_scenario(sc_req, rain_mm_h=rain_override)
+            bundle = tmp_sim.generate_snapshot()
+        else:
+            bundle = showcase_sim.generate_snapshot()
+        rain = rain_override if rain_override is not None else bundle["rain_mm_h"]
+        rows_out = bundle["history"] if include_history else []
+        return bundle["sample"], rows_out, True, rain, bundle["sample"].get("scenario", showcase_sim.scenario)
+
+    snap = build_telemetry_snapshot()
+    if include_history:
+        with telemetry_lock:
+            rows = copy.deepcopy(list(history_cache))
+    else:
+        rows = []
+    rain = rain_override if rain_override is not None else 0.0
+    return snap, rows, False, rain, "off"
+
+
+def _compute_sync_analytics_fields(sample: dict, rows: list, rain_mm_h: float = 0.0) -> dict:
+    """Compute synchronized VN-WQI, QCVN 08, stratification, flood & anomaly metadata."""
+    ph = safe_float(sample.get("ph"), 0.0)
+    do_v = safe_float(sample.get("do"), 0.0)
+    ntu = safe_float(sample.get("ntu"), 0.0)
+    tds = safe_float(sample.get("tds"), 0.0)
+    temp = safe_float(sample.get("temp"), 25.0)
+    adf = safe_int(sample.get("adf"), 0)
+
+    vn_wqi_info = wai.calc_vn_wqi(ph, do_v, ntu, tds, temp)
+    qual = wai.classify_sample_quality(sample)
+    qcvn_label = wai.evaluate_qcvn_status(ph, tds, ntu, temp, do_v, adf=adf)
+
+    prf = sample.get("prf")
+    if not isinstance(prf, dict):
+        with telemetry_lock:
+            prf = copy.deepcopy(latest_telemetry.get("prf", {}))
+    strat = wai.analyze_stratification_risk(
+        prf.get("s", {}) if isinstance(prf, dict) else {},
+        prf.get("m", {}) if isinstance(prf, dict) else {},
+        prf.get("b", {}) if isinstance(prf, dict) else {},
+    )
+    flood = wai.evaluate_flood_risk(rows, rain_mm_h=rain_mm_h)
+    return {
+        "vn_wqi": vn_wqi_info.get("wqi", 0),
+        "vn_wqi_grade": vn_wqi_info.get("grade", ""),
+        "vn_wqi_color": vn_wqi_info.get("color", "#22d3ee"),
+        "quality_flag": qual.get("flag", "GOOD"),
+        "quality_score": qual.get("score", 100),
+        "qcvn_label": qcvn_label,
+        "strat_risk": strat.get("risk_level", "CHUA_DO"),
+        "strat_delta_t": strat.get("delta_t_surf_bot", 0.0),
+        "strat_delta_do": strat.get("delta_do_surf_bot", 0.0),
+        "flood_level": flood.get("level", "BINH_THUONG"),
+        "flood_score": flood.get("score", 0),
+        "sync_ts": round(time.time(), 2),
+    }
+
+
+def build_synced_telemetry_snapshot(query: dict = None, cached_sync: dict = None) -> dict:
+    """Return telemetry synchronized in RAM with active Showcase/Demo & analytics metadata."""
+    sample, rows, is_demo, rain_mm_h, scenario = _get_analytics_context(query, include_history=(cached_sync is None))
+    snap = sample if (not is_demo and isinstance(sample, dict)) else build_telemetry_snapshot()
+
+    if is_demo and isinstance(sample, dict):
+        demo_keys = (
+            "seq", "lat", "lng", "ph", "tds", "ntu", "temp", "do", "ec",
+            "bat", "amp", "depth", "level_cm", "wqi", "adf", "hwm", "prf",
+        )
+        for k in demo_keys:
+            if k in sample and sample[k] is not None:
+                snap[k] = copy.deepcopy(sample[k])
+        if "depth" in sample and sample["depth"] is not None:
+            snap["depth_m"] = sample["depth"]
+        snap["online"] = True
+        snap["link_tier"] = snap.get("link_tier") or "DEMO_SIM"
+        snap["link_mode"] = f"DEMO/{scenario.upper()}"
+        snap["rssi"] = safe_int(sample.get("rssi"), -68)
+        snap["snr"] = safe_float(sample.get("snr"), 8.5)
+        snap["roll"] = safe_float(sample.get("roll"), 1.2)
+        snap["pitch"] = safe_float(sample.get("pitch"), -0.8)
+        snap["hdg"] = safe_float(sample.get("hdg"), 124.0)
+        snap["mot_l"] = safe_int(sample.get("mot_l"), 28)
+        snap["mot_r"] = safe_int(sample.get("mot_r"), 32)
+        snap["is_demo"] = True
+        snap["demo_scenario"] = scenario
+        snap["demo_rain_mm_h"] = rain_mm_h
+        snap["demo_banner"] = sample.get("demo_banner", wai.DEMO_BANNER_VI)
+        sync_source = snap
+    else:
+        snap["is_demo"] = False
+        snap["demo_scenario"] = "off"
+        snap["demo_rain_mm_h"] = 0.0
+        snap["demo_banner"] = ""
+        sync_source = snap
+
+    if cached_sync is None:
+        cached_sync = _compute_sync_analytics_fields(sync_source, rows, rain_mm_h=rain_mm_h)
+    snap.update(cached_sync)
+    return snap
 
 
 def detect_gcs_candidate_ports(preferred_port=None):
@@ -1156,11 +1463,13 @@ def detect_gcs_candidate_ports(preferred_port=None):
 
     def port_rank(p):
         desc = f"{p.description or ''} {p.manufacturer or ''} {p.hwid or ''}".lower()
-        if any(k in desc for k in ("10c4:ea60", "cp210", "ch340", "ch341", "ch343", "ch910", "ftdi")):
+        if any(k in desc for k in ("1a86:7523", "10c4:ea60", "cp210", "ch340", "ch341", "ch343", "ch910", "ftdi")):
             return (0, p.device)
+        if "303a:1001" in desc or "usb jtag" in desc:
+            return (2, p.device)
         if any(k in desc for k in ("usb", "serial", "uart", "espressif")):
             return (1, p.device)
-        return (2, p.device)
+        return (3, p.device)
 
     sorted_ports = sorted(filtered, key=port_rank)
     candidates = [(p.device, p.description or "USB-Serial") for p in sorted_ports]
@@ -1171,18 +1480,52 @@ def detect_gcs_candidate_ports(preferred_port=None):
 
 USV_PACKET_RE = re.compile(r"USV:([^*\r\n]+)\*([0-9A-Fa-f]{2})")
 PRF_PACKET_RE = re.compile(r"PRF:([^*\r\n]+)\*([0-9A-Fa-f]{2})")
+ENV_PACKET_RE = re.compile(r"ENV:([^*\r\n]+)\*([0-9A-Fa-f]{2})")
+CAM_AI_PACKET_RE = re.compile(r"CAM_AI:([^*\r\n]+)\*([0-9A-Fa-f]{2})")
 BIN_PACKET_RE = re.compile(r"BIN:([0-9A-Fa-f]{172})\b")
+
+_live_db_lock = threading.Lock()
+_last_live_db_mono = 0.0
+_last_bin_seq = None
+_last_bin_mono = 0.0
+
+
+def _persist_live_db_throttled(snapshot: dict, port_name: str):
+    """Persist validated live telemetry into SQLite cloud_db at most once every 2.0s."""
+    global _last_live_db_mono
+    now_m = time.monotonic()
+    with _live_db_lock:
+        if (now_m - _last_live_db_mono) < 2.0:
+            return
+        _last_live_db_mono = now_m
+    try:
+        poll_sev, _ = _calc_point_pollution(
+            safe_float(snapshot.get("ph"), 0.0),
+            safe_float(snapshot.get("tds"), 0.0),
+            safe_float(snapshot.get("ntu"), 0.0),
+            safe_float(snapshot.get("do"), 0.0),
+            safe_float(snapshot.get("wqi"), 0.0),
+            "composite",
+        )
+        cloud_db.record_telemetry(
+            snapshot,
+            device_id=f"USV-{port_name}"[:48],
+            client_ip=str(snapshot.get("ip") or ""),
+            pollution_sev=poll_sev,
+        )
+    except Exception as exc:
+        bridge_log.debug("Live DB persist error: %s", exc)
 
 
 def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
-    """Parse and verify USV:, PRF:, or BIN: telemetry line and update latest_telemetry."""
-    global last_usv_rx_mono
+    """Parse and verify USV:, PRF:, ENV:, CAM_AI:, or BIN: telemetry line and update latest_telemetry."""
+    global last_usv_rx_mono, _last_bin_seq, _last_bin_mono
     is_shared_log = (port_name == "SHARED-LOG")
     try:
         rssi_val = None
         snr_val = None
         link_m = re.search(r"\bLINK:([A-Za-z0-9_]+)", line)
-        detected_tier = "WIFI_20HZ" if port_name == "WIFI-UDP" else (link_m.group(1).upper() if link_m else None)
+        detected_tier = "WIFI_20HZ" if port_name in ("WIFI", "WIFI-UDP") else (link_m.group(1).upper() if link_m else None)
         if "RSSI:" in line and "SNR:" in line:
             try:
                 r_part = line.split("RSSI:")[1].split()[0]
@@ -1205,10 +1548,13 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                         bridge_log.warning("Goi BIN V5 khong hop le (%s) -> bo goi!", bin_exc)
                     return False
 
-                last_usv_rx_mono = time.monotonic()
                 with telemetry_lock:
+                    last_usv_rx_mono = time.monotonic()
                     latest_telemetry["online"] = True
                     latest_telemetry["port"] = port_name
+                    if not is_shared_log:
+                        _last_bin_seq = tele_bin.get("seq")
+                        _last_bin_mono = last_usv_rx_mono
                     if rssi_val is not None:
                         latest_telemetry["rssi"] = rssi_val
                     if snr_val is not None:
@@ -1247,6 +1593,7 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                         tele_bin["temp"], tele_bin["bat"], tele_bin["batpct"], tele_bin["dep"],
                     )
                     append_offline_csv(snapshot, port_name)
+                    _persist_live_db_throttled(snapshot, port_name)
                 return True
 
         if "[GCS-RAW-RX" in line or "PRF:" in line or "[USV-TX-PRF]" in line:
@@ -1271,8 +1618,8 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                     s_obj = _parse_layer(layers[0])
                     m_obj = _parse_layer(layers[1])
                     b_obj = _parse_layer(layers[2])
-                    last_usv_rx_mono = time.monotonic()
                     with telemetry_lock:
+                        last_usv_rx_mono = time.monotonic()
                         latest_telemetry["online"] = True
                         latest_telemetry["prf"]["s"] = s_obj
                         latest_telemetry["prf"]["m"] = m_obj
@@ -1294,6 +1641,137 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                                 args=(prf_snap, "profile"),
                                 daemon=True,
                             ).start()
+                    return True
+
+        if "ENV:" in line:
+            em = ENV_PACKET_RE.search(line)
+            if em:
+                env_payload, env_crc = em.group(1), em.group(2)
+                if not verify_crc8(env_payload, env_crc, prefix="ENV:"):
+                    with telemetry_lock:
+                        latest_telemetry["crc_err"] += 1
+                    if not is_shared_log:
+                        bridge_log.warning("CRC-8 sai tren goi ENV (nhan *%s) -> bo goi!", env_crc)
+                    return False
+                ef = env_payload.split(",")
+                if len(ef) >= 13:
+                    air_t = safe_float(ef[0], 0.0)
+                    air_h = safe_float(ef[1], 0.0)
+                    dew_p = safe_float(ef[2], 0.0)
+                    sr04_cm = safe_float(ef[3], 0.0)
+                    sonar_f_cm = safe_float(ef[4], 0.0)
+                    lidar_cm = safe_float(ef[5], 0.0)
+                    lidar_hz = safe_float(ef[6], 0.0)
+                    ads_mask = safe_int(ef[7], 0)
+                    ads_mv = [round(safe_float(ef[8 + i], 0.0), 1) for i in range(4)]
+                    eflags = safe_int(ef[12], 0)
+                    dht_ok = bool(eflags & 0x01)
+                    sr04_ok = bool(eflags & 0x02)
+                    sonar_ok = bool(eflags & 0x04)
+                    lidar_ok = bool(eflags & 0x08) or lidar_hz > 0.2
+                    ads_ok = bool(eflags & 0x10)
+                    cond_warn = bool(eflags & 0x20)
+                    rear_stop = bool(eflags & 0x40)
+                    lidar_pwm_val = None
+                    if len(ef) >= 14 and ef[13].strip() != "":
+                        lidar_pwm_val = safe_int(ef[13], None, 0, 255)
+                    with telemetry_lock:
+                        last_usv_rx_mono = time.monotonic()
+                        latest_telemetry["online"] = True
+                        latest_telemetry["crc_ok"] += 1
+                        latest_telemetry["dht_ok"] = dht_ok
+                        latest_telemetry["air_temp"] = round(air_t, 1) if dht_ok else 0.0
+                        latest_telemetry["air_hum"] = round(air_h, 0) if dht_ok else 0.0
+                        latest_telemetry["dew_point"] = round(dew_p, 1) if dht_ok else 0.0
+                        latest_telemetry["hull_cond_warn"] = dht_ok and cond_warn
+                        latest_telemetry["sound_spd_ms"] = round(331.3 + 0.606 * air_t, 2) if dht_ok else None
+                        latest_telemetry["hcsr04_ok"] = sr04_ok
+                        latest_telemetry["hcsr04_cm"] = round(sr04_cm, 1) if sr04_ok else -1.0
+                        latest_telemetry["sonar_ok"] = sonar_ok
+                        latest_telemetry["sonar_f_cm"] = round(sonar_f_cm, 1) if sonar_ok else -1.0
+                        latest_telemetry["lidar_cm"] = round(lidar_cm, 1) if lidar_ok else -1.0
+                        latest_telemetry["lidar_hz"] = round(lidar_hz, 1) if lidar_ok else 0.0
+                        latest_telemetry["lidar_rpm"] = int(round(lidar_hz * 60.0)) if lidar_ok else 0
+                        latest_telemetry["rear_obs_stop"] = rear_stop
+                        latest_telemetry["ads_mask"] = ads_mask
+                        latest_telemetry["ads_mv"] = ads_mv
+                        if lidar_pwm_val is not None:
+                            latest_telemetry["lidar_pwm"] = lidar_pwm_val
+                        if ads_ok:
+                            latest_telemetry["s3_bflags"] = int(latest_telemetry.get("s3_bflags", 0) or 0) | 0x80
+                    with _buoy_diag_cache_lock:
+                        global _buoy_diag_cache_mono, _buoy_diag_cache_data
+                        _buoy_diag_cache_mono = time.monotonic()
+                        diag_upd = {
+                            "ok": True,
+                            "ads1115": 1 if ads_ok else 0,
+                            "ads_mask": ads_mask,
+                            "ads_mv": ads_mv,
+                            "sonar_ok": sonar_ok,
+                            "sonar_f_cm": sonar_f_cm if sonar_ok else 0.0,
+                            "hcsr04_ok": sr04_ok,
+                            "hcsr04_cm": sr04_cm if sr04_ok else 0.0,
+                            "lidar_ok": lidar_ok,
+                            "lidar_cm": lidar_cm if lidar_ok else 0.0,
+                            "lidar_hz": lidar_hz if lidar_ok else 0.0,
+                            "lidar_rpm": int(round(lidar_hz * 60.0)) if lidar_ok else 0,
+                            "dht_ok": dht_ok,
+                            "air_temp": air_t if dht_ok else 0.0,
+                            "air_hum": air_h if dht_ok else 0.0,
+                            "dew_point": dew_p if dht_ok else 0.0,
+                            "hull_cond_warn": dht_ok and cond_warn,
+                            "rear_obs_stop": rear_stop,
+                            "dist_src": "FUSED" if (sonar_ok and lidar_ok) else ("LIDAR" if lidar_ok else ("SONAR" if sonar_ok else "NONE")),
+                        }
+                        if lidar_pwm_val is not None:
+                            diag_upd["lidar_pwm"] = lidar_pwm_val
+                        _buoy_diag_cache_data.update(diag_upd)
+                    return True
+
+        if "CAM_AI:" in line:
+            cm = CAM_AI_PACKET_RE.search(line)
+            if cm:
+                cam_payload, cam_crc = cm.group(1), cm.group(2)
+                if not verify_crc8(cam_payload, cam_crc, prefix="CAM_AI:"):
+                    with telemetry_lock:
+                        latest_telemetry["crc_err"] += 1
+                    if not is_shared_log:
+                        bridge_log.warning("CRC-8 sai tren goi CAM_AI (nhan *%s) -> bo goi!", cam_crc)
+                    return False
+                cf = cam_payload.split(",")
+                if len(cf) >= 7:
+                    ai_cls = safe_int(cf[0], 0, 0, 10)
+                    ai_alg = safe_int(cf[1], 0, 0, 100)
+                    ai_mud = safe_int(cf[2], 0, 0, 100)
+                    ai_oil = safe_int(cf[3], 0, 0, 100)
+                    ai_deb = safe_int(cf[4], 0, 0, 100)
+                    ai_brt = safe_int(cf[5], 0, 0, 100)
+                    ai_flags = safe_int(cf[6], 0, 0, 255)
+                    ai_lbl = CAM_AI_LABELS.get(ai_cls, "NUOC SACH")
+                    ai_anom = bool(ai_flags & 0x04)
+                    ai_obj = {
+                        "ok": True,
+                        "class_id": ai_cls,
+                        "label": ai_lbl,
+                        "algae_pct": ai_alg,
+                        "mud_pct": ai_mud,
+                        "oil_pct": ai_oil,
+                        "debris_pct": ai_deb,
+                        "bright_pct": ai_brt,
+                        "flags": ai_flags,
+                        "underwater": bool(ai_flags & 0x01),
+                        "auto_flash": bool(ai_flags & 0x02),
+                        "anomaly": ai_anom,
+                        "person_detected": bool(ai_flags & 0x08) or (ai_cls == 5),
+                    }
+                    with _cam_upload_lock:
+                        _cam_latest_meta["ai"].update(ai_obj)
+                        cam_ai_full = dict(_cam_latest_meta["ai"])
+                    with telemetry_lock:
+                        last_usv_rx_mono = time.monotonic()
+                        latest_telemetry["online"] = True
+                        latest_telemetry["crc_ok"] += 1
+                        latest_telemetry["cam_ai"] = cam_ai_full
                     return True
 
         if "[GCS-RX " in line and "USV:" not in line:
@@ -1374,8 +1852,10 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
         bat_pct = calc_battery_percent(bat)
         watt_val = round(bat * amp, 2)
 
-        last_usv_rx_mono = time.monotonic()
         with telemetry_lock:
+            now_rx_m = time.monotonic()
+            is_recent_bin = (_last_bin_mono > 0.0) and ((now_rx_m - _last_bin_mono) < 2.5)
+            last_usv_rx_mono = now_rx_m
             latest_telemetry["online"] = True
             latest_telemetry["port"] = port_name
             if rssi_val is not None:
@@ -1424,20 +1904,33 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
             latest_telemetry["solw"] = solw
             latest_telemetry["samp"] = samp
             latest_telemetry["pwrst"] = pwrst
+            ph_slope_in = safe_int(f[45], None, 0, 200) if len(f) >= 48 else None
+            th_max_in = safe_float(f[46], None) if len(f) >= 48 else None
+            ct_bits_in = safe_int(f[47], None, 0, 255) if len(f) >= 48 else None
             if len(f) >= 45:
-                latest_telemetry["ph_mv"] = ph_mv
-                latest_telemetry["tds_mv"] = tds_mv
-                latest_telemetry["ntu_mv"] = ntu_mv
-                latest_telemetry["acs_mv"] = acs_mv
+                if not (is_recent_bin and ph_mv == 0 and tds_mv == 0 and ntu_mv == 0 and acs_mv == 0):
+                    latest_telemetry["ph_mv"] = ph_mv
+                    latest_telemetry["tds_mv"] = tds_mv
+                    latest_telemetry["ntu_mv"] = ntu_mv
+                    latest_telemetry["acs_mv"] = acs_mv
                 latest_telemetry["bat_mv"] = bat_mv
                 latest_telemetry["s3_heap"] = s3_heap_kb * 1024
                 latest_telemetry["s3_bflags"] = s3_bflags
+            if ph_slope_in is not None:
+                latest_telemetry["ph_slope_pct"] = ph_slope_in
+            if th_max_in is not None:
+                latest_telemetry["thermal_max_c"] = th_max_in
+            if ct_bits_in is not None:
+                latest_telemetry["ct_bits"] = ct_bits_in
+                latest_telemetry["dr_active"] = bool(ct_bits_in & 0x04)
+                latest_telemetry["has_thermal"] = bool(ct_bits_in & 0x08)
             latest_telemetry["fw"] = FW_VERSION
             latest_telemetry["proto"] = 3
             latest_telemetry["age"] = 0
             latest_telemetry["qcvn"] = calc_qcvn08_grade(ph, do_val, ntu, tds)
             latest_telemetry["qcvn_cls"] = evaluate_qcvn_status(ph, tds, ntu, temp, do_val, adf_val)
-            latest_telemetry["crc_ok"] += 1
+            if not (is_recent_bin and _last_bin_seq == seq):
+                latest_telemetry["crc_ok"] += 1
             if detected_tier and detected_tier != latest_telemetry.get("link_tier"):
                 latest_telemetry["link_tier"] = detected_tier
                 latest_telemetry["ho_cnt"] = int(latest_telemetry.get("ho_cnt", 0)) + 1
@@ -1450,6 +1943,11 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                 latest_telemetry["prf"]["b"] = {"v": True, "ph": ph, "tds": tds, "ntu": ntu, "t": temp, "do": do_val}
 
             snapshot = copy.deepcopy(latest_telemetry)
+            is_bin_dup = (
+                (_last_bin_seq is not None)
+                and (seq == _last_bin_seq)
+                and ((last_usv_rx_mono - _last_bin_mono) < 1.5)
+            )
 
         if gps_fix:
             check_geofence_violation(lat, lng)
@@ -1466,7 +1964,9 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                 "RX #%d (CRC*%s OK) | pH %.2f | TDS %.0f (EC %.0f) | NTU %.0f | %.1fC | Pin %.2fV (%d%%) | Sol %.1fV/%.1fW | Bst %.1fV | Dist %s | DoSau %.2fm | %s",
                 seq, crc_hex, ph, tds, ec_val, ntu, temp, bat, bat_pct, solv, solw, bstv, dist_log, dep_val, hw_str
             )
-            append_offline_csv(snapshot, port_name)
+            if not is_bin_dup:
+                append_offline_csv(snapshot, port_name)
+                _persist_live_db_throttled(snapshot, port_name)
         return True
     except Exception as exc:
         bridge_log.debug("Loi phan tich goi: %s", exc)
@@ -1482,7 +1982,7 @@ def handle_raw_line(line: str, source: str = "SERIAL") -> bool:
     with telemetry_lock:
         raw_line_seq += 1
         raw_lines_buffer.append((raw_line_seq, source, txt))
-    if "USV:" in txt or "PRF:" in txt or "BIN:" in txt:
+    if "USV:" in txt or "PRF:" in txt or "BIN:" in txt or "ENV:" in txt or "CAM_AI:" in txt:
         return parse_usv_telemetry(txt, port_name=source)
     return False
 
@@ -1530,7 +2030,7 @@ def buoy_wifi_udp_thread():
                     ln = raw_ln.strip()
                     if not ln:
                         continue
-                    if "USV:" in ln or "PRF:" in ln or "BIN:" in ln:
+                    if "USV:" in ln or "PRF:" in ln or "BIN:" in ln or "ENV:" in ln or "CAM_AI:" in ln:
                         if handle_raw_line(ln, source="WIFI"):
                             with telemetry_lock:
                                 last_wifi_rx_ts = time.time()
@@ -1551,10 +2051,116 @@ def buoy_wifi_udp_thread():
         time.sleep(1.0)
 
 
+_GCS_DIAG_KV_RE = re.compile(r"([A-Za-z0-9_]+)\s*[:=]\s*([^\s,|]+)")
+
+
+def _parse_gcs_diag_line(txt: str) -> bool:
+    """Parse [GCS-DIAG] / [GCS-VSPI-BENCH] and GCS Thermal lines into latest_telemetry."""
+    if not txt:
+        return False
+    upd = {}
+    if "GCS-Chip:" in txt:
+        try:
+            gcst_v = safe_float(txt.split("GCS-Chip:")[1].split("C")[0].strip(), None)
+            if gcst_v is not None:
+                upd["gcst"] = gcst_v
+                upd["gcs_temp"] = gcst_v
+        except Exception:
+            pass
+    if "GCS Thermal:" in txt:
+        m_t = re.search(r"Temp\s*:\s*([+-]?\d+(?:\.\d+)?)\s*C?", txt, re.IGNORECASE)
+        if m_t:
+            t_v = safe_float(m_t.group(1), None)
+            if t_v is not None:
+                upd["gcs_temp"] = t_v
+                upd["gcst"] = t_v
+    if "[GCS-DIAG]" in txt or "[GCS-VSPI-BENCH]" in txt:
+        int_map = {
+            "tft_page": ("tft_page", 0, 20),
+            "page": ("tft_page", 0, 20),
+            "gear": ("gear", 0, 5),
+            "lora_prof": ("lora_prof", 0, 4),
+            "prof": ("lora_prof", 0, 4),
+            "bin_mode": ("bin_mode", 0, 2),
+            "bin": ("bin_mode", 0, 2),
+            "tft_ms": ("tft_ms", 0, None),
+            "tft_max_ms": ("tft_max_ms", 0, None),
+            "tft_max": ("tft_max_ms", 0, None),
+            "lora_poll_us": ("lora_poll_us", 0, None),
+            "lora_us": ("lora_poll_us", 0, None),
+            "gcs_heap": ("gcs_heap", 0, None),
+            "heap": ("gcs_heap", 0, None),
+            "gcs_min_heap": ("gcs_min_heap", 0, None),
+            "min_heap": ("gcs_min_heap", 0, None),
+            "mheap": ("gcs_min_heap", 0, None),
+            "max_alloc_heap": ("max_alloc_heap", 0, None),
+            "max_alloc": ("max_alloc_heap", 0, None),
+            "maxblk": ("max_alloc_heap", 0, None),
+            "pkt_drop": ("pkt_drop", 0, None),
+            "drop": ("pkt_drop", 0, None),
+            "lora_rec": ("lora_rec", 0, None),
+            "rec": ("lora_rec", 0, None),
+            "lora_lbt": ("lora_lbt", 0, None),
+            "lbt": ("lora_lbt", 0, None),
+            "tri": ("trilink", 0, 2),
+            "trilink": ("trilink", 0, 2),
+            "ho": ("ho_cnt", 0, None),
+            "ho_cnt": ("ho_cnt", 0, None),
+            "midx": ("menu_idx", 0, 23),
+            "lpwm": ("lidar_pwm", 0, 255),
+            "lidar_pwm": ("lidar_pwm", 0, 255),
+            "brx": ("bin_rx", 0, None),
+            "bin_rx": ("bin_rx", 0, None),
+        }
+        bool_map = {
+            "auto": "auto",
+            "obs_avoid": "obs_avoid",
+            "obs": "obs_avoid",
+            "rth": "rth",
+            "anchor": "anchor",
+            "neo": "anchor",
+            "anc": "anchor",
+            "cam_flash": "cam_flash",
+            "flash": "cam_flash",
+            "fl": "cam_flash",
+            "adr": "adr",
+            "sim4g_trb": "sim4g_trb",
+            "trb": "sim4g_trb",
+            "lrdy": "lora_ready",
+            "lora_ready": "lora_ready",
+            "caf": "cam_auto_flash",
+            "cam_af": "cam_auto_flash",
+            "cuw": "cam_underwater",
+            "cam_uw": "cam_underwater",
+            "eco": "solar_eco",
+            "solar_eco": "solar_eco",
+        }
+        for raw_k, raw_v in _GCS_DIAG_KV_RE.findall(txt):
+            kl = raw_k.lower()
+            if kl in int_map:
+                dest_k, lo, hi = int_map[kl]
+                iv = safe_int(raw_v, None, lo, hi)
+                if iv is not None:
+                    upd[dest_k] = iv
+            elif kl in bool_map:
+                upd[bool_map[kl]] = is_truthy(raw_v)
+            elif kl == "tier":
+                upd["link_tier"] = str(raw_v).strip().upper()[:24]
+            elif kl in ("gcs_temp", "temp"):
+                fv = safe_float(raw_v.rstrip("Cc°"), None)
+                if fv is not None:
+                    upd["gcs_temp"] = fv
+                    upd["gcst"] = fv
+    if not upd:
+        return False
+    with telemetry_lock:
+        latest_telemetry.update(upd)
+    return True
+
+
 def serial_reader_thread(preferred_port=None):
-    """Single Serial I/O thread with DTR/RTS pre-open disable, 12s silence cooldown, and SHARED-LOG fallback."""
+    """Single Serial I/O thread with DTR/RTS pre-open disable, 12s silence cooldown, and cmd_queue safety."""
     global raw_line_seq, last_usv_rx_mono
-    log_tail_pos = 0
     silent_ports = {}
 
     while True:
@@ -1563,7 +2169,9 @@ def serial_reader_thread(preferred_port=None):
         all_candidates = detect_gcs_candidate_ports(preferred_port) if serial is not None else []
         candidates = [(p, d) for (p, d) in all_candidates if p not in silent_ports]
         if not candidates and all_candidates:
-            candidates = all_candidates
+            wait_s = min(2.0, max(0.2, min(silent_ports.values()) - now_m))
+            time.sleep(wait_s)
+            continue
 
         opened_ser = None
         opened_port = None
@@ -1596,19 +2204,35 @@ def serial_reader_thread(preferred_port=None):
                 latest_telemetry["port"] = opened_port
 
             port_open_mono = time.monotonic()
+            last_rx_mono = port_open_mono
             valid_frames_on_port = 0
 
             try:
                 while True:
                     serial_write_err = False
                     while not cmd_queue.empty():
+                        cmd_str = None
                         try:
                             cmd_str = cmd_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        try:
                             opened_ser.write(cmd_str.encode("utf-8"))
                             opened_ser.flush()
                             bridge_log.info("[TX-CMD -> %s] %s", opened_port, cmd_str.strip())
                         except (serial.SerialException, OSError) as w_exc:
-                            bridge_log.warning("Lỗi ghi lệnh Serial (%s): %s -> ngắt để kết nối lại!", opened_port, w_exc)
+                            rest = []
+                            while not cmd_queue.empty():
+                                try:
+                                    rest.append(cmd_queue.get_nowait())
+                                except queue.Empty:
+                                    break
+                            for item in [cmd_str] + rest:
+                                try:
+                                    cmd_queue.put_nowait(item)
+                                except queue.Full:
+                                    break
+                            bridge_log.warning("Lỗi ghi lệnh Serial (%s): %s -> giữ lệnh & ngắt để kết nối lại!", opened_port, w_exc)
                             serial_write_err = True
                             break
                         except Exception as w_exc:
@@ -1617,77 +2241,59 @@ def serial_reader_thread(preferred_port=None):
                         break
 
                     raw = opened_ser.readline()
-                    if not raw:
-                        if valid_frames_on_port == 0 and (time.monotonic() - port_open_mono) > 12.0:
-                            bridge_log.warning("Cổng %s im lặng >12s (không có khung [GCS-/USV:/PRF:) -> tạm nghỉ 30s, thử cổng khác.", opened_port)
-                            silent_ports[opened_port] = time.monotonic() + 30.0
-                            break
-                        continue
-
-                    txt = raw.decode("utf-8", errors="replace").strip()
-                    if not txt:
-                        continue
-
-                    with telemetry_lock:
-                        raw_line_seq += 1
-                        raw_lines_buffer.append((raw_line_seq, opened_port, txt))
-
-                    bridge_log.debug("RX [%s]: %s", opened_port, txt)
-
-                    if "IP: http://" in txt:
-                        try:
-                            ip_str = txt.split("IP: http://")[1].split()[0]
+                    if raw:
+                        txt = raw.decode("utf-8", errors="replace").strip()
+                        if txt:
+                            last_rx_mono = time.monotonic()
                             with telemetry_lock:
-                                latest_telemetry["ip"] = ip_str
-                                latest_telemetry["sta"] = True
-                        except Exception:
-                            pass
+                                raw_line_seq += 1
+                                raw_lines_buffer.append((raw_line_seq, opened_port, txt))
 
-                    if "GCS-Chip:" in txt:
-                        try:
-                            gcst_str = txt.split("GCS-Chip:")[1].split("C")[0].strip()
-                            with telemetry_lock:
-                                latest_telemetry["gcst"] = safe_float(gcst_str, latest_telemetry.get("gcst", 0.0))
-                        except Exception:
-                            pass
+                            bridge_log.debug("RX [%s]: %s", opened_port, txt)
 
-                    is_gcs_frame = "[GCS-" in txt
-                    if is_gcs_frame:
-                        valid_frames_on_port += 1
-                        last_usv_rx_mono = time.monotonic()
-                        with telemetry_lock:
-                            latest_telemetry["online"] = True
+                            if "IP: http://" in txt:
+                                try:
+                                    ip_str = txt.split("IP: http://")[1].split()[0]
+                                    with telemetry_lock:
+                                        latest_telemetry["ip"] = ip_str
+                                        latest_telemetry["sta"] = True
+                                except Exception:
+                                    pass
 
-                    if "USV:" in txt or "PRF:" in txt or "BIN:" in txt:
-                        if parse_usv_telemetry(txt, port_name=opened_port):
-                            valid_frames_on_port += 1
+                            _parse_gcs_diag_line(txt)
+
+                            if "[GCS-" in txt:
+                                valid_frames_on_port += 1
+
+                            if "USV:" in txt or "PRF:" in txt or "BIN:" in txt or "ENV:" in txt or "CAM_AI:" in txt:
+                                if parse_usv_telemetry(txt, port_name=opened_port):
+                                    valid_frames_on_port += 1
+
+                    if valid_frames_on_port == 0 and (time.monotonic() - port_open_mono) > 12.0:
+                        bridge_log.warning("Cổng %s im lặng >12s (không có khung [GCS-/USV:/PRF:) -> tạm nghỉ 30s, thử cổng khác.", opened_port)
+                        silent_ports[opened_port] = time.monotonic() + 30.0
+                        break
+                    if valid_frames_on_port > 0 and (time.monotonic() - last_rx_mono) > 15.0:
+                        bridge_log.warning("Cổng %s treo im >15s sau khi nhận dữ liệu -> đóng & mở lại COM!", opened_port)
+                        break
             except (serial.SerialException, OSError) as r_exc:
                 bridge_log.warning("Mất kết nối cổng %s: %s. Đang chuyển sang chế độ dự phòng...", opened_port, r_exc)
             finally:
+                now_ts = time.time()
+                now_m_fin = time.monotonic()
+                with _ingest_lock:
+                    ing_fresh = (_ingest_last_mono > 0.0) and ((now_m_fin - _ingest_last_mono) < 12.0)
                 with telemetry_lock:
-                    last_usv_rx_mono = 0.0
-                    latest_telemetry["online"] = False
+                    wifi_fresh = (last_wifi_rx_ts > 0.0) and ((now_ts - last_wifi_rx_ts) < 3.5)
+                    if not wifi_fresh and not ing_fresh:
+                        last_usv_rx_mono = 0.0
+                        latest_telemetry["online"] = False
                 try:
                     opened_ser.close()
                 except Exception:
                     pass
             time.sleep(1.0)
         else:
-            if os.path.exists(LOG_FILE_PATH):
-                try:
-                    with open(LOG_FILE_PATH, "r", encoding="utf-8", errors="replace") as lf:
-                        lf.seek(0, os.SEEK_END)
-                        end_pos = lf.tell()
-                        if log_tail_pos == 0 or log_tail_pos > end_pos:
-                            log_tail_pos = max(0, end_pos - 4096)
-                        lf.seek(log_tail_pos)
-                        new_lines = lf.readlines()
-                        log_tail_pos = lf.tell()
-                        for ln in new_lines:
-                            if "USV:" in ln or "PRF:" in ln or "BIN:" in ln:
-                                parse_usv_telemetry(ln.strip(), port_name="SHARED-LOG")
-                except OSError:
-                    pass
             time.sleep(2.0)
 
 
@@ -1835,8 +2441,86 @@ def is_valid_discord_webhook(url: str) -> bool:
     return u.startswith("https://discord.com/api/webhooks/") or u.startswith("https://discordapp.com/api/webhooks/")
 
 
-def send_discord_webhook_py(tele: dict, mode: str = "tele", custom_msg: str = None, webhook_url: str = None):
-    """Send a synchronized ChemStation AI v5.0 embed to Discord Webhook."""
+def evaluate_emergency_conditions(tele: dict, prev_online: bool = False, prev_hwm: int = 0, cam_ai: dict = None) -> list:
+    """Return list of active emergency reasons requiring immediate Discord dispatch."""
+    t = tele or {}
+    is_online = bool(t.get("online"))
+    if prev_online and not is_online:
+        return ["MẤT KẾT NỐI PHAO USV ĐỘT NGỘT (OFFLINE)"]
+    if not is_online:
+        return []
+
+    hwm = safe_int(t.get("hwm"), 0)
+    alr = safe_int(t.get("alr"), 0)
+    bflags = safe_int(t.get("s3_bflags"), 0)
+    leak = bool(bflags & 0x08)
+    sar_on = bool((t.get("sar") or {}).get("active"))
+    ct1 = safe_int(t.get("ct1"), 0)
+    ph = safe_float(t.get("ph"), 0.0)
+    do_v = safe_float(t.get("do"), 0.0)
+    ntu = safe_float(t.get("ntu"), 0.0)
+    bat = safe_float(t.get("bat"), 0.0)
+    batpct = safe_int(t.get("batpct"), 0)
+    roll = safe_float(t.get("roll"), 0.0)
+    pitch = safe_float(t.get("pitch"), 0.0)
+
+    reasons = []
+    if leak:
+        reasons.append("RÒ NƯỚC KHOANG IP67")
+    if sar_on:
+        reasons.append("KÍCH HOẠT SOS / CỨU NẠN")
+    if (alr & 0x0F) != 0:
+        reasons.append(f"CẢNH BÁO PHẦN CỨNG KHẨN (alr=0x{alr:02X})")
+    if ct1 == 1:
+        reasons.append("TỜI CHẠM BÙN ĐÁY (CT1=1)")
+    if abs(roll) > 15.0 or abs(pitch) > 15.0:
+        reasons.append(f"NGHIÊNG NGUY CƠ LẬT (Roll {roll:.1f}° / Pitch {pitch:.1f}°)")
+    bat_cells_cfg = safe_int(t.get("cells"), 0)
+    cells_calc = calc_battery_cell_count(bat, bat_cells_cfg) if bat > 0.1 else 0
+    v_cell_disc = (bat / cells_calc) if cells_calc > 0 else 0.0
+    if cells_calc > 0 and v_cell_disc < 3.45:
+        reasons.append(f"PIN CẠN NGUY HIỂM ({bat:.2f}V / {v_cell_disc:.2f}V-cell / {batpct}%)")
+    if ph > 0.1 and (ph < 5.5 or ph > 9.0):
+        reasons.append(f"Ô NHIỄM pH CẤP TÍNH (pH={ph:.2f})")
+    if 0.1 < do_v < 3.5:
+        reasons.append(f"THIẾU OXY DO CẤP TÍNH (DO={do_v:.2f} mg/L)")
+    if ntu > 100.0:
+        reasons.append(f"ĐỘ ĐỤC VƯỢT NGƯỠNG KHẨN ({ntu:.0f} NTU)")
+    dht_ok = bool(t.get("dht_ok"))
+    air_hum = safe_float(t.get("air_hum"), 0.0)
+    hull_cond = bool(t.get("hull_cond_warn"))
+    if dht_ok and (hull_cond or air_hum >= 85.0):
+        reasons.append(f"NGUY CƠ NGƯNG TỤ ẨM KHOANG IP67 (RH={air_hum:.0f}%)")
+    if bool(t.get("rear_obs_stop")):
+        reasons.append("CẢM BIẾN HC-SR04 #2 CHẶN LÙI KHẨN (<30cm)")
+    vis = cam_ai if isinstance(cam_ai, dict) else (t.get("cam_ai") if isinstance(t.get("cam_ai"), dict) else {})
+    if vis.get("ok"):
+        oil_pct = safe_int(vis.get("oil_pct"), 0)
+        algae_pct = safe_int(vis.get("algae_pct"), 0)
+        debris_pct = safe_int(vis.get("debris_pct"), 0)
+        if oil_pct >= 25:
+            reasons.append(f"ESP32-CAM AI: VÁNG DẦU BỀ MẶT ({oil_pct}%)")
+        elif algae_pct >= 35:
+            reasons.append(f"ESP32-CAM AI: TẢO NỞ HOA ({algae_pct}%)")
+        elif debris_pct >= 35:
+            reasons.append(f"ESP32-CAM AI: RÁC BỀ MẶT ({debris_pct}%)")
+        elif vis.get("anomaly"):
+            reasons.append(f"ESP32-CAM AI BẤT THƯỜNG ({vis.get('label', 'ANOMALY')})")
+    if prev_online and prev_hwm != 0 and (prev_hwm & ~hwm) != 0:
+        dropped = [HW_NAMES[i] for i in range(len(HW_NAMES)) if (prev_hwm & (1 << i)) and not (hwm & (1 << i))]
+        if dropped:
+            reasons.append(f"MẤT CẢM BIẾN ĐỘT NGỘT: {', '.join(dropped)}")
+    return reasons
+
+
+def send_discord_webhook_py(
+    tele: dict,
+    mode: str = "tele",
+    custom_msg: str = None,
+    webhook_url: str = None,
+    emergency_reasons: list = None,
+):
+    """Send a synchronized, rich 6-field ChemStation AI v5.0 embed to Discord Webhook."""
     url = str(webhook_url or load_gcs_config().get("discord") or os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
     if not is_valid_discord_webhook(url):
         return False, 0, "Discord Webhook URL chưa cấu hình hoặc không hợp lệ"
@@ -1852,74 +2536,244 @@ def send_discord_webhook_py(tele: dict, mode: str = "tele", custom_msg: str = No
     bat = safe_float(t.get("bat"), 0.0)
     batpct = safe_int(t.get("batpct"), 0)
     amp = safe_float(t.get("amp"), 0.0)
+    watt = safe_float(t.get("watt"), round(bat * amp, 2) if (bat > 0 and amp > 0) else 0.0)
     solv = safe_float(t.get("solv"), 0.0)
     solw = safe_float(t.get("solw"), 0.0)
     bstv = safe_float(t.get("bstv"), 0.0)
-    dep = safe_float(t.get("dep"), 0.0)
+    s3t = safe_float(t.get("s3t"), 0.0)
+    gcst = safe_float(t.get("gcst"), 0.0)
+    mtmp = safe_float(t.get("mtmp"), 0.0)
+    s3_heap = safe_int(t.get("s3_heap"), 0)
+    dep = safe_float(t.get("dep") if t.get("dep") is not None else t.get("depth_m"), 0.0)
+    ct1 = safe_int(t.get("ct1"), 0)
+    ct2 = safe_int(t.get("ct2"), 0)
+    mot_l = safe_int(t.get("mot_l"), 0)
+    mot_r = safe_int(t.get("mot_r"), 0)
+    gear = safe_int(t.get("gear"), 1)
+    is_auto = bool(t.get("auto"))
     df = safe_float(t.get("dist_f"), -1.0)
     dl = safe_float(t.get("dist_l"), -1.0)
     dr = safe_float(t.get("dist_r"), -1.0)
-    wqi = safe_int(t.get("wqi"), 0)
-    qcvn = str(t.get("qcvn") or calc_qcvn08_grade(ph, do_v, ntu, tds))
+    wqi = safe_int(t.get("vn_wqi") if t.get("vn_wqi") is not None else t.get("wqi"), 0)
+    qcvn = str(t.get("qcvn_label") or t.get("qcvn") or calc_qcvn08_grade(ph, do_v, ntu, tds))
+    q_flag = str(t.get("quality_flag") or "--")
+    strat_risk = str(t.get("strat_risk") or "CHUA_DO")
+    strat_dt = t.get("strat_delta_t")
+    strat_ddo = t.get("strat_delta_do")
+    flood_lvl = str(t.get("flood_level") or "--")
     tier = str(t.get("link_tier") or t.get("link_mode") or "LORA_RF")
+    port = str(t.get("port") or "--")
     ho_cnt = safe_int(t.get("ho_cnt"), 0)
     rssi = safe_int(t.get("rssi"), -110)
     snr = safe_float(t.get("snr"), 0.0)
+    crc_ok = safe_int(t.get("crc_ok"), 0)
+    crc_err = safe_int(t.get("crc_err"), 0)
+    is_online = bool(t.get("online"))
     hwm = safe_int(t.get("hwm"), 0)
-    ok_hw = sum(1 for i in range(len(HW_NAMES)) if (hwm & (1 << i)))
+    ok_hw_list = [HW_NAMES[i] for i in range(len(HW_NAMES)) if (hwm & (1 << i))]
+    missing_hw_list = [HW_NAMES[i] for i in range(len(HW_NAMES)) if not (hwm & (1 << i))]
+    ok_hw = len(ok_hw_list)
     alr = safe_int(t.get("alr"), 0)
+    adf = safe_int(t.get("adf"), 0)
     lat = safe_float(t.get("lat"), 0.0)
     lng = safe_float(t.get("lng"), 0.0)
     sats = safe_int(t.get("sats"), 0)
+    hdg = safe_float(t.get("hdg"), 0.0)
+    spd = safe_float(t.get("spd"), 0.0)
+    homed = safe_float(t.get("homed"), 0.0)
+    roll = safe_float(t.get("roll"), 0.0)
+    pitch = safe_float(t.get("pitch"), 0.0)
+    ph_mv = safe_int(t.get("ph_mv"), 0)
+    tds_mv = safe_int(t.get("tds_mv"), 0)
+    ntu_mv = safe_int(t.get("ntu_mv"), 0)
+    acs_mv = safe_int(t.get("acs_mv"), 0)
+    bat_mv = safe_int(t.get("bat_mv"), 0)
+    bflags = safe_int(t.get("s3_bflags"), 0)
+    leak = bool(bflags & 0x08)
 
     if mode == "test":
         title = custom_msg or "✅ [TEST ĐỒNG BỘ] KẾT NỐI DISCORD WEBHOOK TỪ CHEMSTATION PC/GCS THÀNH CÔNG!"
         color = 0x00E8C6
     elif mode == "alert":
-        title = custom_msg or "🚨 [CẢNH BÁO KHẨN CẤP] USV PHÁT HIỆN SỰ CỐ / Ô NHIỄM!"
-        color = 0xFF445C
+        title = custom_msg or "🚨 [CẢNH BÁO KHẨN CẤP TỨC THÌ] USV PHÁT HIỆN SỰ CỐ / Ô NHIỄM!"
+        color = 0xFF2E4C
     elif mode == "profile":
         title = custom_msg or "🔬 [HỒ SƠ ĐO 3 TẦNG] KẾT QUẢ QUAN TRẮC MẶT - GIỮA - ĐÁY"
         color = 0x38BDF8
+    elif not is_online:
+        title = custom_msg or f"⛔ [CHƯA KẾT NỐI PHAO] BÁO CÁO TRẠNG THÁI THỰC | GÓI #{seq}"
+        color = 0xFF445C
     else:
-        title = custom_msg or f"🌊 [USV CHEMSTATION] BÁO CÁO QUAN TRẮC ĐỒNG BỘ | GÓI #{seq}"
+        title = custom_msg or f"🌊 [CẬP NHẬT 1 PHÚT] USV CHEMSTATION • GÓI #{seq}"
         color = 0x2AEE92 if wqi >= 75 else (0xFFB224 if wqi >= 50 else 0xFF445C)
 
-    dist_txt = f"LD/T:{max(0.0, df):.0f} L:{max(0.0, dl):.0f} R:{max(0.0, dr):.0f} cm" if max(df, dl, dr) > 0 else "--"
     prf = t.get("prf") or {}
-    if mode == "profile" and any((prf.get(k) or {}).get("v") for k in ("s", "m", "b")):
-        s, m, b = prf.get("s") or {}, prf.get("m") or {}, prf.get("b") or {}
+    if not is_online:
         water_val = (
-            f"• **Mặt (0.3m)**: pH `{safe_float(s.get('ph')):0.2f}` | TDS `{safe_float(s.get('tds')):0.0f}` | DO `{safe_float(s.get('do')):0.2f}`\n"
-            f"• **Giữa (1.0m)**: pH `{safe_float(m.get('ph')):0.2f}` | TDS `{safe_float(m.get('tds')):0.0f}` | DO `{safe_float(m.get('do')):0.2f}`\n"
-            f"• **Đáy (1.8m)**: pH `{safe_float(b.get('ph')):0.2f}` | TDS `{safe_float(b.get('tds')):0.0f}` | DO `{safe_float(b.get('do')):0.2f}`"
+            "⛔ **CHƯA KẾT NỐI PHAO** — Chưa nhận được gói tin cảm biến thực\n"
+            "• **pH**: `--` | **DO**: `--` | **TDS/EC**: `-- ppm / -- µS`\n"
+            "• **NTU**: `--` | **Nhiệt**: `-- °C` | **VN-WQI**: `--` (`--`)\n"
+            "• **Phân tầng**: `--` | **Ngập lụt**: `--`"
+        )
+        nav_val = (
+            "• **GPS**: `CHƯA FIX GPS` (`0 SV`)\n"
+            "• **Hướng / Tốc độ / Home**: `--°` | `-- km/h` | `-- m`\n"
+            "• **IMU Roll/Pitch**: `--° / --°`\n"
+            "• **Tời / CT1-CT2**: `-- m` (`--`)\n"
+            "• **Động cơ L/R**: `--% / --%` (`Mode: OFFLINE`)"
+        )
+        power_val = (
+            "• **Pin 3S**: `-- V (--%)` | **Dòng/Công suất**: `-- A / -- W`\n"
+            "• **Solar / Boost**: `-- V / -- W` | `Boost -- V`\n"
+            "• **Nhiệt S3 / GCS / Motor**: `-- / -- / -- °C`\n"
+            "• **RAM S3**: `-- B` | **Khoang IP67**: `CHỜ TÍN HIỆU`"
+        )
+        rf_val = (
+            "• **Tri-Link / Cổng**: `OFFLINE` (`--`) | **HO**: `#0`\n"
+            "• **LoRa RF**: `-- dBm / SNR --` | **CRC OK/Err**: `0/0`\n"
+            "• **LiDAR / 3x JSN**: `--`\n"
+            "• **ADC Thô (mV)**: `pH:-- | TDS:-- | NTU:-- | ACS:-- | BAT:--`"
+        )
+        hw_val = (
+            f"✅ **CÓ (0/{len(HW_NAMES)})**: `Không có`\n"
+            f"❌ **KHÔNG ({len(HW_NAMES)}/{len(HW_NAMES)})**: `{', '.join(HW_NAMES)}`"
+        )
+        alert_val = (
+            "⛔ **TRẠNG THÁI**: Chưa nhận được gói tin thực từ Phao USV / Trạm Bờ.\n"
+            "• **Chu kỳ cập nhật**: `Mỗi 60s (1 phút)` khi có phao online • **Khẩn cấp**: `Báo tức thì 0s`"
         )
     else:
-        water_val = (
-            f"• **pH**: `{ph:.2f}` | **DO**: `{do_v:.2f} mg/L`\n"
-            f"• **TDS**: `{tds:.0f} ppm` (`EC {ec:.0f}`) | **NTU**: `{ntu:.0f}`\n"
-            f"• **Nhiệt**: `{temp:.1f}°C` | **WQI**: `{wqi}/100` (`QCVN {qcvn}`)"
+        if mode == "profile" and any((prf.get(k) or {}).get("v") for k in ("s", "m", "b")):
+            s, m, b = prf.get("s") or {}, prf.get("m") or {}, prf.get("b") or {}
+            water_val = (
+                f"• **Mặt (0.3m)**: pH `{safe_float(s.get('ph')):0.2f}` | TDS `{safe_float(s.get('tds')):0.0f}` | T `{safe_float(s.get('t')):0.1f}°C` | DO `{safe_float(s.get('do')):0.2f}`\n"
+                f"• **Giữa (1.0m)**: pH `{safe_float(m.get('ph')):0.2f}` | TDS `{safe_float(m.get('tds')):0.0f}` | T `{safe_float(m.get('t')):0.1f}°C` | DO `{safe_float(m.get('do')):0.2f}`\n"
+                f"• **Đáy (1.8m)**: pH `{safe_float(b.get('ph')):0.2f}` | TDS `{safe_float(b.get('tds')):0.0f}` | T `{safe_float(b.get('t')):0.1f}°C` | DO `{safe_float(b.get('do')):0.2f}`"
+            )
+        else:
+            do_str = f"`{do_v:.2f} mg/L`" if do_v > 0 else "`-- (Chưa cắm)`"
+            dt_txt = f"{safe_float(strat_dt):.1f}°C" if strat_dt is not None else "--"
+            ddo_txt = f"{safe_float(strat_ddo):.2f}" if strat_ddo is not None else "--"
+            water_val = (
+                f"• **pH**: `{ph:.2f}` | **DO**: {do_str} | **Chất lượng mẫu**: `{q_flag}`\n"
+                f"• **TDS**: `{tds:.0f} ppm` (`EC {ec:.0f} µS/cm`) | **NTU**: `{ntu:.1f}`\n"
+                f"• **Nhiệt nước**: `{temp:.1f}°C` | **VN-WQI**: `{wqi}/100` (`{qcvn}`)\n"
+                f"• **Phân tầng**: `{strat_risk}` (`ΔT {dt_txt} / ΔDO {ddo_txt}`) | **Ngập lụt**: `{flood_lvl}`"
+            )
+        has_gps = abs(lat) >= 0.001 or abs(lng) >= 0.001
+        gps_str = f"`{lat:.5f}, {lng:.5f}` (`{sats} SV`)" if has_gps else "`CHƯA FIX GPS` (`0 SV`)"
+        home_str = f"`{homed:.1f} m`" if has_gps else "`-- m`"
+        nav_val = (
+            f"• **GPS**: {gps_str}\n"
+            f"• **Hướng / Tốc độ / Home**: `{hdg:.0f}°` | `{spd:.1f} km/h` | {home_str}\n"
+            f"• **IMU Roll / Pitch**: `{roll:+.1f}° / {pitch:+.1f}°`\n"
+            f"• **Tời**: `{dep:.2f} m` (`CT1={ct1} CT2={ct2}`)\n"
+            f"• **Động cơ L/R**: `{mot_l}% / {mot_r}%` (`Gear {gear} | {'AUTO' if is_auto else 'TAY'}`)"
+        )
+        ip67_str = "🚨 RÒ NƯỚC!" if leak else ("⚠️ ẨM CAO!" if bool(t.get("hull_cond_warn")) else "🛡️ KHÔ RÁO OK")
+        dht_txt = (
+            f"{safe_float(t.get('air_temp')):.1f}°C / {safe_float(t.get('air_hum')):.0f}% (DP {safe_float(t.get('dew_point')):.1f}°C)"
+            if t.get("dht_ok")
+            else "Chưa cắm"
+        )
+        power_val = (
+            f"• **Pin 3S**: `{bat:.2f}V ({batpct}%)` | **Tải**: `{amp:.2f}A / {watt:.1f}W`\n"
+            f"• **Solar / Boost**: `{solv:.1f}V / {solw:.1f}W` | `Boost {bstv:.1f}V`\n"
+            f"• **Nhiệt S3 / GCS / Motor**: `{s3t:.1f} / {gcst:.1f} / {mtmp:.1f}°C`\n"
+            f"• **DHT11 Khoang**: `{dht_txt}` | **IP67**: `{ip67_str}`"
+        )
+        sr04_txt = f" | SR04:{safe_float(t.get('hcsr04_cm')):.0f}cm" if t.get("hcsr04_ok") else ""
+        ldr_hz_txt = f" ({safe_float(t.get('lidar_hz')):.1f}Hz)" if safe_float(t.get("lidar_hz")) > 0 else ""
+        dist_txt = f"F:{df:.0f} L:{dl:.0f} R:{dr:.0f}{sr04_txt} cm{ldr_hz_txt}" if (max(df, dl, dr) > 0 or t.get("hcsr04_ok")) else "--"
+        ads_tag = "ADS1115 16b" if (bflags & 0x80) else "ADC 12b"
+        rf_val = (
+            f"• **Tri-Link / Cổng**: `{tier}` (`{port}`) | **HO**: `#{ho_cnt}`\n"
+            f"• **LoRa RF**: `{rssi} dBm / SNR {snr:.1f}` | **CRC OK/Err**: `{crc_ok}/{crc_err}`\n"
+            f"• **LiDAR / JSN / HC-SR04**: `{dist_txt}`\n"
+            f"• **{ads_tag} (mV)**: `pH:{ph_mv} TDS:{tds_mv} NTU:{ntu_mv} ACS:{acs_mv} BAT:{bat_mv}`"
+        )
+        ok_preview = ", ".join(ok_hw_list) if ok_hw_list else "Không có"
+        miss_preview = ", ".join(missing_hw_list) if missing_hw_list else f"Đủ {len(HW_NAMES)}/{len(HW_NAMES)}"
+        hw_val = (
+            f"✅ **CÓ ({ok_hw}/{len(HW_NAMES)})**: `{ok_preview}`\n"
+            f"❌ **KHÔNG ({len(missing_hw_list)}/{len(HW_NAMES)})**: `{miss_preview}`"
+        )
+
+        reasons = list(emergency_reasons) if emergency_reasons else evaluate_emergency_conditions(t)
+        if not reasons:
+            if missing_hw_list:
+                reasons.append(f"Thiếu/chưa cắm {len(missing_hw_list)} linh kiện")
+            if alr != 0:
+                reasons.append(f"Hardware Flag `0x{alr:02X}`")
+        if reasons:
+            alert_line = f"⚠️ **CẢNH BÁO**: {' • '.join(reasons)}"
+        else:
+            alert_line = "✅ **TRẠNG THÁI**: Toàn bộ chỉ số & phần cứng trong ngưỡng an toàn."
+        cam_ai_t = t.get("cam_ai") if isinstance(t.get("cam_ai"), dict) else {}
+        cam_line = ""
+        if cam_ai_t.get("ok"):
+            cam_line = (
+                f"\n• **Edge Vision AI**: `{cam_ai_t.get('label', 'NUOC SACH')}` "
+                f"(Tảo {safe_int(cam_ai_t.get('algae_pct'), 0)}% | Bùn {safe_int(cam_ai_t.get('mud_pct'), 0)}% | "
+                f"Dầu {safe_int(cam_ai_t.get('oil_pct'), 0)}% | Rác {safe_int(cam_ai_t.get('debris_pct'), 0)}%)"
+            )
+        alert_val = (
+            f"{alert_line}{cam_line}\n"
+            f"• **Chu kỳ cập nhật**: `Mỗi 60s (1 phút)` | **Khẩn cấp**: `Báo tức thì 0s`"
         )
 
     payload = {
         "username": "USV ChemStation AI v5.0",
         "embeds": [{
-            "title": title,
+            "title": str(title)[:250],
             "color": color,
             "fields": [
-                {"name": "🧪 CHẤT LƯỢNG NƯỚC", "value": water_val, "inline": False},
-                {"name": "📡 TRI-LINK & CẢM BIẾN", "value": f"• **Link**: `{tier}` (**HO#{ho_cnt}**) | **RF**: `{rssi}dBm / SNR {snr:.1f}`\n• **LiDAR/JSN**: `{dist_txt}` | **Tời**: `{dep:.2f} m`\n• **Phần cứng**: `{ok_hw}/{len(HW_NAMES)} OK` | **Alerts**: `0x{alr:02X}`", "inline": True},
-                {"name": "⚡ NĂNG LƯỢNG & GPS", "value": f"• **Pin**: `{bat:.2f}V ({batpct}%)` | **I**: `{amp:.2f}A`\n• **Solar**: `{solv:.1f}V/{solw:.1f}W` | **Boost**: `{bstv:.1f}V`\n• **GPS**: `{lat:.5f}, {lng:.5f}` (`{sats} SV`)", "inline": True},
+                {"name": "🧪 CHẤT LƯỢNG NƯỚC & PHÂN TÍCH", "value": water_val[:1000], "inline": False},
+                {"name": "🧭 ĐỊNH VỊ GPS, IMU & TỜI / ĐỘNG CƠ", "value": nav_val[:1000], "inline": True},
+                {"name": "⚡ NĂNG LƯỢNG, NHIỆT MCU & AN TOÀN IP67", "value": power_val[:1000], "inline": True},
+                {"name": "📡 TRI-LINK RF, KHOẢNG CÁCH & ADC THÔ (mV)", "value": rf_val[:1000], "inline": False},
+                {"name": "🔍 KIỂM TRA THẬT 14 LINH KIỆN (CÓ / KHÔNG)", "value": hw_val[:1000], "inline": False},
+                {"name": "🚨 CẢNH BÁO & CHẾ ĐỘ CẬP NHẬT (1 PHÚT / KHẨN CẤP TỨC THÌ)", "value": alert_val[:1000], "inline": False},
             ],
             "footer": {"text": f"ChemStation AI {FW_VERSION} • Đồng bộ PC ↔ GCS ↔ Phao ↔ Cloud"},
             "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
         }],
     }
+    if mode == "alert":
+        payload["content"] = "🚨 **CẢNH BÁO KHẨN CẤP TỨC THÌ TỪ USV CHEMSTATION!**"
+
+    attach_jpg = b""
+    if mode == "alert":
+        with _cam_upload_lock:
+            c_ts = float(_cam_latest_meta.get("ts_mono", 0.0) or 0.0)
+            c_ai = dict(_cam_latest_meta.get("ai") or {})
+            c_jpg = _cam_latest_jpeg
+        tele_cam = t.get("cam_ai") if isinstance(t.get("cam_ai"), dict) else {}
+        is_cam_anom = bool(c_ai.get("anomaly") or tele_cam.get("anomaly"))
+        if is_cam_anom and c_jpg and c_ts > 0.0 and (time.monotonic() - c_ts) <= 30.0:
+            attach_jpg = c_jpg
+            payload["embeds"][0]["image"] = {"url": "attachment://cam_anomaly.jpg"}
+
     try:
+        json_bytes = json.dumps(_sanitize_json_val(payload), allow_nan=False).encode("utf-8")
+        if attach_jpg:
+            boundary = f"----ChemStationAI{secrets.token_hex(8)}"
+            body_bytes = b"".join([
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n".encode("utf-8"),
+                json_bytes,
+                f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"cam_anomaly.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".encode("utf-8"),
+                attach_jpg,
+                f"\r\n--{boundary}--\r\n".encode("utf-8"),
+            ])
+            req_ctype = f"multipart/form-data; boundary={boundary}"
+        else:
+            body_bytes = json_bytes
+            req_ctype = "application/json"
+
         req = urllib.request.Request(
             url,
-            data=json.dumps(_sanitize_json_val(payload), allow_nan=False).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": f"ChemStation-Py/{FW_VERSION}"},
+            data=body_bytes,
+            headers={"Content-Type": req_ctype, "User-Agent": f"ChemStation-Py/{FW_VERSION}"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -1940,32 +2794,57 @@ def send_discord_webhook_py(tele: dict, mode: str = "tele", custom_msg: str = No
 
 
 def discord_auto_reporter_thread():
-    """Background worker sending periodic 60s reports and instant critical alerts to Discord."""
+    """Background worker sending periodic 60s reports and instant 0s emergency alerts to Discord."""
     last_tele_ts = 0.0
     last_alert_ts = 0.0
+    last_crit_sig = ()
+    prev_online = False
+    prev_hwm = 0
     while True:
-        time.sleep(2.0)
-        cfg = load_gcs_config()
-        url = (cfg.get("discord") or "").strip()
-        if not is_valid_discord_webhook(url):
-            continue
-        snap = build_telemetry_snapshot()
-        if not snap.get("online"):
-            continue
-        now_m = time.monotonic()
-        alr = safe_int(snap.get("alr"), 0)
-        leak = bool(safe_int(snap.get("s3_bflags"), 0) & 0x08)
-        sar_on = bool((snap.get("sar") or {}).get("active"))
-        is_crit = leak or sar_on or (alr & 0x0F) != 0
-        if is_crit and (now_m - last_alert_ts >= 60.0):
-            last_alert_ts = now_m
-            send_discord_webhook_py(snap, mode="alert", webhook_url=url)
-        elif now_m - last_tele_ts >= 60.0:
-            last_tele_ts = now_m
-            send_discord_webhook_py(snap, mode="tele", webhook_url=url)
+        time.sleep(1.0)
+        try:
+            cfg = load_gcs_config()
+            url = (cfg.get("discord") or "").strip()
+            if not is_valid_discord_webhook(url):
+                continue
+            snap = build_synced_telemetry_snapshot()
+            with _cam_upload_lock:
+                cam_ai_snap = dict(_cam_latest_meta.get("ai") or {})
+            if cam_ai_snap.get("ok") and not (isinstance(snap.get("cam_ai"), dict) and snap["cam_ai"].get("ok")):
+                snap["cam_ai"] = cam_ai_snap
+            with telemetry_lock:
+                hist_rows = list(history_cache)[-30:]
+            advisory = wai.build_explainable_advisory(snap, hist_rows, profile=snap.get("prf"), cam_ai=cam_ai_snap)
+            now_m = time.monotonic()
+            reasons = evaluate_emergency_conditions(snap, prev_online=prev_online, prev_hwm=prev_hwm, cam_ai=cam_ai_snap)
+            for adv_a in advisory.get("alerts") or []:
+                if adv_a.get("level") == "CRITICAL" and adv_a.get("code") in ("SURFACE_OIL_SLICK", "ALGAE_BLOOM_CORRELATED"):
+                    title_s = str(adv_a.get("title") or "")
+                    if title_s and title_s not in reasons:
+                        reasons.append(title_s)
+            if reasons:
+                crit_sig = tuple(sorted(reasons))
+                if crit_sig != last_crit_sig or (now_m - last_alert_ts >= 20.0):
+                    last_alert_ts = now_m
+                    last_crit_sig = crit_sig
+                    send_discord_webhook_py(snap, mode="alert", webhook_url=url, emergency_reasons=reasons)
+            else:
+                last_crit_sig = ()
+                if last_tele_ts == 0.0 or (now_m - last_tele_ts >= 60.0):
+                    last_tele_ts = now_m
+                    send_discord_webhook_py(snap, mode="tele", webhook_url=url)
+            prev_online = bool(snap.get("online"))
+            prev_hwm = safe_int(snap.get("hwm"), 0)
+        except Exception as exc:
+            bridge_log.debug("Discord reporter loop error: %s", exc)
 
 
-def fetch_thermal_snapshot() -> dict:
+_thermal_cache_lock = threading.Lock()
+_thermal_cache_mono = 0.0
+_thermal_cache_data = None
+
+
+def _compute_thermal_snapshot() -> dict:
     """Fetch thermal array from ESP32-CAM /thermal (SSRF-checked) or fall back to buoy telemetry."""
     cam_cfg = load_cam_config()
     cam_url = (cam_cfg.get("snapshot_url") or cam_cfg.get("stream_url") or "").strip()
@@ -2013,6 +2892,679 @@ def fetch_thermal_snapshot() -> dict:
         "avg_c": None,
         "hotspot_pct": None,
         "grid": [],
+    }
+
+
+def fetch_thermal_snapshot() -> dict:
+    """Return 1.5s TTL cached thermal array snapshot from ESP32-CAM or buoy telemetry."""
+    global _thermal_cache_mono, _thermal_cache_data
+    now_m = time.monotonic()
+    with _thermal_cache_lock:
+        if _thermal_cache_data is not None and (now_m - _thermal_cache_mono) < 1.5:
+            return dict(_thermal_cache_data)
+    data = _compute_thermal_snapshot()
+    with _thermal_cache_lock:
+        _thermal_cache_mono = time.monotonic()
+        _thermal_cache_data = data
+        return dict(data)
+
+
+_lidar_cache_lock = threading.Lock()
+_lidar_fetch_lock = threading.Lock()
+_lidar_pwm_inflight_lock = threading.Lock()
+_lidar_cache_mono = 0.0
+_lidar_cache_data = None
+
+_buoy_diag_cache_lock = threading.Lock()
+_buoy_diag_fetch_lock = threading.Lock()
+_buoy_diag_cache_mono = 0.0
+_buoy_diag_cache_data = {}
+
+_cam_upload_lock = threading.Lock()
+_cam_disk_lock = threading.Lock()
+_cam_latest_jpeg = b""
+_cam_latest_meta = {
+    "ts_mono": 0.0,
+    "frames_rx": 0,
+    "size_bytes": 0,
+    "source_ip": "",
+    "last_ai_save_mono": 0.0,
+    "ai": {
+        "ok": False,
+        "class_id": 0,
+        "label": "CHUA_CO",
+        "algae_pct": 0,
+        "mud_pct": 0,
+        "oil_pct": 0,
+        "debris_pct": 0,
+        "bright_pct": 0,
+        "person_pct": 0,
+        "person_detected": False,
+        "person_box": [0, 0, 0, 0],
+        "infer_ms": 0,
+        "model_ver": "",
+        "anomaly": False,
+        "snapshots_saved": 0,
+    },
+}
+_ingest_lock = threading.Lock()
+_ingest_rx_count = 0
+_ingest_last_mono = 0.0
+_ingest_last_alert_mono = 0.0
+_server_start_mono = time.monotonic()
+
+_ai_train_lock = threading.Lock()
+_ai_train_state = {
+    "running": False,
+    "pid": 0,
+    "started_at": None,
+    "finished_at": None,
+    "returncode": None,
+    "mode": "",
+    "epochs": 0,
+    "log_tail": [],
+    "last_err": "",
+}
+
+
+def _get_ai_dataset_counts() -> dict:
+    """Count labeled JPEG/PNG samples in dataset/person and dataset/background."""
+    ds_root = os.path.join(BASE_DIR, "dataset")
+    out = {"person": 0, "background": 0, "total": 0, "dir": ds_root}
+    exts = (".jpg", ".jpeg", ".png")
+    for cls_name in ("person", "background"):
+        cls_dir = os.path.join(ds_root, cls_name)
+        if os.path.isdir(cls_dir):
+            try:
+                cnt = sum(1 for fn in os.listdir(cls_dir) if fn.lower().endswith(exts))
+            except OSError:
+                cnt = 0
+            out[cls_name] = cnt
+    out["total"] = out["person"] + out["background"]
+    return out
+
+
+def _load_person_tinyml_report() -> dict:
+    """Load models/person_tinyml_report.json safely if available."""
+    rep_path = os.path.join(BASE_DIR, "models", "person_tinyml_report.json")
+    if not os.path.exists(rep_path):
+        return {"ok": False, "err": "Chua co bao cao huan luyen person_tinyml_report.json"}
+    try:
+        with open(rep_path, "r", encoding="utf-8") as rfh:
+            data = json.load(rfh)
+        if isinstance(data, dict):
+            return data
+    except Exception as exc:
+        return {"ok": False, "err": f"Loi doc report: {exc}"}
+    return {"ok": False, "err": "Invalid report"}
+
+
+def _save_dataset_jpeg(label_name: str, raw_img: bytes) -> dict:
+    """Atomically store a validated JPEG sample into dataset/<label_name>/."""
+    cls_dir = os.path.join(BASE_DIR, "dataset", label_name)
+    os.makedirs(cls_dir, exist_ok=True)
+    fname = f"{label_name}_{int(time.time() * 1000)}_{secrets.token_hex(3)}.jpg"
+    dst = os.path.join(cls_dir, fname)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=cls_dir, prefix=".lbl_", suffix=".tmp", delete=False) as tfh:
+            tmp_path = tfh.name
+            tfh.write(raw_img)
+            tfh.flush()
+        os.replace(tmp_path, dst)
+    except OSError:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+    return {"filename": fname, "size": len(raw_img), "counts": _get_ai_dataset_counts()}
+
+
+def _start_ai_train_job(mode: str, epochs: int, synth_count: int) -> tuple[bool, str]:
+    """Launch TinyPersonNet training script asynchronously with allowlisted CLI args."""
+    script_path = os.path.join(BASE_DIR, "tools", "train_person_tinyml.py")
+    if not os.path.exists(script_path):
+        return False, "Khong tim thay tools/train_person_tinyml.py"
+
+    cli_args = [
+        sys.executable,
+        script_path,
+        "--epochs", str(int(epochs)),
+        "--out-header", os.path.join(BASE_DIR, "src", "esp32_cam", "person_model_weights.h"),
+        "--out-report", os.path.join(BASE_DIR, "models", "person_tinyml_report.json"),
+    ]
+    if mode == "synthetic":
+        cli_args.extend(["--bootstrap-synthetic", "--synth-count", str(int(synth_count))])
+    elif mode == "real":
+        cli_args.extend(["--data-dir", os.path.join(BASE_DIR, "dataset")])
+    elif mode == "mixed":
+        cli_args.extend(["--data-dir", os.path.join(BASE_DIR, "dataset"), "--mix-synth", str(int(synth_count))])
+    else:
+        return False, "Che do huan luyen khong hop le"
+
+    with _ai_train_lock:
+        if _ai_train_state["running"]:
+            return False, "Dang co tien trinh huan luyen AI chay nen"
+        _ai_train_state["running"] = True
+        _ai_train_state["pid"] = 0
+        _ai_train_state["started_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        _ai_train_state["finished_at"] = None
+        _ai_train_state["returncode"] = None
+        _ai_train_state["mode"] = mode
+        _ai_train_state["epochs"] = int(epochs)
+        _ai_train_state["log_tail"] = [f"[START] mode={mode} epochs={epochs} synth={synth_count}"]
+        _ai_train_state["last_err"] = ""
+
+    def _worker():
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                cli_args,
+                cwd=BASE_DIR,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+            )
+            with _ai_train_lock:
+                _ai_train_state["pid"] = int(proc.pid or 0)
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    line = raw_line.rstrip("\r\n")
+                    if not line:
+                        continue
+                    with _ai_train_lock:
+                        tail = list(_ai_train_state["log_tail"])
+                        tail.append(line[-240:])
+                        _ai_train_state["log_tail"] = tail[-60:]
+            rc = proc.wait(timeout=300)
+            with _ai_train_lock:
+                _ai_train_state["returncode"] = int(rc)
+                _ai_train_state["finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+                _ai_train_state["running"] = False
+                if rc != 0:
+                    _ai_train_state["last_err"] = f"Trainer exited with code {rc}"
+        except Exception as exc:
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            with _ai_train_lock:
+                _ai_train_state["returncode"] = -1
+                _ai_train_state["finished_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+                _ai_train_state["running"] = False
+                _ai_train_state["last_err"] = str(exc)
+
+    threading.Thread(target=_worker, name="tinyml-trainer", daemon=True).start()
+    return True, "started"
+
+
+def _fetch_buoy_diag_snapshot(max_age_s: float = 1.0) -> dict:
+    """Fetch /api/diag from ESP32-S3 Wi-Fi server with singleflight guard and short cache."""
+    global _buoy_diag_cache_mono, _buoy_diag_cache_data
+    now = time.monotonic()
+    with _buoy_diag_cache_lock:
+        if _buoy_diag_cache_mono > 0.0 and (now - _buoy_diag_cache_mono) < max_age_s:
+            return dict(_buoy_diag_cache_data)
+
+    with _buoy_diag_fetch_lock:
+        now = time.monotonic()
+        with _buoy_diag_cache_lock:
+            if _buoy_diag_cache_mono > 0.0 and (now - _buoy_diag_cache_mono) < max_age_s:
+                return dict(_buoy_diag_cache_data)
+
+        w_cfg = load_buoy_wifi_config()
+        buoy_ip = (w_cfg.get("buoy_ip") or "").strip()
+        if not (w_cfg.get("enabled") and buoy_ip):
+            with _buoy_diag_cache_lock:
+                _buoy_diag_cache_mono = time.monotonic()
+                _buoy_diag_cache_data = {}
+            return {}
+
+        data = {}
+        try:
+            if _is_valid_buoy_host(buoy_ip):
+                req = urllib.request.Request(f"http://{buoy_ip}/api/diag", headers={"User-Agent": "USV-Diag-Bridge/1.0"})
+                with _buoy_opener.open(req, timeout=0.45) as resp:
+                    if resp.status == 200:
+                        parsed = json.loads(resp.read(32768).decode("utf-8", errors="replace"))
+                        if isinstance(parsed, dict) and parsed.get("ok"):
+                            data = parsed
+        except Exception:
+            data = {}
+
+        with _buoy_diag_cache_lock:
+            _buoy_diag_cache_mono = time.monotonic()
+            _buoy_diag_cache_data = data
+            return dict(data)
+
+
+def _compute_lidar_sectors(pts: list) -> dict:
+    sectors = {str(s * 45): 0 for s in range(8)}
+    for item in pts:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        ang = float(item[0])
+        mm = int(item[1])
+        if mm <= 0:
+            continue
+        for s in range(8):
+            target = s * 45.0
+            d_ang = abs(ang - target)
+            if d_ang > 180.0:
+                d_ang = 360.0 - d_ang
+            if d_ang <= 12.0:
+                key = str(s * 45)
+                if sectors[key] == 0 or mm < sectors[key]:
+                    sectors[key] = mm
+                break
+    return sectors
+
+
+def _get_live_usv_pose_water() -> dict:
+    with telemetry_lock:
+        rx_mono = last_usv_rx_mono
+        t = copy.deepcopy(latest_telemetry)
+    has_buoy = bool(rx_mono > 0 and (time.monotonic() - rx_mono) <= 10.0)
+    bdiag = _fetch_buoy_diag_snapshot(max_age_s=1.0) if has_buoy else {}
+    sonar_ok = bool(has_buoy and (bdiag.get("sonar_ok", False) or t.get("sonar_ok", False)))
+    sonar_f_cm = safe_float(bdiag.get("sonar_f_cm") if bdiag.get("sonar_ok") else t.get("sonar_f_cm"), -1.0) if sonar_ok else -1.0
+    hcsr04_ok = bool(has_buoy and (bdiag.get("hcsr04_ok", False) or t.get("hcsr04_ok", False)))
+    hcsr04_cm = safe_float(bdiag.get("hcsr04_cm") if bdiag.get("hcsr04_ok") else t.get("hcsr04_cm"), -1.0) if hcsr04_ok else -1.0
+    dht_ok = bool(has_buoy and (bdiag.get("dht_ok", False) or t.get("dht_ok", False)))
+    ads_active = bool(has_buoy and (bool(int(t.get("s3_bflags", 0) or 0) & 0x80) or bool(bdiag.get("ads1115", 0))))
+    dist_src = str(bdiag.get("dist_src") or "NONE") if has_buoy else "NONE"
+    return {
+        "has_buoy": has_buoy,
+        "lat": safe_float(t.get("lat"), 0.0) if has_buoy else 0.0,
+        "lng": safe_float(t.get("lng"), 0.0) if has_buoy else 0.0,
+        "gps_fix": bool(t.get("gps_fix", False)) if has_buoy else False,
+        "hdg": safe_float(t.get("hdg"), 0.0) if has_buoy else 0.0,
+        "roll": safe_float(t.get("roll"), 0.0) if has_buoy else 0.0,
+        "pitch": safe_float(t.get("pitch"), 0.0) if has_buoy else 0.0,
+        "ph": safe_float(t.get("ph"), 0.0) if has_buoy else 0.0,
+        "tds": safe_float(t.get("tds"), 0.0) if has_buoy else 0.0,
+        "do_val": safe_float(t.get("do"), 0.0) if has_buoy else 0.0,
+        "temp": safe_float(t.get("temp"), 0.0) if has_buoy else 0.0,
+        "ntu": safe_float(t.get("ntu"), 0.0) if has_buoy else 0.0,
+        "depth": safe_float(t.get("dep"), 0.0) if has_buoy else 0.0,
+        "bat": safe_float(t.get("bat"), 0.0) if has_buoy else 0.0,
+        "dist_f": safe_float(t.get("dist_f"), -1.0) if has_buoy else -1.0,
+        "dist_l": safe_float(t.get("dist_l"), -1.0) if has_buoy else -1.0,
+        "dist_r": safe_float(t.get("dist_r"), -1.0) if has_buoy else -1.0,
+        "sonar_ok": sonar_ok,
+        "sonar_f_cm": sonar_f_cm,
+        "hcsr04_ok": hcsr04_ok,
+        "hcsr04_cm": hcsr04_cm,
+        "dht_ok": dht_ok,
+        "air_temp": safe_float(bdiag.get("air_temp") if bdiag.get("dht_ok") else t.get("air_temp"), 0.0) if dht_ok else 0.0,
+        "air_hum": safe_float(bdiag.get("air_hum") if bdiag.get("dht_ok") else t.get("air_hum"), 0.0) if dht_ok else 0.0,
+        "sound_spd_ms": safe_float(
+            bdiag.get("sound_spd_ms") if bdiag.get("sound_spd_ms") is not None else t.get("sound_spd_ms"),
+            None,
+        ),
+        "ads1115": ads_active,
+        "dist_src": dist_src,
+    }
+
+
+def _fetch_live_lidar_scan() -> dict:
+    """Poll ESP32-S3 Wi-Fi (/api/lidar) or local Mega 2560 bench bridge (127.0.0.1:8765) with singleflight & 45 ms cache."""
+    global _lidar_cache_mono, _lidar_cache_data
+    now = time.monotonic()
+    with _lidar_cache_lock:
+        if _lidar_cache_data is not None:
+            ttl = 1.0 if _lidar_cache_data.get("source") == "none" else 0.045
+            if (now - _lidar_cache_mono) < ttl:
+                return _lidar_cache_data
+
+    with _lidar_fetch_lock:
+        now = time.monotonic()
+        with _lidar_cache_lock:
+            if _lidar_cache_data is not None:
+                ttl = 1.0 if _lidar_cache_data.get("source") == "none" else 0.045
+                if (now - _lidar_cache_mono) < ttl:
+                    return _lidar_cache_data
+
+        source = "none"
+        raw_obj = None
+
+        w_cfg = load_buoy_wifi_config()
+        buoy_ip = (w_cfg.get("buoy_ip") or "").strip()
+        if w_cfg.get("enabled") and buoy_ip and _is_valid_buoy_host(buoy_ip):
+            try:
+                req = urllib.request.Request(f"http://{buoy_ip}/api/lidar", headers={"User-Agent": "USV-Lidar-Bridge/1.0"})
+                with _buoy_opener.open(req, timeout=0.30) as resp:
+                    if resp.status == 200:
+                        data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+                        if isinstance(data, dict) and data.get("has_lidar"):
+                            raw_obj = data
+                            source = f"ESP32-S3 ({buoy_ip})"
+            except Exception:
+                pass
+
+        if raw_obj is None:
+            try:
+                req = urllib.request.Request("http://127.0.0.1:8765/api/scan", headers={"User-Agent": "USV-Lidar-Bridge/1.0"})
+                with urllib.request.urlopen(req, timeout=0.35) as resp:
+                    if resp.status == 200:
+                        data = json.loads(resp.read(131072).decode("utf-8", errors="replace"))
+                        if isinstance(data, dict):
+                            raw_obj = data
+                            st_port = (data.get("status") or {}).get("port") or "COM15"
+                            source = f"Mega Bench ({st_port})"
+            except Exception:
+                pass
+
+        usv_info = _get_live_usv_pose_water()
+
+        if raw_obj is not None and "status" in raw_obj:
+            status = dict(raw_obj.get("status") or {})
+            status["source"] = source
+            pts = raw_obj.get("points") or []
+            sectors = raw_obj.get("sectors") or _compute_lidar_sectors(pts)
+            res = {"ok": True, "source": source, "status": status, "sectors": sectors, "points": pts, "usv": usv_info}
+        elif raw_obj is not None and "pts" in raw_obj:
+            pts = raw_obj.get("pts") or []
+            ok_p = safe_int(raw_obj.get("pkts_ok"), 0)
+            bad_p = safe_int(raw_obj.get("pkts_bad"), 0)
+            tot_p = ok_p + bad_p
+            cs_pct = round(100.0 * ok_p / tot_p, 1) if tot_p > 0 else 0.0
+            hz = safe_float(raw_obj.get("hz"), 0.0)
+            res = {
+                "ok": True,
+                "source": source,
+                "status": {
+                    "connected": bool(raw_obj.get("has_lidar", False)),
+                    "source": source,
+                    "port": buoy_ip,
+                    "baud": 115200,
+                    "pwm": safe_int(raw_obj.get("pwm"), 180),
+                    "error": "" if raw_obj.get("has_lidar") else "Chưa nhận gói YDS2MD trên ESP32-S3",
+                    "point_count": len(pts),
+                    "min_mm": safe_int(raw_obj.get("min_mm"), 0),
+                    "min_deg": safe_float(raw_obj.get("min_deg"), 0.0),
+                    "pkts_ok": ok_p,
+                    "pkts_bad": bad_p,
+                    "cs_pct": cs_pct,
+                    "pts_s": int(round(len(pts) * hz)) if hz > 0 else len(pts),
+                    "scan_hz": hz,
+                    "rpm": safe_int(raw_obj.get("rpm"), 0),
+                },
+                "sectors": _compute_lidar_sectors(pts),
+                "points": pts,
+                "usv": usv_info,
+            }
+        else:
+            res = {
+                "ok": True,
+                "source": "none",
+                "status": {
+                    "connected": False,
+                    "source": "none",
+                    "port": "",
+                    "baud": 0,
+                    "pwm": 180,
+                    "error": "Chưa có luồng LiDAR (chưa nối Phao ESP32-S3 hoặc cầu COM15 :8765)",
+                    "point_count": 0,
+                    "min_mm": 0,
+                    "min_deg": 0.0,
+                    "pkts_ok": 0,
+                    "pkts_bad": 0,
+                    "cs_pct": 0.0,
+                    "pts_s": 0,
+                    "scan_hz": 0.0,
+                    "rpm": 0,
+                },
+                "sectors": {str(s * 45): 0 for s in range(8)},
+                "points": [],
+                "usv": usv_info,
+            }
+
+        with _lidar_cache_lock:
+            _lidar_cache_mono = time.monotonic()
+            _lidar_cache_data = res
+        return res
+
+
+def _forward_lidar_pwm(val: int) -> dict:
+    val = max(0, min(255, int(val)))
+    with telemetry_lock:
+        latest_telemetry["lidar_pwm"] = val
+    w_cfg = load_buoy_wifi_config()
+    buoy_ip = (w_cfg.get("buoy_ip") or "").strip()
+    sources = []
+    if _lidar_pwm_inflight_lock.acquire(blocking=False):
+        try:
+            if w_cfg.get("enabled") and buoy_ip and _is_valid_buoy_host(buoy_ip):
+                try:
+                    buoy_tok = (os.environ.get("USV_OTA_TOKEN") or GCS_ADMIN_TOKEN or "").strip()
+                    hdrs = {"X-GCS-Token": buoy_tok} if buoy_tok else {}
+                    req = urllib.request.Request(f"http://{buoy_ip}/api/lidar_pwm?val={val}", data=b"", headers=hdrs, method="POST")
+                    with _buoy_opener.open(req, timeout=0.45) as resp:
+                        if resp.status == 200:
+                            sources.append(f"ESP32-S3 ({buoy_ip})")
+                except Exception:
+                    pass
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:8765/api/pwm?val={val}")
+                with urllib.request.urlopen(req, timeout=0.45) as resp:
+                    if resp.status == 200:
+                        sources.append("Mega Bench (COM15)")
+            except Exception:
+                pass
+        finally:
+            _lidar_pwm_inflight_lock.release()
+    if enqueue_serial_cmd(f"CMD:{val},90,42"):
+        sources.append("LoRa CMD:42")
+    return {
+        "ok": len(sources) > 0,
+        "pwm": val,
+        "source": " + ".join(sources) if sources else "none",
+        "cmd": f"CMD:{val},90,42",
+    }
+
+
+def _calc_point_pollution(ph: float, tds: float, ntu: float, do_val: float, wqi: float, metric: str = "composite") -> tuple:
+    """Compute QCVN 08:2023 water pollution severity (0..100) and classification label."""
+    ntu_s = min(100.0, max(0.0, ntu)) if ntu > 0.0 else 0.0
+    ph_s = min(100.0, abs(ph - 7.0) / 2.5 * 100.0) if ph > 0.5 else 0.0
+    tds_s = min(100.0, max(0.0, tds / 1500.0 * 100.0)) if tds > 0.0 else 0.0
+    do_s = min(100.0, max(0.0, (7.0 - do_val) / 5.0 * 100.0)) if do_val > 0.0 else 0.0
+
+    m = (metric or "composite").strip().lower()
+    if m == "ntu":
+        sev = ntu_s
+    elif m == "ph":
+        sev = ph_s
+    elif m == "tds":
+        sev = tds_s
+    elif m == "do":
+        sev = do_s
+    else:
+        base_comp = 0.55 * ntu_s + 0.25 * ph_s + 0.20 * do_s
+        sev = max(max(0.0, 100.0 - wqi), base_comp) if wqi > 0.0 else max(ntu_s, ph_s, tds_s, do_s)
+    sev = round(min(100.0, max(0.0, sev)), 1)
+
+    if sev < 15.0:
+        grade = "A1 (Rất sạch)"
+    elif sev < 30.0:
+        grade = "A2 (Tốt)"
+    elif sev < 55.0:
+        grade = "B1 (Trung bình)"
+    elif sev < 75.0:
+        grade = "B2 (Ô nhiễm nhẹ)"
+    else:
+        grade = "Ô nhiễm nặng (>B2)"
+    return sev, grade
+
+
+def _build_pollution_map_payload(metric: str = "composite", query: dict = None) -> dict:
+    """Build 3D regional water pollution coordinates (local meters + QCVN severity) from real GPS samples or active demo."""
+    m = (metric or "composite").strip().lower()
+    if m not in ("composite", "ntu", "ph", "tds", "do"):
+        m = "composite"
+
+    sample, rows, is_demo, _, scenario = _get_analytics_context(query)
+    raw_pts = []
+
+    if is_demo:
+        base_lat = safe_float(sample.get("lat"), 10.97425)
+        base_lng = safe_float(sample.get("lng"), 106.99248)
+        for idx, r in enumerate((rows or [])[-24:]):
+            ang = idx * 0.55
+            rad_deg = (1.5 + (idx % 5) * 0.9) / 111320.0
+            r_lat = safe_float(r.get("lat"), 0.0)
+            r_lng = safe_float(r.get("lng"), 0.0)
+            if abs(r_lat) <= 0.001 or abs(r_lng) <= 0.001:
+                r_lat = base_lat + rad_deg * math.cos(ang)
+                r_lng = base_lng + rad_deg * math.sin(ang)
+            raw_pts.append({
+                "lat": r_lat,
+                "lng": r_lng,
+                "ph": safe_float(r.get("ph"), 0.0),
+                "tds": safe_float(r.get("tds"), 0.0),
+                "ntu": safe_float(r.get("ntu"), 0.0),
+                "do": safe_float(r.get("do"), 0.0),
+                "temp": safe_float(r.get("temp"), 0.0),
+                "depth": safe_float(r.get("depth"), 0.3),
+                "wqi": safe_float(r.get("wqi"), 0.0),
+                "time": str(r.get("time") or ""),
+            })
+        source = f"DEMO_SHOWCASE ({scenario})"
+    else:
+        for r in (rows or [])[-200:]:
+            r_lat = safe_float(r.get("lat"), 0.0)
+            r_lng = safe_float(r.get("lng"), 0.0)
+            if abs(r_lat) > 0.001 and abs(r_lng) > 0.001:
+                raw_pts.append({
+                    "lat": r_lat,
+                    "lng": r_lng,
+                    "ph": safe_float(r.get("ph"), 0.0),
+                    "tds": safe_float(r.get("tds"), 0.0),
+                    "ntu": safe_float(r.get("ntu"), 0.0),
+                    "do": safe_float(r.get("do"), 0.0),
+                    "temp": safe_float(r.get("temp"), 0.0),
+                    "depth": safe_float(r.get("depth"), 0.0),
+                    "wqi": safe_float(r.get("wqi"), 0.0),
+                    "time": str(r.get("time") or ""),
+                })
+        live_up = bool(sample.get("online", False))
+        has_live_water = live_up and (
+            safe_float(sample.get("ph"), 0.0) > 0.5
+            or safe_float(sample.get("ntu"), 0.0) > 0.0
+            or safe_float(sample.get("tds"), 0.0) > 0.0
+            or safe_float(sample.get("wqi"), 0.0) > 0.0
+        )
+        if has_live_water:
+            s_lat = safe_float(sample.get("lat"), 0.0)
+            s_lng = safe_float(sample.get("lng"), 0.0)
+            if abs(s_lat) > 0.001 and abs(s_lng) > 0.001:
+                raw_pts.append({
+                    "lat": s_lat,
+                    "lng": s_lng,
+                    "ph": safe_float(sample.get("ph"), 0.0),
+                    "tds": safe_float(sample.get("tds"), 0.0),
+                    "ntu": safe_float(sample.get("ntu"), 0.0),
+                    "do": safe_float(sample.get("do"), 0.0),
+                    "temp": safe_float(sample.get("temp"), 0.0),
+                    "depth": safe_float(sample.get("dep"), 0.0),
+                    "wqi": safe_float(sample.get("wqi"), 0.0),
+                    "time": "LIVE",
+                })
+                source = "LIVE+HISTORY"
+            elif raw_pts:
+                source = "HISTORY_GPS"
+            else:
+                raw_pts.append({
+                    "lat": 0.0,
+                    "lng": 0.0,
+                    "ph": safe_float(sample.get("ph"), 0.0),
+                    "tds": safe_float(sample.get("tds"), 0.0),
+                    "ntu": safe_float(sample.get("ntu"), 0.0),
+                    "do": safe_float(sample.get("do"), 0.0),
+                    "temp": safe_float(sample.get("temp"), 0.0),
+                    "depth": safe_float(sample.get("dep"), 0.0),
+                    "wqi": safe_float(sample.get("wqi"), 0.0),
+                    "time": "LIVE_LOCAL",
+                })
+                source = "LIVE_LOCAL"
+        else:
+            source = "HISTORY_GPS" if raw_pts else "EMPTY"
+
+    if not raw_pts:
+        return {
+            "ok": True,
+            "metric": m,
+            "source": "EMPTY",
+            "is_demo": is_demo,
+            "origin_lat": 0.0,
+            "origin_lng": 0.0,
+            "span_m": 6.0,
+            "point_count": 0,
+            "summary": {"avg_severity": 0.0, "max_severity": 0.0, "hotspots": 0, "worst_qcvn": "CHUA_CO_MAU"},
+            "points": [],
+        }
+
+    origin_lat = raw_pts[-1]["lat"]
+    origin_lng = raw_pts[-1]["lng"]
+    cos_lat = math.cos(math.radians(origin_lat)) if abs(origin_lat) > 0.001 else 1.0
+
+    projected = []
+    for p in raw_pts:
+        if abs(origin_lat) > 0.001 and abs(p["lat"]) > 0.001:
+            xm = round((p["lng"] - origin_lng) * 111320.0 * cos_lat, 2)
+            zm = round(-(p["lat"] - origin_lat) * 111320.0, 2)
+        else:
+            xm, zm = 0.0, 0.0
+        sev, grade = _calc_point_pollution(p["ph"], p["tds"], p["ntu"], p["do"], p["wqi"], m)
+        entry = {
+            "x": xm,
+            "z": zm,
+            "depth": round(p["depth"], 2),
+            "lat": round(p["lat"], 6),
+            "lng": round(p["lng"], 6),
+            "ph": round(p["ph"], 2),
+            "tds": round(p["tds"], 1),
+            "ntu": round(p["ntu"], 1),
+            "do": round(p["do"], 2),
+            "temp": round(p["temp"], 1),
+            "wqi": round(p["wqi"], 1),
+            "severity": sev,
+            "grade": grade,
+            "time": p["time"],
+        }
+        if projected and abs(projected[-1]["x"] - xm) < 0.15 and abs(projected[-1]["z"] - zm) < 0.15:
+            projected[-1] = entry
+        else:
+            projected.append(entry)
+
+    projected = projected[-80:]
+    sevs = [x["severity"] for x in projected]
+    max_sev = max(sevs)
+    worst_pt = max(projected, key=lambda x: x["severity"])
+    max_r = max([math.hypot(x["x"], x["z"]) for x in projected] + [6.0])
+    return {
+        "ok": True,
+        "metric": m,
+        "source": source,
+        "is_demo": is_demo,
+        "origin_lat": round(origin_lat, 6),
+        "origin_lng": round(origin_lng, 6),
+        "span_m": round(max_r, 2),
+        "point_count": len(projected),
+        "summary": {
+            "avg_severity": round(sum(sevs) / len(sevs), 1),
+            "max_severity": round(max_sev, 1),
+            "hotspots": sum(1 for s in sevs if s >= 55.0),
+            "worst_qcvn": worst_pt["grade"],
+        },
+        "points": projected,
     }
 
 
@@ -2069,7 +3621,7 @@ def build_stratified_csv_bytes(rows: list, snap: dict) -> bytes:
             temp = safe_float(layer.get("t"), 0.0)
             wqi = calc_wqi(ph, do_v, tds, ntu, temp)
             grade = calc_qcvn08_grade(ph, do_v, ntu, tds)
-            writer.writerow([now_str, label, f"{depth_m:.1f}", f"{ph:.2f}", f"{do_v:.2f}", f"{tds:.0f}", f"{ntu:.1f}", f"{temp:.1f}", wqi, grade, strat_note])
+            writer.writerow([sanitize_csv_cell(x) for x in (now_str, label, f"{depth_m:.1f}", f"{ph:.2f}", f"{do_v:.2f}", f"{tds:.0f}", f"{ntu:.1f}", f"{temp:.1f}", wqi, grade, strat_note)])
 
     for r in (rows or []):
         ph = safe_float(r.get("ph"), 0.0)
@@ -2081,7 +3633,7 @@ def build_stratified_csv_bytes(rows: list, snap: dict) -> bytes:
         wqi = safe_int(r.get("wqi"), 0) or calc_wqi(ph, do_v, tds, ntu, temp)
         grade = calc_qcvn08_grade(ph, do_v, ntu, tds)
         layer_tag = "Bottom" if dep >= 1.4 else ("Mid" if dep >= 0.7 else "Surface")
-        writer.writerow([
+        writer.writerow([sanitize_csv_cell(x) for x in (
             str(r.get("time") or now_str),
             layer_tag,
             f"{dep:.2f}",
@@ -2093,7 +3645,7 @@ def build_stratified_csv_bytes(rows: list, snap: dict) -> bytes:
             wqi,
             grade,
             "SURVEY_ROW",
-        ])
+        )])
 
     return buf.getvalue().encode("utf-8-sig")
 
@@ -2270,6 +3822,16 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload_bytes)
 
+    def _send_download(self, content_type: str, filename: str, payload_bytes: bytes):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload_bytes)))
+        self.send_cors_headers()
+        self.end_headers()
+        self.wfile.write(payload_bytes)
+
     def _get_session_cookie(self) -> str:
         raw_cookie = self.headers.get("Cookie") or ""
         for part in raw_cookie.split(";"):
@@ -2301,6 +3863,19 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         self._send_json(401, {"ok": False, "err": "Unauthorized: Valid X-GCS-Token or session required"})
         return False
 
+    def _is_ingest_authorized(self) -> bool:
+        if self._check_auth_quiet():
+            return True
+        usv_key = (self.headers.get("X-USV-Key") or "").strip()
+        env_key = (os.environ.get("USV_INGEST_KEY") or "").strip()
+        if usv_key and (
+            hmac.compare_digest(usv_key, GCS_ADMIN_TOKEN)
+            or (env_key and hmac.compare_digest(usv_key, env_key))
+        ):
+            return True
+        self._send_json(401, {"ok": False, "err": "Unauthorized: Valid X-USV-Key or X-GCS-Token required"})
+        return False
+
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_cors_headers()
@@ -2318,6 +3893,143 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(400, {"ok": False, "err": "Invalid Content-Length"})
             return
+
+        if path == "/api/cam_upload":
+            if content_length <= 0 or content_length > 512 * 1024:
+                self._send_json(413 if content_length > 512 * 1024 else 400, {"ok": False, "err": "Invalid JPEG size"})
+                return
+            if not self._is_ingest_authorized():
+                return
+            raw_img = self.rfile.read(content_length)
+            if len(raw_img) < 128 or not raw_img.startswith(b"\xff\xd8"):
+                self._send_json(400, {"ok": False, "err": "Payload is not a valid JPEG"})
+                return
+            client_ip = self.client_address[0] if self.client_address else ""
+            ai_cls = safe_int(self.headers.get("X-AI-Class"), 0, 0, 10)
+            ai_lbl_raw = sanitize_serial_line(self.headers.get("X-AI-Label") or "")
+            ai_lbl = (ai_lbl_raw[:24] if ai_lbl_raw else "CHUA_CO")
+            ai_alg = safe_int(self.headers.get("X-AI-Algae"), 0, 0, 100)
+            ai_mud = safe_int(self.headers.get("X-AI-Mud"), 0, 0, 100)
+            ai_oil = safe_int(self.headers.get("X-AI-Oil"), 0, 0, 100)
+            ai_deb = safe_int(self.headers.get("X-AI-Debris"), 0, 0, 100)
+            ai_brt = safe_int(self.headers.get("X-AI-Bright"), 0, 0, 100)
+            ai_pers = safe_int(self.headers.get("X-AI-Person"), 0, 0, 100)
+            ai_pers_det = is_truthy(self.headers.get("X-AI-Person-Detected")) or (ai_cls == 5)
+            ai_pers_thresh_raw = self.headers.get("X-AI-Person-Thresh")
+            ai_pers_thresh = safe_int(ai_pers_thresh_raw, None, 30, 95) if ai_pers_thresh_raw is not None else None
+            ai_box_raw = str(self.headers.get("X-AI-Person-Box") or "").strip()
+            ai_box = [0, 0, 0, 0]
+            if ai_box_raw:
+                bparts = ai_box_raw.split(",")
+                if len(bparts) >= 4:
+                    ai_box = [safe_int(bparts[k], 0, 0, 100) for k in range(4)]
+            ai_inf_ms = safe_int(self.headers.get("X-AI-Infer-Ms"), 0, 0, 60000)
+            ai_mod_ver = sanitize_serial_line(self.headers.get("X-AI-Model-Ver") or "")[:40]
+            ai_anom = is_truthy(self.headers.get("X-AI-Anomaly")) or ai_pers_det
+            has_ai_hdr = (
+                (self.headers.get("X-AI-Label") is not None)
+                or (self.headers.get("X-AI-Class") is not None)
+                or (self.headers.get("X-AI-Person") is not None)
+                or (self.headers.get("X-AI-Person-Detected") is not None)
+            )
+            now_mono = time.monotonic()
+            save_anom_snap = False
+            with _cam_upload_lock:
+                global _cam_latest_jpeg, _cam_latest_meta
+                _cam_latest_jpeg = raw_img
+                _cam_latest_meta["ts_mono"] = now_mono
+                _cam_latest_meta["frames_rx"] += 1
+                _cam_latest_meta["size_bytes"] = len(raw_img)
+                _cam_latest_meta["source_ip"] = client_ip
+                if has_ai_hdr:
+                    _cam_latest_meta["ai"].update({
+                        "ok": True,
+                        "class_id": ai_cls,
+                        "label": ai_lbl,
+                        "algae_pct": ai_alg,
+                        "mud_pct": ai_mud,
+                        "oil_pct": ai_oil,
+                        "debris_pct": ai_deb,
+                        "bright_pct": ai_brt,
+                        "person_pct": ai_pers,
+                        "person_detected": ai_pers_det,
+                        **({"person_thresh": ai_pers_thresh} if ai_pers_thresh is not None else {}),
+                        "person_box": ai_box,
+                        "infer_ms": ai_inf_ms,
+                        "model_ver": ai_mod_ver,
+                        "anomaly": ai_anom,
+                    })
+                if ai_anom and (now_mono - float(_cam_latest_meta.get("last_ai_save_mono", 0.0))) >= 8.0:
+                    _cam_latest_meta["last_ai_save_mono"] = now_mono
+                    _cam_latest_meta["ai"]["snapshots_saved"] = int(_cam_latest_meta["ai"].get("snapshots_saved", 0)) + 1
+                    save_anom_snap = True
+                frames_rx = _cam_latest_meta["frames_rx"]
+                ai_snapshot = dict(_cam_latest_meta["ai"])
+            if has_ai_hdr:
+                with telemetry_lock:
+                    latest_telemetry["cam_ai"] = dict(ai_snapshot)
+            with _cam_disk_lock:
+                try:
+                    data_dir = DATA_DIR
+                    os.makedirs(data_dir, exist_ok=True)
+                    cam_dst = os.path.join(data_dir, "cam_latest.jpg")
+                    cam_tmp = None
+                    try:
+                        with tempfile.NamedTemporaryFile(dir=data_dir, prefix=".cam_", suffix=".tmp", delete=False) as cfh:
+                            cam_tmp = cfh.name
+                            cfh.write(raw_img)
+                            cfh.flush()
+                        os.replace(cam_tmp, cam_dst)
+                    except OSError:
+                        if cam_tmp and os.path.exists(cam_tmp):
+                            try:
+                                os.remove(cam_tmp)
+                            except OSError:
+                                pass
+                    if save_anom_snap:
+                        snap_dir = os.path.join(data_dir, "ai_snapshots")
+                        os.makedirs(snap_dir, exist_ok=True)
+                        safe_lbl = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in ai_lbl)[:16] or "ANOM"
+                        snap_path = os.path.join(snap_dir, f"ai_{int(time.time())}_{safe_lbl}.jpg")
+                        with open(snap_path, "wb") as sfh:
+                            sfh.write(raw_img)
+                        saved_list = sorted(
+                            (os.path.join(snap_dir, fn) for fn in os.listdir(snap_dir) if fn.endswith(".jpg")),
+                            key=lambda p: os.path.getmtime(p),
+                        )
+                        for old_p in saved_list[:-30]:
+                            try:
+                                os.remove(old_p)
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+            self._send_json(200, {"ok": True, "size": len(raw_img), "frames_rx": frames_rx, "ai": ai_snapshot})
+            return
+
+        ctype_raw = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if path == "/api/ai_dataset/label" and ctype_raw == "image/jpeg":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            label_name = str((query.get("label") or [""])[0] or "").strip().lower()
+            if label_name not in ("person", "background"):
+                self._send_json(400, {"ok": False, "err": "label phải là 'person' hoặc 'background'"})
+                return
+            if content_length <= 0 or content_length > 512 * 1024:
+                self._send_json(413 if content_length > 512 * 1024 else 400, {"ok": False, "err": "Invalid JPEG size"})
+                return
+            raw_img = self.rfile.read(content_length)
+            if len(raw_img) < 128 or not raw_img.startswith(b"\xff\xd8"):
+                self._send_json(400, {"ok": False, "err": "Payload is not a valid JPEG"})
+                return
+            try:
+                saved_info = _save_dataset_jpeg(label_name, raw_img)
+                self._send_json(200, {"ok": True, "label": label_name, **saved_info})
+            except OSError as exc:
+                self._send_json(500, {"ok": False, "err": f"Không lưu được ảnh mẫu: {exc}"})
+            return
+
         if content_length < 0 or content_length > MAX_BODY_BYTES:
             self._send_json(413, {"ok": False, "err": "Payload Too Large"})
             return
@@ -2326,7 +4038,8 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         ctype_hdr = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         req_data = {}
         if body.strip():
-            if ctype_hdr == "application/x-www-form-urlencoded":
+            stripped_body = body.lstrip()
+            if ctype_hdr == "application/x-www-form-urlencoded" and not stripped_body.startswith("{"):
                 parsed_qs = urllib.parse.parse_qs(body, keep_blank_values=True)
                 req_data = {k: (v[0] if len(v) == 1 else v) for k, v in parsed_qs.items()}
             else:
@@ -2395,6 +4108,235 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 else:
                     query[k] = [str(v)]
             self.handle_cmd_request(query)
+            return
+
+        elif path == "/api/ingest":
+            if not self._is_ingest_authorized():
+                return
+            if not isinstance(req_data, dict) or not req_data:
+                self._send_json(400, {"ok": False, "err": "Invalid JSON telemetry payload"})
+                return
+            global _ingest_rx_count, _ingest_last_mono
+            client_ip = self.client_address[0] if self.client_address else ""
+            device_id = sanitize_serial_line(str(req_data.get("device_id") or "USV-GCS-01")) or "USV-GCS-01"
+            ph = safe_float(req_data.get("ph"), 0.0)
+            tds = safe_float(req_data.get("tds"), 0.0)
+            ntu = safe_float(req_data.get("ntu"), 0.0)
+            temp = safe_float(req_data.get("temp"), 0.0)
+            do_val = safe_float(req_data.get("do"), 0.0)
+            if do_val <= 0.0 and (ph > 0.5 or ntu > 0.0 or tds > 0.0):
+                do_val = estimate_virtual_do(temp if temp > 0 else 25.0, tds, ph if ph > 0 else 7.0, ntu)
+            wqi = safe_float(req_data.get("wqi"), 0.0)
+            if wqi <= 0.0 and (ph > 0.5 or tds > 0.0 or ntu > 0.0):
+                wqi = float(calc_wqi(ph if ph > 0 else 7.0, do_val, tds, ntu, temp if temp > 0 else 25.0))
+            qcvn_lbl = calc_qcvn08_grade(ph, do_val, ntu, tds) if (ph > 0.5 or tds > 0.0 or ntu > 0.0) else "CHUA_CO_MAU"
+            poll_sev, poll_grade = _calc_point_pollution(ph, tds, ntu, do_val, wqi, "composite")
+
+            bat = safe_float(req_data.get("bat"), 0.0)
+            amp = safe_float(req_data.get("amp"), 0.0)
+            solv = safe_float(req_data.get("solv"), 0.0)
+            solw = safe_float(req_data.get("solw"), 0.0)
+            bstv = safe_float(req_data.get("bstv"), 0.0)
+            lat = safe_float(req_data.get("lat"), 0.0)
+            lng = safe_float(req_data.get("lng"), 0.0)
+            hdg = safe_float(req_data.get("hdg"), 0.0)
+            roll = safe_float(req_data.get("roll"), 0.0)
+            pitch = safe_float(req_data.get("pitch"), 0.0)
+            dep = safe_float(req_data.get("dep"), 0.0)
+            dist_f = safe_float(req_data.get("dist_f"), -1.0)
+            dist_l = safe_float(req_data.get("dist_l"), -1.0)
+            dist_r = safe_float(req_data.get("dist_r"), -1.0)
+            sonar_f_cm = safe_float(req_data.get("sonar_f_cm"), dist_f)
+            lidar_cm = safe_float(req_data.get("lidar_cm"), dist_f)
+            hcsr04_cm = safe_float(req_data.get("hcsr04_cm"), -1.0)
+            hcsr04_ok = bool(req_data.get("hcsr04_ok", hcsr04_cm > 0.0))
+            air_temp = safe_float(req_data.get("air_temp"), 0.0)
+            air_hum = safe_float(req_data.get("air_hum"), 0.0)
+            dew_point = safe_float(req_data.get("dew_point"), 0.0)
+            dht_ok = bool(req_data.get("dht_ok", air_hum > 0.0))
+            hull_cond_warn = bool(req_data.get("hull_cond_warn", dht_ok and air_hum >= 82.0))
+            lidar_hz = safe_float(req_data.get("lidar_hz"), 0.0)
+            seq = safe_int(req_data.get("seq"), 0)
+            hwm = safe_int(req_data.get("hwm"), 0)
+            alr = safe_int(req_data.get("alr"), 0)
+            s3_bflags = safe_int(req_data.get("s3_bflags"), 0)
+            if req_data.get("ads1115"):
+                s3_bflags |= 0x80
+            rssi = safe_int(req_data.get("rssi"), -70)
+            snr = safe_float(req_data.get("snr"), 0.0)
+            link_tier = sanitize_serial_line(str(req_data.get("link_tier") or "WIFI_CLOUD")) or "WIFI_CLOUD"
+            bat_cells = calc_battery_cell_count(bat) if bat > 0.5 else 3
+            bat_pct = calc_battery_percent(bat, bat_cells) if bat > 0.5 else 0
+            ec = round(tds * 2.0, 1) if tds > 0.0 else 0.0
+            watt_val = round(bat * amp, 2)
+            gps_fix = abs(lat) > 0.001 or abs(lng) > 0.001
+
+            lidar_pwm_in = safe_int(req_data.get("lidar_pwm"), None, 0, 255) if req_data.get("lidar_pwm") is not None else None
+            lidar_rpm_in = safe_int(req_data.get("lidar_rpm"), None, 0, 10000) if req_data.get("lidar_rpm") is not None else None
+            lidar_rpm_val = lidar_rpm_in if (lidar_rpm_in is not None and lidar_rpm_in > 0) else (int(round(lidar_hz * 60.0)) if lidar_hz > 0.2 else 0)
+            pos_dists = [v for v in (dist_f, dist_l, dist_r) if v > 0.0]
+            dist_min = safe_float(req_data.get("dist"), min(pos_dists) if pos_dists else -1.0)
+            sonar_ok_in = bool(req_data.get("sonar_ok", sonar_f_cm > 0.0))
+
+            cam_ai_in = req_data.get("cam_ai") if isinstance(req_data.get("cam_ai"), dict) else None
+            cam_ai_snap = None
+            if cam_ai_in is not None and bool(cam_ai_in.get("ok")):
+                raw_cls = cam_ai_in.get("class_id") if cam_ai_in.get("class_id") is not None else cam_ai_in.get("class")
+                ai_cls_in = safe_int(raw_cls, 0, 0, 10)
+                ai_lbl_in = sanitize_serial_line(str(cam_ai_in.get("label") or ""))[:24] or CAM_AI_LABELS.get(ai_cls_in, "NUOC SACH")
+                raw_alg = cam_ai_in.get("algae_pct") if cam_ai_in.get("algae_pct") is not None else cam_ai_in.get("algae")
+                raw_mud = cam_ai_in.get("mud_pct") if cam_ai_in.get("mud_pct") is not None else cam_ai_in.get("mud")
+                raw_oil = cam_ai_in.get("oil_pct") if cam_ai_in.get("oil_pct") is not None else cam_ai_in.get("oil")
+                raw_deb = cam_ai_in.get("debris_pct") if cam_ai_in.get("debris_pct") is not None else cam_ai_in.get("debris")
+                raw_brt = cam_ai_in.get("bright_pct") if cam_ai_in.get("bright_pct") is not None else cam_ai_in.get("bright")
+                raw_per = cam_ai_in.get("person_pct") if cam_ai_in.get("person_pct") is not None else cam_ai_in.get("person")
+                per_det_in = bool(cam_ai_in.get("person_detected")) or (ai_cls_in == 5)
+                with _cam_upload_lock:
+                    cam_upd = {
+                        "ok": True,
+                        "class_id": ai_cls_in,
+                        "label": ai_lbl_in,
+                        "algae_pct": safe_int(raw_alg, 0, 0, 100),
+                        "mud_pct": safe_int(raw_mud, 0, 0, 100),
+                        "oil_pct": safe_int(raw_oil, 0, 0, 100),
+                        "debris_pct": safe_int(raw_deb, 0, 0, 100),
+                        "bright_pct": safe_int(raw_brt, 0, 0, 100),
+                        "person_pct": safe_int(raw_per, 0, 0, 100),
+                        "person_detected": per_det_in,
+                        "anomaly": bool(cam_ai_in.get("anomaly", False)),
+                    }
+                    if cam_ai_in.get("fps_x10") is not None:
+                        cam_upd["fps_x10"] = safe_int(cam_ai_in.get("fps_x10"), 0, 0, 2000)
+                    if cam_ai_in.get("flash_duty") is not None:
+                        cam_upd["flash_duty"] = safe_int(cam_ai_in.get("flash_duty"), 0, 0, 255)
+                    if cam_ai_in.get("flags") is not None:
+                        cam_upd["flags"] = safe_int(cam_ai_in.get("flags"), 0, 0, 255)
+                    if isinstance(cam_ai_in.get("person_box"), (list, tuple)) and len(cam_ai_in["person_box"]) == 4:
+                        cam_upd["person_box"] = [safe_int(x, 0, 0, 100) for x in cam_ai_in["person_box"]]
+                    if cam_ai_in.get("infer_ms") is not None:
+                        cam_upd["infer_ms"] = safe_int(cam_ai_in.get("infer_ms"), 0, 0, 60000)
+                    if cam_ai_in.get("model_ver"):
+                        cam_upd["model_ver"] = sanitize_serial_line(str(cam_ai_in.get("model_ver")))[:40]
+                    _cam_latest_meta["ai"].update(cam_upd)
+                    cam_ai_snap = dict(_cam_latest_meta["ai"])
+
+            gcs_diag_in = req_data.get("gcs_diag") if isinstance(req_data.get("gcs_diag"), dict) else None
+            gcs_diag_upd = {}
+            if gcs_diag_in is not None:
+                for dk, lo, hi in (
+                    ("tft_page", 0, 20), ("gear", 0, 5), ("lora_prof", 0, 4), ("bin_mode", 0, 2),
+                    ("tft_ms", 0, None), ("tft_max_ms", 0, None),
+                    ("lora_poll_us", 0, None), ("gcs_heap", 0, None), ("gcs_min_heap", 0, None),
+                    ("max_alloc_heap", 0, None), ("pkt_drop", 0, None), ("lora_rec", 0, None), ("lora_lbt", 0, None),
+                ):
+                    if gcs_diag_in.get(dk) is not None:
+                        v = safe_int(gcs_diag_in.get(dk), None, lo, hi)
+                        if v is not None:
+                            gcs_diag_upd[dk] = v
+                for bk in ("auto", "obs_avoid", "rth", "anchor", "cam_flash", "adr", "sim4g_trb"):
+                    if bk in gcs_diag_in and gcs_diag_in.get(bk) is not None:
+                        gcs_diag_upd[bk] = is_truthy(gcs_diag_in.get(bk))
+                if gcs_diag_in.get("gcs_temp") is not None:
+                    gt = safe_float(gcs_diag_in.get("gcs_temp"), None)
+                    if gt is not None:
+                        gcs_diag_upd["gcs_temp"] = gt
+                        gcs_diag_upd["gcst"] = gt
+
+            with telemetry_lock:
+                global last_usv_rx_mono
+                tele_upd = {
+                    "ph": round(ph, 2), "tds": round(tds, 1), "ec": ec, "ntu": round(ntu, 1),
+                    "temp": round(temp, 2), "do": round(do_val, 2), "wqi": int(round(wqi)),
+                    "qcvn": qcvn_lbl, "bat": round(bat, 2), "batpct": bat_pct, "amp": round(amp, 2),
+                    "watt": watt_val,
+                    "solv": round(solv, 2), "solw": round(solw, 1), "bstv": round(bstv, 2),
+                    "lat": round(lat, 6), "lng": round(lng, 6), "gps_fix": gps_fix,
+                    "hdg": round(hdg, 1), "roll": round(roll, 1), "pitch": round(pitch, 1),
+                    "dep": round(dep, 2), "dist": round(dist_min, 1),
+                    "dist_f": round(dist_f, 1), "dist_l": round(dist_l, 1), "dist_r": round(dist_r, 1),
+                    "sonar_f_cm": round(sonar_f_cm, 1), "sonar_ok": sonar_ok_in,
+                    "lidar_cm": round(lidar_cm, 1),
+                    "seq": seq, "hwm": hwm, "alr": alr,
+                    "s3_bflags": s3_bflags, "rssi": rssi, "snr": snr, "link_tier": link_tier,
+                    "link_mode": link_tier, "port": f"CLOUD:{client_ip}",
+                    "dht_ok": dht_ok, "air_temp": round(air_temp, 1), "air_hum": round(air_hum, 0),
+                    "dew_point": round(dew_point, 1), "hull_cond_warn": hull_cond_warn,
+                    "hcsr04_ok": hcsr04_ok, "hcsr04_cm": round(hcsr04_cm, 1),
+                    "lidar_hz": round(lidar_hz, 1),
+                    "lidar_rpm": lidar_rpm_val,
+                    "online": True,
+                }
+                if dht_ok:
+                    tele_upd["sound_spd_ms"] = round(331.3 + 0.606 * air_temp, 2)
+                if lidar_pwm_in is not None:
+                    tele_upd["lidar_pwm"] = lidar_pwm_in
+                if cam_ai_snap is not None:
+                    tele_upd["cam_ai"] = cam_ai_snap
+                if gcs_diag_upd:
+                    tele_upd.update(gcs_diag_upd)
+                latest_telemetry.update(tele_upd)
+                last_usv_rx_mono = time.monotonic()
+                snap_for_csv = dict(latest_telemetry)
+
+            if gps_fix:
+                check_geofence_violation(lat, lng)
+
+            with _buoy_diag_cache_lock:
+                global _buoy_diag_cache_mono, _buoy_diag_cache_data
+                _buoy_diag_cache_mono = time.monotonic()
+                bdiag_upd = {
+                    "ok": True,
+                    "ads1115": 1 if (s3_bflags & 0x80) else 0,
+                    "sonar_ok": sonar_f_cm > 0,
+                    "sonar_f_cm": sonar_f_cm if sonar_f_cm > 0 else 0.0,
+                    "hcsr04_ok": hcsr04_ok,
+                    "hcsr04_cm": hcsr04_cm if hcsr04_ok else 0.0,
+                    "lidar_ok": lidar_cm > 0,
+                    "lidar_cm": lidar_cm if lidar_cm > 0 else 0.0,
+                    "lidar_hz": lidar_hz,
+                    "lidar_rpm": lidar_rpm_val,
+                    "dht_ok": dht_ok,
+                    "air_temp": air_temp,
+                    "air_hum": air_hum,
+                    "dew_point": dew_point,
+                    "hull_cond_warn": hull_cond_warn,
+                    "dist_src": "FUSED" if (sonar_f_cm > 0 and lidar_cm > 0) else ("LIDAR" if lidar_cm > 0 else ("SONAR" if sonar_f_cm > 0 else "NONE")),
+                }
+                if lidar_pwm_in is not None:
+                    bdiag_upd["lidar_pwm"] = lidar_pwm_in
+                _buoy_diag_cache_data.update(bdiag_upd)
+
+            append_offline_csv(snap_for_csv, f"CLOUD-{device_id}")
+            db_rows = cloud_db.record_telemetry(
+                {**snap_for_csv, "vn_wqi": wqi, "sonar_f_cm": sonar_f_cm, "lidar_cm": lidar_cm, "ads1115": bool(s3_bflags & 0x80)},
+                device_id=device_id, client_ip=client_ip, pollution_sev=poll_sev,
+            )
+            with _ingest_lock:
+                global _ingest_last_alert_mono
+                _ingest_rx_count += 1
+                _ingest_last_mono = time.monotonic()
+                now_alert_m = _ingest_last_mono
+                can_alert = (now_alert_m - _ingest_last_alert_mono) >= 30.0
+                if can_alert:
+                    reasons = evaluate_emergency_conditions({**snap_for_csv, "online": True})
+                    dc_url = (load_gcs_config().get("discord") or "").strip()
+                    if reasons and is_valid_discord_webhook(dc_url):
+                        _ingest_last_alert_mono = now_alert_m
+                        threading.Thread(
+                            target=send_discord_webhook_py,
+                            args=(snap_for_csv,),
+                            kwargs={"mode": "alert", "webhook_url": dc_url, "emergency_reasons": reasons},
+                            daemon=True,
+                        ).start()
+
+            self._send_json(200, {
+                "ok": True,
+                "vn_wqi": int(round(wqi)),
+                "qcvn": qcvn_lbl,
+                "pollution_sev": poll_sev,
+                "pollution_grade": poll_grade,
+                "db_rows": db_rows,
+            })
             return
 
         elif path == "/api/cam_config":
@@ -2539,9 +4481,9 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             if not self._is_authorized(query):
                 return
             cfg = load_gcs_config()
-            for k in ("url", "discord", "ssid"):
+            for k in ("url", "discord", "ssid", "wifi_pass"):
                 if k in req_data and req_data[k] is not None:
-                    val = sanitize_serial_line(str(req_data[k]))
+                    val = _sanitize_wifi_field(str(req_data[k])) if k in ("ssid", "wifi_pass") else sanitize_serial_line(str(req_data[k]))
                     if k == "url" and val and not val.startswith("https://"):
                         self._send_json(400, {"ok": False, "err": "url must start with https://"})
                         return
@@ -2553,11 +4495,47 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                         return
                     cfg[k] = val[:512]
             save_gcs_config(cfg)
+            dispatched = []
             if "url" in req_data and cfg.get("url"):
-                enqueue_serial_cmd(f"SYNC_URL:{cfg['url']}")
+                cmd_u = f"SYNC_URL:{cfg['url']}"
+                enqueue_serial_cmd(cmd_u)
+                dispatched.append(cmd_u)
             if "discord" in req_data:
-                enqueue_serial_cmd(f"DC_URL:{cfg.get('discord', '')}")
-            self._send_json(200, {"ok": True})
+                cmd_d = f"DC_URL:{cfg.get('discord', '')}"
+                enqueue_serial_cmd(cmd_d)
+                dispatched.append(cmd_d)
+            if "ssid" in req_data and cfg.get("ssid"):
+                clean_ssid = _sanitize_wifi_field(cfg["ssid"])
+                clean_pass = _sanitize_wifi_field(cfg.get("wifi_pass", ""))
+                if clean_ssid:
+                    cmd_w = f"WIFI_SET:{clean_ssid},{clean_pass}"
+                    enqueue_serial_cmd(cmd_w)
+                    dispatched.append("WIFI_SET:" + clean_ssid)
+            self._send_json(200, {"ok": True, "dispatched": dispatched})
+            return
+
+        elif path == "/api/sync_modules":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            cfg = load_gcs_config()
+            dispatched = []
+            if cfg.get("url") and str(cfg["url"]).startswith("https://"):
+                cmd_u = f"SYNC_URL:{cfg['url']}"
+                enqueue_serial_cmd(cmd_u)
+                dispatched.append("SYNC_URL")
+            if cfg.get("discord") and is_valid_discord_webhook(cfg.get("discord", "")):
+                cmd_d = f"DC_URL:{cfg['discord']}"
+                enqueue_serial_cmd(cmd_d)
+                dispatched.append("DC_URL")
+            if cfg.get("ssid"):
+                clean_ssid = _sanitize_wifi_field(cfg["ssid"])
+                clean_pass = _sanitize_wifi_field(cfg.get("wifi_pass", ""))
+                if clean_ssid:
+                    cmd_w = f"WIFI_SET:{clean_ssid},{clean_pass}"
+                    enqueue_serial_cmd(cmd_w)
+                    dispatched.append(f"WIFI_SET:{clean_ssid}")
+            self._send_json(200, {"ok": True, "dispatched": dispatched})
             return
 
         elif path == "/api/discord_test":
@@ -2645,34 +4623,50 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                     self._send_json(403, {"ok": False, "err": "Invalid packet CRC-8"})
                     return
                 cmd_part, tail_part = body_part.rsplit("~", 1)
+                if ":" not in tail_part:
+                    self._send_json(400, {"ok": False, "err": "Malformed HMAC trailer"})
+                    return
                 seq_part, sig_part = tail_part.split(":", 1)
                 with _cmd_hmac_lock:
                     if not verify_hmac_command(cmd_part, seq_part, sig_part, last_seq=_cmd_last_seq):
                         self._send_json(403, {"ok": False, "err": "Invalid or replayed HMAC signature"})
                         return
                     _cmd_last_seq = safe_int(seq_part, _cmd_last_seq)
+                    _save_hmac_seq(_cmd_last_seq)
+                    seq_resp = _cmd_last_seq
                 out_cmd = sanitize_serial_line(cmd_part) if is_truthy(req_data.get("unwrap")) else sanitize_serial_line(packet_raw)
                 enq = 1 if (out_cmd and enqueue_serial_cmd(out_cmd)) else 0
-                self._send_json(200, {"ok": True, "enqueued": enq, "cmds": [out_cmd] if enq else [], "seq": _cmd_last_seq})
+                self._send_json(200, {"ok": True, "enqueued": enq, "cmds": [out_cmd] if enq else [], "seq": seq_resp})
                 return
 
             cmds_to_send = self._translate_query_cmds(query)
             if not cmds_to_send and "cmd" in req_data and req_data["cmd"] is not None:
                 c_raw = sanitize_serial_line(str(req_data["cmd"]))
                 if c_raw:
+                    if not _is_allowed_raw_cmd(c_raw):
+                        self._send_json(400, {"ok": False, "err": "Disallowed raw cmd prefix"})
+                        return
                     cmds_to_send.append(c_raw)
             if not cmds_to_send:
                 self._send_json(400, {"ok": False, "err": "No command specified"})
                 return
+            if len(cmds_to_send) != 1:
+                self._send_json(400, {"ok": False, "err": "HMAC commands must bind to exactly 1 command"})
+                return
 
             seq_raw = req_data.get("seq", req_data.get("hmac_seq", (query.get("seq") or query.get("hmac_seq") or [0])[0]))
             sig_raw = str(req_data.get("sig", req_data.get("hmac_sig", (query.get("sig") or query.get("hmac_sig") or [""])[0])) or "").strip()
-            target_cmd = sanitize_serial_line(str(req_data.get("cmd") or cmds_to_send[0]))
+            target_cmd = sanitize_serial_line(cmds_to_send[0])
+            explicit_cmd = sanitize_serial_line(str(req_data.get("cmd") or "")) if ("cmd" in req_data and req_data["cmd"] is not None) else ""
+            if explicit_cmd and explicit_cmd != target_cmd:
+                self._send_json(400, {"ok": False, "err": "HMAC cmd mismatch"})
+                return
             with _cmd_hmac_lock:
                 if not verify_hmac_command(target_cmd, seq_raw, sig_raw, last_seq=_cmd_last_seq):
                     self._send_json(403, {"ok": False, "err": "Invalid or replayed HMAC signature"})
                     return
                 _cmd_last_seq = safe_int(seq_raw, _cmd_last_seq)
+                _save_hmac_seq(_cmd_last_seq)
                 seq_used = _cmd_last_seq
 
             forward_signed = is_truthy(req_data.get("forward_signed"))
@@ -2680,7 +4674,8 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             enqueued = 0
             for c_str in cmds_to_send:
                 out_c = sign_hmac_command(c_str, seq_used) if forward_signed else sanitize_serial_line(c_str)
-                if out_c and enqueue_serial_cmd(out_c):
+                ok_enq = enqueue_priority_estop(out_c) if (c_str == "CMD:0,90,8") else (bool(out_c) and enqueue_serial_cmd(out_c))
+                if ok_enq:
                     enqueued += 1
                     clean_cmds.append(out_c)
             self._send_json(200, {"ok": True, "enqueued": enqueued, "cmds": clean_cmds, "seq": seq_used})
@@ -2725,13 +4720,146 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 return
             enqueued = 0
             if is_truthy(req_data.get("auto_start")):
-                cmds = ["WP_CLR"] + [f"WP_ADD:{wp['lat']:.6f},{wp['lng']:.6f}" for wp in waypoints] + ["WP_START"]
+                cmds = ["WP_CLEAR"] + [f"WP_ADD:{wp['lat']:.6f},{wp['lng']:.6f}" for wp in waypoints] + ["WP_START"]
                 for c_str in cmds:
                     if enqueue_serial_cmd(c_str):
                         enqueued += 1
                     else:
                         break
             self._send_json(200, {"ok": True, "waypoints": waypoints, "count": len(waypoints), "enqueued": enqueued})
+            return
+
+        elif path == "/api/demo_showcase":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            sc = req_data.get("scenario", "off")
+            rain_v = req_data.get("rain_mm_h", None)
+            try:
+                state = showcase_sim.set_scenario(sc, rain_mm_h=rain_v)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "err": str(exc)})
+                return
+            self._send_json(200, {"ok": True, **state})
+            return
+
+        elif path == "/api/field_notes":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            snap = build_telemetry_snapshot()
+            payload = dict(req_data)
+            if "lat" not in payload:
+                payload["lat"] = snap.get("lat", 0.0)
+            if "lng" not in payload:
+                payload["lng"] = snap.get("lng", 0.0)
+            saved = append_field_note(payload)
+            self._send_json(200, {"ok": True, "note": saved})
+            return
+
+        elif path == "/api/lidar_pwm":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            val = safe_int(req_data.get("val", (query.get("val") or ["180"])[0]), 180, 0, 255)
+            self._send_json(200, _forward_lidar_pwm(val))
+            return
+
+        elif path == "/api/cam_control":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            var_name = str(req_data.get("var", (query.get("var") or [""])[0]) or "").strip().lower()
+            allowed_vars = {"led", "auto_flash", "underwater", "ai_snap", "framesize", "quality", "speed_preset", "person_thresh"}
+            if var_name not in allowed_vars:
+                self._send_json(400, {"ok": False, "err": "Unsupported camera var"})
+                return
+            val_int = safe_int(req_data.get("val", (query.get("val") or ["0"])[0]), 0, 0, 255)
+            cam_cfg = load_cam_config()
+            base_src = str(cam_cfg.get("snapshot_url") or cam_cfg.get("stream_url") or "http://192.168.4.20/capture").strip()
+            parsed_cam = urllib.parse.urlparse(base_src)
+            cam_host = parsed_cam.hostname or "192.168.4.20"
+            cam_port = parsed_cam.port
+            if cam_port in (81, None):
+                ctrl_url = f"http://{cam_host}/control?var={urllib.parse.quote(var_name)}&val={val_int}"
+            else:
+                ctrl_url = f"http://{cam_host}:{cam_port}/control?var={urllib.parse.quote(var_name)}&val={val_int}"
+            if not is_valid_camera_url(ctrl_url):
+                self._send_json(400, {"ok": False, "err": "Invalid or blocked camera control URL"})
+                return
+            try:
+                creq = urllib.request.Request(
+                    ctrl_url,
+                    data=b"",
+                    headers={"User-Agent": "USV-CAM-CTRL/1.0", "X-GCS-Token": GCS_ADMIN_TOKEN},
+                    method="POST",
+                )
+                with _cam_opener.open(creq, timeout=1.5) as resp:
+                    body_txt = resp.read(2048).decode("utf-8", errors="replace")
+                self._send_json(200, {"ok": True, "var": var_name, "val": val_int, "cam_reply": body_txt})
+            except Exception as exc:
+                self._send_json(502, {"ok": False, "var": var_name, "val": val_int, "err": f"ESP32-CAM offline: {exc}"})
+            return
+
+        elif path == "/api/ai_dataset/label":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            label_name = str(req_data.get("label", (query.get("label") or [""])[0]) or "").strip().lower()
+            if label_name not in ("person", "background"):
+                self._send_json(400, {"ok": False, "err": "label phải là 'person' hoặc 'background'"})
+                return
+            src_mode = str(req_data.get("source", (query.get("source") or ["latest"])[0]) or "latest").strip().lower()
+            if src_mode != "latest":
+                self._send_json(400, {"ok": False, "err": "JSON mode chỉ hỗ trợ source='latest' (hoặc upload image/jpeg)"})
+                return
+            with _cam_upload_lock:
+                jpg_bytes = _cam_latest_jpeg
+            if not jpg_bytes:
+                fallback_path = os.path.join(DATA_DIR, "cam_latest.jpg")
+                if os.path.exists(fallback_path):
+                    try:
+                        with open(fallback_path, "rb") as ffh:
+                            jpg_bytes = ffh.read(512 * 1024 + 1)
+                    except OSError:
+                        jpg_bytes = b""
+            if not jpg_bytes or len(jpg_bytes) < 128 or not jpg_bytes.startswith(b"\xff\xd8"):
+                self._send_json(404, {"ok": False, "err": "Chưa có khung hình JPEG hợp lệ từ ESP32-CAM"})
+                return
+            try:
+                saved_info = _save_dataset_jpeg(label_name, jpg_bytes)
+                self._send_json(200, {"ok": True, "label": label_name, **saved_info})
+            except OSError as exc:
+                self._send_json(500, {"ok": False, "err": f"Không lưu được ảnh mẫu: {exc}"})
+            return
+
+        elif path == "/api/ai_train":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            mode = str(req_data.get("mode", (query.get("mode") or ["synthetic"])[0]) or "synthetic").strip().lower()
+            if mode not in ("synthetic", "real", "mixed"):
+                self._send_json(400, {"ok": False, "err": "mode phải là 'synthetic', 'real' hoặc 'mixed'"})
+                return
+            epochs = safe_int(req_data.get("epochs", (query.get("epochs") or ["32"])[0]), 32, 5, 80)
+            synth_count = safe_int(req_data.get("synth_count", (query.get("synth_count") or ["1800"])[0]), 1800, 120, 5000)
+            counts = _get_ai_dataset_counts()
+            if mode in ("real", "mixed") and (counts["person"] < 10 or counts["background"] < 10):
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "err": f"Cần tối thiểu 10 ảnh mỗi lớp (hiện có person={counts['person']}, background={counts['background']})",
+                        "dataset": counts,
+                    },
+                )
+                return
+            ok_start, msg_start = _start_ai_train_job(mode, epochs, synth_count)
+            if not ok_start:
+                status_code = 409 if "chay nen" in msg_start else 500
+                self._send_json(status_code, {"ok": False, "err": msg_start})
+                return
+            self._send_json(202, {"ok": True, "status": "started", "mode": mode, "epochs": epochs, "synth_count": synth_count})
             return
 
         self._send_json(404, {"ok": False, "err": "Not Found"})
@@ -2782,28 +4910,73 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         path = url_parts.path
 
         if path == "/api/telemetry":
-            self._send_json(200, build_telemetry_snapshot())
+            query = urllib.parse.parse_qs(url_parts.query)
+            self._send_json(200, build_synced_telemetry_snapshot(query))
             return
 
         elif path == "/api/diag":
-            snap = build_telemetry_snapshot()
+            snap = build_synced_telemetry_snapshot()
+            hw_snap = build_telemetry_snapshot()
             cfg = load_gcs_config()
             w_cfg = load_buoy_wifi_config()
             with telemetry_lock:
                 rx_mono = last_usv_rx_mono
                 raw_cnt = len(raw_lines_buffer)
             s_port = str(snap.get("port", "") or "")
-            rx_age = round(max(0.0, time.monotonic() - rx_mono), 1) if rx_mono > 0 else 0.0
+            rx_age = round(max(0.0, time.monotonic() - rx_mono), 1) if rx_mono > 0 else None
             dc_cfg = is_valid_discord_webhook(cfg.get("discord", ""))
             gs_cfg = bool(cfg.get("url", "").startswith("https://"))
+            is_buoy_up = bool(hw_snap.get("online", False) or hw_snap.get("wifi_buoy_online", False))
+            bdiag = _fetch_buoy_diag_snapshot(max_age_s=1.0) if is_buoy_up else {}
+            ads_flag = bool(hw_snap.get("online", False)) and bool(int(hw_snap.get("s3_bflags", 0) or 0) & 0x80)
+            ads_active = bool(bdiag.get("ads1115", 0)) or ads_flag
+            sonar_ok = bool(is_buoy_up and (bdiag.get("sonar_ok", False) or hw_snap.get("sonar_ok", False)))
+            lidar_ok = bool(is_buoy_up and (bdiag.get("lidar_ok", False) or safe_float(hw_snap.get("lidar_cm"), -1.0) > 0))
+            hcsr04_ok = bool(is_buoy_up and (bdiag.get("hcsr04_ok", False) or hw_snap.get("hcsr04_ok", False)))
+            dht_ok = bool(is_buoy_up and (bdiag.get("dht_ok", False) or hw_snap.get("dht_ok", False)))
+            db_sum = cloud_db.get_db_summary()
+            with _ingest_lock:
+                ing_cnt = _ingest_rx_count
+            with _cam_upload_lock:
+                c_ts = _cam_latest_meta["ts_mono"]
+                cam_online = bool(c_ts > 0 and (time.monotonic() - c_ts) <= 30.0)
+                cam_frames_rx = int(_cam_latest_meta["frames_rx"])
+                cam_ai_diag = dict(_cam_latest_meta.get("ai") or {})
+            ads_mv_diag = bdiag.get("ads_mv") if isinstance(bdiag.get("ads_mv"), list) else hw_snap.get("ads_mv", [])
+            ads_span_diag = bdiag.get("ads_span_mv") if isinstance(bdiag.get("ads_span_mv"), list) else hw_snap.get("ads_span_mv", [])
+            lidar_hz_out = safe_float(bdiag.get("lidar_hz") or hw_snap.get("lidar_hz"), 0.0) if is_buoy_up else 0.0
+            lidar_rpm_out = safe_int(bdiag.get("lidar_rpm") or hw_snap.get("lidar_rpm"), 0) if is_buoy_up else 0
+            if lidar_rpm_out == 0 and lidar_hz_out > 0.2:
+                lidar_rpm_out = int(round(lidar_hz_out * 60.0))
+            raw_snd_diag = bdiag.get("sound_spd_ms") if bdiag.get("sound_spd_ms") is not None else hw_snap.get("sound_spd_ms")
+            crc_ok_n = int(snap.get("crc_ok", 0) or 0)
+            pkt_drop_n = int(hw_snap.get("pkt_drop", 0) or 0)
+            if (crc_ok_n + pkt_drop_n) > 0:
+                pdr_pct = round(100.0 * crc_ok_n / (crc_ok_n + pkt_drop_n), 1)
+                if pdr_pct >= 95.0:
+                    rf_health = "EXCELLENT"
+                elif pdr_pct >= 85.0:
+                    rf_health = "GOOD"
+                elif pdr_pct >= 65.0:
+                    rf_health = "DEGRADED"
+                else:
+                    rf_health = "CRITICAL"
+            else:
+                pdr_pct = None
+                rf_health = "STANDBY"
             self._send_json(200, {
                 "ok": True,
                 "fw": FW_VERSION,
                 "online": snap.get("online", False),
+                "is_demo": snap.get("is_demo", False),
+                "demo_scenario": snap.get("demo_scenario", "off"),
                 "link_tier": snap.get("link_tier", "LORA_RF"),
                 "link_mode": snap.get("link_mode", "LORA/4G"),
                 "ho_cnt": snap.get("ho_cnt", 0),
                 "serial_port": s_port,
+                "com_port": s_port,
+                "pdr_pct": pdr_pct,
+                "rf_health": rf_health,
                 "serial_rx_age_s": rx_age,
                 "queue_len": cmd_queue.qsize(),
                 "raw_lines_count": raw_cnt,
@@ -2816,16 +4989,74 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 "hwm": snap.get("hwm", 0),
                 "adf": snap.get("adf", 0),
                 "adc_mv": [snap.get("ph_mv", 0), snap.get("tds_mv", 0), snap.get("ntu_mv", 0), snap.get("acs_mv", 0), snap.get("bat_mv", 0)],
+                "ads1115": ads_active,
+                "ads_mv": ads_mv_diag if isinstance(ads_mv_diag, list) else [],
+                "ads_span_mv": ads_span_diag if isinstance(ads_span_diag, list) else [],
+                "ads_mask": safe_int(bdiag.get("ads_mask") if bdiag else hw_snap.get("ads_mask"), 0),
+                "sonar_f_cm": safe_float(bdiag.get("sonar_f_cm") if bdiag.get("sonar_ok") else hw_snap.get("sonar_f_cm"), -1.0) if sonar_ok else -1.0,
+                "sonar_ok": sonar_ok,
+                "hcsr04_cm": safe_float(bdiag.get("hcsr04_cm") if bdiag.get("hcsr04_ok") else hw_snap.get("hcsr04_cm"), -1.0) if hcsr04_ok else -1.0,
+                "hcsr04_ok": hcsr04_ok,
+                "rear_obs_stop": bool(bdiag.get("rear_obs_stop", hw_snap.get("rear_obs_stop", False))) if is_buoy_up else False,
+                "lidar_cm": safe_float(bdiag.get("lidar_cm") if bdiag.get("lidar_ok") else hw_snap.get("lidar_cm"), -1.0) if lidar_ok else -1.0,
+                "lidar_ok": lidar_ok,
+                "lidar_hz": lidar_hz_out,
+                "lidar_rpm": lidar_rpm_out,
+                "lidar_pwm": safe_int(
+                    bdiag.get("lidar_pwm") if (isinstance(bdiag, dict) and bdiag.get("lidar_pwm") is not None)
+                    else (hw_snap.get("lidar_pwm") if hw_snap.get("lidar_pwm") is not None else 180),
+                    180, 0, 255,
+                ),
+                "dht_ok": dht_ok,
+                "air_temp": safe_float(bdiag.get("air_temp") if bdiag.get("dht_ok") else hw_snap.get("air_temp"), 0.0) if dht_ok else 0.0,
+                "air_hum": safe_float(bdiag.get("air_hum") if bdiag.get("dht_ok") else hw_snap.get("air_hum"), 0.0) if dht_ok else 0.0,
+                "dew_point": safe_float(bdiag.get("dew_point") if bdiag.get("dht_ok") else hw_snap.get("dew_point"), 0.0) if dht_ok else 0.0,
+                "heat_idx": safe_float(bdiag.get("heat_idx") if bdiag.get("dht_ok") else hw_snap.get("heat_idx"), 0.0) if dht_ok else 0.0,
+                "hull_cond_warn": bool(bdiag.get("hull_cond_warn", hw_snap.get("hull_cond_warn", False))) if dht_ok else False,
+                "sound_spd_ms": safe_float(raw_snd_diag, None),
+                "dist_src": str(bdiag.get("dist_src", "NONE")) if is_buoy_up else "NONE",
                 "s3_heap": snap.get("s3_heap", 0),
                 "s3_bflags": snap.get("s3_bflags", 0),
                 "crc_ok": snap.get("crc_ok", 0),
                 "crc_err": snap.get("crc_err", 0),
-                "sim4g_trb": snap.get("sim4g_trb", True),
+                "sim4g_trb": snap.get("sim4g_trb", None),
                 "trilink": snap.get("trilink", 0),
+                "tft_page": hw_snap.get("tft_page", 0),
+                "gear": hw_snap.get("gear", 1),
+                "auto": bool(hw_snap.get("auto", False)),
+                "obs_avoid": bool(hw_snap.get("obs_avoid", False)),
+                "rth": bool(hw_snap.get("rth", False)),
+                "anchor": bool(hw_snap.get("anchor", False)),
+                "cam_flash": bool(hw_snap.get("cam_flash", False)),
+                "tft_ms": hw_snap.get("tft_ms", 0),
+                "tft_max_ms": hw_snap.get("tft_max_ms", 0),
+                "lora_poll_us": hw_snap.get("lora_poll_us", 0),
+                "gcs_heap": hw_snap.get("gcs_heap", 0),
+                "gcs_min_heap": hw_snap.get("gcs_min_heap", 0),
+                "max_alloc_heap": hw_snap.get("max_alloc_heap", 0),
+                "gcs_temp": hw_snap.get("gcs_temp"),
+                "pkt_drop": hw_snap.get("pkt_drop", 0),
+                "adr": bool(hw_snap.get("adr", True)),
+                "lora_prof": hw_snap.get("lora_prof", 0),
+                "bin_mode": hw_snap.get("bin_mode", 2),
+                "bin_rx": hw_snap.get("bin_rx", 0),
+                "lora_ready": bool(hw_snap.get("lora_ready", True if snap.get("online") else False)),
+                "menu_idx": hw_snap.get("menu_idx", 0),
+                "cam_auto_flash": bool(hw_snap.get("cam_auto_flash", False)),
+                "cam_underwater": bool(hw_snap.get("cam_underwater", False)),
+                "solar_eco": bool(hw_snap.get("solar_eco", False)),
+                "lora_rec": hw_snap.get("lora_rec", 0),
+                "lora_lbt": hw_snap.get("lora_lbt", 0),
                 "discord_configured": dc_cfg,
                 "discord_ok": snap.get("discord_ok", 0),
                 "discord_last_status": snap.get("discord_last_status", 0),
                 "gsheets_configured": gs_cfg,
+                "cloud_db_rows": db_sum.get("total_rows", 0),
+                "cloud_db_kb": db_sum.get("db_size_kb", 0.0),
+                "ingest_rx_count": ing_cnt,
+                "cam_online": cam_online,
+                "cam_frames_rx": cam_frames_rx,
+                "cam_ai": cam_ai_diag,
                 "sync": {
                     "discord_configured": dc_cfg,
                     "discord_ok": snap.get("discord_ok", 0),
@@ -2833,6 +5064,11 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                     "gsheets_configured": gs_cfg,
                     "serial_port": s_port,
                     "wifi_buoy_online": snap.get("wifi_buoy_online", False),
+                    "is_demo": snap.get("is_demo", False),
+                    "demo_scenario": snap.get("demo_scenario", "off"),
+                    "vn_wqi": snap.get("vn_wqi", 0),
+                    "flood_level": snap.get("flood_level", "BINH_THUONG"),
+                    "strat_risk": snap.get("strat_risk", "CHUA_DO"),
                 },
                 "telemetry": snap,
             })
@@ -2849,6 +5085,9 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             return
 
         elif path == "/api/stream":
+            if not SSE_STREAM_SEMAPHORE.acquire(blocking=False):
+                self._send_json(503, {"ok": False, "err": "Too many concurrent SSE streams"})
+                return
             self.close_connection = True
             try:
                 self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -2861,14 +5100,35 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             self.send_cors_headers()
             self.end_headers()
             try:
+                last_sync_mono = 0.0
+                cached_sync = None
+                last_demo_sc = None
                 while True:
-                    snap = build_telemetry_snapshot()
+                    now_m = time.monotonic()
+                    cur_sc = showcase_sim.scenario
+                    if cached_sync is None or (now_m - last_sync_mono) >= 0.5 or cur_sc != last_demo_sc:
+                        snap = build_synced_telemetry_snapshot()
+                        cached_sync = {
+                            k: snap.get(k)
+                            for k in (
+                                "vn_wqi", "vn_wqi_grade", "vn_wqi_color",
+                                "quality_flag", "quality_score", "qcvn_label",
+                                "strat_risk", "strat_delta_t", "strat_delta_do",
+                                "flood_level", "flood_score", "sync_ts",
+                            )
+                        }
+                        last_sync_mono = now_m
+                        last_demo_sc = cur_sc
+                    else:
+                        snap = build_synced_telemetry_snapshot(cached_sync=cached_sync)
                     payload = json.dumps(_sanitize_json_val(snap), ensure_ascii=False, allow_nan=False)
                     self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     time.sleep(0.1)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
                 pass
+            finally:
+                SSE_STREAM_SEMAPHORE.release()
             return
 
         elif path == "/api/wifi_buoy_config":
@@ -2907,7 +5167,7 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             return
 
         elif path == "/api/auth_status":
-            self._send_json(200, {"authenticated": bool(self._check_auth_quiet())})
+            self._send_json(200, {"ok": True, "authenticated": bool(self._check_auth_quiet())})
             return
 
         elif path == "/api/ai_consult":
@@ -2926,13 +5186,16 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             return
 
         elif path == "/api/healer_status":
-            status_obj = {"status": "IDLE", "total_checks": 0, "issues_detected": 0, "issues_healed": 0, "recent_incidents": []}
+            status_obj = {"ok": True, "status": "IDLE", "total_checks": 0, "issues_detected": 0, "issues_healed": 0, "recent_incidents": []}
             if os.path.exists(HEALER_STATUS_PATH):
                 try:
                     with open(HEALER_STATUS_PATH, "r", encoding="utf-8") as hf:
-                        status_obj = json.load(hf)
+                        loaded = json.load(hf)
+                    if isinstance(loaded, dict):
+                        status_obj = loaded
                 except Exception:
                     pass
+            status_obj.setdefault("ok", True)
             self._send_json(200, status_obj)
             return
 
@@ -2941,6 +5204,8 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 return
             cfg = load_gcs_config()
             out = dict(cfg)
+            if out.get("wifi_pass"):
+                out["wifi_pass"] = "***"
             out["authorized"] = True
             self._send_json(200, out)
             return
@@ -2962,7 +5227,7 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                     for (seq_id, p_name, ln) in raw_lines_buffer
                     if seq_id > since_id
                 ]
-            self._send_json(200, {"lines": lines_out, "max_id": max_id})
+            self._send_json(200, {"ok": True, "lines": lines_out, "max_id": max_id})
             return
 
         elif path in ("/api/cmd", "/api/sar_victim", "/api/joy"):
@@ -2981,6 +5246,93 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             })
             return
 
+        elif path == "/api/server_status":
+            db_sum = cloud_db.get_db_summary()
+            with _cam_upload_lock:
+                cam_ts = _cam_latest_meta["ts_mono"]
+                cam_age = round(max(0.0, time.monotonic() - cam_ts), 1) if cam_ts > 0 else None
+                cam_info = {
+                    "online": bool(cam_ts > 0 and cam_age <= 30.0),
+                    "age_s": cam_age,
+                    "frames_rx": _cam_latest_meta["frames_rx"],
+                    "size_bytes": _cam_latest_meta["size_bytes"],
+                    "source_ip": _cam_latest_meta["source_ip"],
+                    "ai": dict(_cam_latest_meta.get("ai") or {}),
+                }
+            with _ingest_lock:
+                ing_cnt = _ingest_rx_count
+                ing_age = round(max(0.0, time.monotonic() - _ingest_last_mono), 1) if _ingest_last_mono > 0 else None
+            self._send_json(200, {
+                "ok": True,
+                "uptime_s": int(max(0, time.monotonic() - _server_start_mono)),
+                "ingest_rx_count": ing_cnt,
+                "ingest_age_s": ing_age,
+                "db": db_sum,
+                "cam": cam_info,
+                "endpoints": {
+                    "ingest": "/api/ingest",
+                    "cam_upload": "/api/cam_upload",
+                    "pollution_map": "/api/pollution_map",
+                    "lidar_scan": "/api/lidar_scan",
+                },
+            })
+            return
+
+        elif path == "/api/cam/status":
+            with _cam_upload_lock:
+                cam_ts = _cam_latest_meta["ts_mono"]
+                cam_age = round(max(0.0, time.monotonic() - cam_ts), 1) if cam_ts > 0 else None
+                cam_online = bool(cam_ts > 0 and cam_age <= 30.0)
+                resp_obj = {
+                    "ok": True,
+                    "online": cam_online,
+                    "age_s": cam_age,
+                    "frames_rx": _cam_latest_meta["frames_rx"],
+                    "size_bytes": _cam_latest_meta["size_bytes"],
+                    "source_ip": _cam_latest_meta["source_ip"],
+                    "latest_url": "/api/cam/latest.jpg",
+                    "ai": dict(_cam_latest_meta.get("ai") or {}),
+                }
+            self._send_json(200, resp_obj)
+            return
+
+        elif path == "/api/ai_model_status":
+            with _ai_train_lock:
+                train_snap = {
+                    "running": _ai_train_state["running"],
+                    "pid": _ai_train_state["pid"],
+                    "started_at": _ai_train_state["started_at"],
+                    "finished_at": _ai_train_state["finished_at"],
+                    "returncode": _ai_train_state["returncode"],
+                    "mode": _ai_train_state["mode"],
+                    "epochs": _ai_train_state["epochs"],
+                    "log_tail": list(_ai_train_state["log_tail"]),
+                    "last_err": _ai_train_state["last_err"],
+                }
+            self._send_json(200, {
+                "ok": True,
+                "report": _load_person_tinyml_report(),
+                "dataset": _get_ai_dataset_counts(),
+                "train": train_snap,
+            })
+            return
+
+        elif path == "/api/cam/latest.jpg":
+            with _cam_upload_lock:
+                jpg_bytes = _cam_latest_jpeg
+                cam_ts = _cam_latest_meta["ts_mono"]
+            if not jpg_bytes or cam_ts <= 0 or (time.monotonic() - cam_ts) > 120.0:
+                self._send_json(404, {"ok": False, "err": "Chưa có khung hình mới từ ESP32-CAM"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Content-Length", str(len(jpg_bytes)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(jpg_bytes)
+            return
+
         elif path == "/api/cam_stream":
             query = urllib.parse.parse_qs(url_parts.query)
             if not self._is_authorized(query):
@@ -2994,6 +5346,7 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             if not CAM_STREAM_SEMAPHORE.acquire(blocking=False):
                 self._send_json(503, {"ok": False, "err": "Too many concurrent camera streams (max 3)"})
                 return
+            self.close_connection = True
             headers_sent = False
             try:
                 try:
@@ -3117,6 +5470,98 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             self._send_json(200, fetch_thermal_snapshot())
             return
 
+        elif path == "/api/lidar_scan":
+            self._send_json(200, _fetch_live_lidar_scan())
+            return
+
+        elif path == "/api/pollution_map":
+            qs = urllib.parse.parse_qs(url_parts.query)
+            metric = str((qs.get("metric") or ["composite"])[0] or "composite")
+            self._send_json(200, _build_pollution_map_payload(metric=metric, query=qs))
+            return
+
+        elif path == "/api/lidar_pwm":
+            qs = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(qs):
+                return
+            try:
+                val = int(qs.get("val", ["180"])[0])
+            except ValueError:
+                self._send_json(400, {"ok": False, "err": "Invalid val"})
+                return
+            self._send_json(200, _forward_lidar_pwm(val))
+            return
+
+        elif path == "/api/cloud_export_csv":
+            qs = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(qs):
+                return
+            try:
+                lim = int((qs.get("limit") or ["5000"])[0])
+            except ValueError:
+                lim = 5000
+            raw_csv = cloud_db.export_csv_bytes(limit=lim)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="usv_cloud_telemetry.csv"')
+            self.send_header("Content-Length", str(len(raw_csv)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw_csv)
+            return
+
+        elif path == "/api/lidar_export_csv":
+            snap = _fetch_live_lidar_scan()
+            usv = snap.get("usv") or {}
+            lines = ["lat,lng,hdg,roll,pitch,angle_deg,dist_mm,x_m,z_m,intensity"]
+            for pt in snap.get("points") or []:
+                if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                    continue
+                ang = safe_float(pt[0], 0.0)
+                mm = safe_int(pt[1], 0)
+                if mm <= 0:
+                    continue
+                inten = safe_int(pt[2], 0) if len(pt) > 2 else 0
+                rad = math.radians(ang)
+                rm = mm / 1000.0
+                lines.append(
+                    f"{safe_float(usv.get('lat'), 0.0):.6f},{safe_float(usv.get('lng'), 0.0):.6f},"
+                    f"{safe_float(usv.get('hdg'), 0.0):.1f},{safe_float(usv.get('roll'), 0.0):.1f},{safe_float(usv.get('pitch'), 0.0):.1f},"
+                    f"{ang:.2f},{mm},{rm * math.sin(rad):.4f},{-rm * math.cos(rad):.4f},{inten}"
+                )
+            raw = ("\n".join(lines) + "\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="usv_lidar_3d_scan.csv"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        elif path == "/api/lidar_stream":
+            if not SSE_STREAM_SEMAPHORE.acquire(blocking=False):
+                self._send_json(503, {"ok": False, "err": "Too many concurrent SSE streams"})
+                return
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_cors_headers()
+            self.end_headers()
+            try:
+                while True:
+                    snap = _fetch_live_lidar_scan()
+                    msg = ("data: " + json.dumps(_sanitize_json_val(snap), separators=(",", ":"), allow_nan=False) + "\n\n").encode("utf-8")
+                    self.wfile.write(msg)
+                    self.wfile.flush()
+                    time.sleep(0.066)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+            finally:
+                SSE_STREAM_SEMAPHORE.release()
+
         elif path == "/api/export/gpx":
             if not self._is_authorized():
                 return
@@ -3176,29 +5621,18 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             if not self._is_authorized():
                 return
             now_str = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-            if os.path.exists(CSV_FILE_PATH):
-                file_size = os.path.getsize(CSV_FILE_PATH)
-                self.send_response(200)
-                self.send_header("Content-Type", "text/csv; charset=utf-8")
-                self.send_header("Content-Disposition", f'attachment; filename="usv_survey_{now_str}.csv"')
-                self.send_header("Content-Length", str(file_size))
-                self.send_cors_headers()
-                self.end_headers()
-                with open(CSV_FILE_PATH, "rb") as f:
-                    while True:
-                        chunk = f.read(65536)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-            else:
-                csv_bytes = b"No data recorded yet\n"
-                self.send_response(200)
-                self.send_header("Content-Type", "text/csv; charset=utf-8")
-                self.send_header("Content-Disposition", f'attachment; filename="usv_survey_{now_str}.csv"')
-                self.send_header("Content-Length", str(len(csv_bytes)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(csv_bytes)
+            csv_bytes = b"No data recorded yet\n"
+            with _CSV_LOCK:
+                if os.path.exists(CSV_FILE_PATH):
+                    with open(CSV_FILE_PATH, "rb") as f:
+                        csv_bytes = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="usv_survey_{now_str}.csv"')
+            self.send_header("Content-Length", str(len(csv_bytes)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(csv_bytes)
             return
 
         elif path == "/api/export/stratified_csv":
@@ -3234,6 +5668,119 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             self.wfile.write(html_bytes)
             return
 
+        elif path == "/api/analytics":
+            query = urllib.parse.parse_qs(url_parts.query)
+            sample, rows, is_demo, rain_v, sc_name = _get_analytics_context(query)
+            with _cam_upload_lock:
+                cam_ai_snap = dict(_cam_latest_meta.get("ai") or {})
+            advisory = wai.build_explainable_advisory(
+                sample, rows, profile=sample.get("prf"), rain_mm_h=rain_v,
+                cam_ai=(sample.get("cam_ai") if isinstance(sample.get("cam_ai"), dict) and sample["cam_ai"].get("ok") else cam_ai_snap),
+            )
+            self._send_json(200, {
+                "ok": True,
+                "is_demo": is_demo,
+                "demo_banner": wai.DEMO_BANNER_VI if is_demo else "",
+                "scenario": sc_name,
+                "sample": sample,
+                **advisory,
+            })
+            return
+
+        elif path == "/api/replay":
+            query = urllib.parse.parse_qs(url_parts.query)
+            sample, rows, is_demo, _, sc_name = _get_analytics_context(query)
+            self._send_json(200, {
+                "ok": True,
+                "is_demo": is_demo,
+                "demo_banner": wai.DEMO_BANNER_VI if is_demo else "",
+                "scenario": sc_name,
+                "count": len(rows),
+                "points": rows,
+            })
+            return
+
+        elif path == "/api/demo_showcase":
+            self._send_json(200, {"ok": True, **showcase_sim.get_state()})
+            return
+
+        elif path == "/api/field_notes":
+            notes = load_field_notes()
+            self._send_json(200, {"ok": True, "count": len(notes), "notes": notes})
+            return
+
+        elif path == "/api/export/geojson":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            now_str = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            _, rows, is_demo, _, _ = _get_analytics_context(query)
+            gj = json.dumps(wai.build_geojson_export(rows, is_demo=is_demo), ensure_ascii=False).encode("utf-8")
+            self._send_download("application/geo+json; charset=utf-8", f"chemstation_track_{now_str}.geojson", gj)
+            return
+
+        elif path == "/api/export/kml":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            now_str = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            _, rows, _, _, _ = _get_analytics_context(query)
+            kml_bytes = wai.build_kml_export(rows, title="ChemStation AI Survey Track")
+            self._send_download("application/vnd.google-earth.kml+xml; charset=utf-8", f"chemstation_track_{now_str}.kml", kml_bytes)
+            return
+
+        elif path == "/api/export/xlsx":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            now_str = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            sample, rows, is_demo, rain_v, _ = _get_analytics_context(query)
+            with _cam_upload_lock:
+                cam_ai_snap = dict(_cam_latest_meta.get("ai") or {})
+            advisory = wai.build_explainable_advisory(
+                sample, rows, profile=sample.get("prf"), rain_mm_h=rain_v,
+                cam_ai=(sample.get("cam_ai") if isinstance(sample.get("cam_ai"), dict) and sample["cam_ai"].get("ok") else cam_ai_snap),
+            )
+            xlsx_bytes = wai.build_xlsx_report_bytes(rows, advisory, load_field_notes(), is_demo=is_demo)
+            self._send_download("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", f"chemstation_report_{now_str}.xlsx", xlsx_bytes)
+            return
+
+        elif path == "/api/lcd_code":
+            lcd_files = []
+            for rel_p in ("src/ground_station/gcs_ui_tft.cpp", "src/ground_station/gcs_config.h"):
+                abs_p = os.path.join(BASE_DIR, rel_p.replace("/", os.sep))
+                if os.path.isfile(abs_p):
+                    with open(abs_p, "r", encoding="utf-8", errors="replace") as fh:
+                        txt = fh.read()
+                    lcd_files.append({
+                        "path": rel_p,
+                        "lines": txt.count("\n") + (1 if txt else 0),
+                        "content": txt,
+                    })
+            self._send_json(200, {"ok": True, "files": lcd_files})
+            return
+
+        elif path == "/api/export/full_report_html":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            sample, rows, is_demo, rain_v, _ = _get_analytics_context(query)
+            with _cam_upload_lock:
+                cam_ai_snap = dict(_cam_latest_meta.get("ai") or {})
+            advisory = wai.build_explainable_advisory(
+                sample, rows, profile=sample.get("prf"), rain_mm_h=rain_v,
+                cam_ai=(sample.get("cam_ai") if isinstance(sample.get("cam_ai"), dict) and sample["cam_ai"].get("ok") else cam_ai_snap),
+            )
+            html_bytes = wai.build_printable_html_report(rows, advisory, load_field_notes(), is_demo=is_demo).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(html_bytes)
+            return
+
         elif path in ("/console", "/console.html"):
             if self._serve_public_file("console.html"):
                 return
@@ -3254,8 +5801,20 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             if self._serve_public_file("hardware_3d.html"):
                 return
 
+        elif path in ("/lidar3d", "/lidar_3d", "/lidar_3d.html"):
+            if self._serve_public_file("lidar_3d.html"):
+                return
+
+        elif path in ("/ai_studio", "/ai_studio.html", "/sar_ai"):
+            if self._serve_public_file("ai_studio.html"):
+                return
+
         elif path in ("/diag", "/xray", "/diag.html"):
             if self._serve_public_file("diag.html"):
+                return
+
+        elif path in ("/lcd", "/tft", "/mfd", "/lcd.html", "/lcd_screen.html"):
+            if self._serve_public_file("lcd_screen.html"):
                 return
 
         elif path in ("/", "", "/sentinel", "/dashboard", "/studio", "/ai", "/sentinel.html", "/index.html"):
@@ -3299,6 +5858,8 @@ class GcsWebHandler(BaseHTTPRequestHandler):
 
         if _flag("auto") or query.get("w", [""])[0] == "3":
             cmds_to_send.append("CMD:0,90,3")
+        elif "auto" in query and not _flag("auto"):
+            cmds_to_send.append("CMD:0,90,2")
         elif _flag("winch_home") or query.get("w", [""])[0] == "2":
             cmds_to_send.append("CMD:0,90,2")
         elif _flag("winch_down") or query.get("w", [""])[0] == "1":
@@ -3325,9 +5886,24 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             g = safe_int(query["gear"][0], 1, 0, 2)
             with telemetry_lock:
                 latest_telemetry["gear"] = g
-        elif "page" in query:
-            pg = safe_int(query["page"][0], 0, 0, 10)
+            cmds_to_send.append(f"GEAR:{g}")
+        elif _flag("tft_recover"):
+            cmds_to_send.append("TFT_RECOVER")
+        elif "tft_page" in query or "page" in query:
+            pg = safe_int((query.get("tft_page") or query.get("page"))[0], 0, 0, 10)
             cmds_to_send.append(f"PAGE:{pg}")
+        elif "menu_exec" in query:
+            idx = safe_int(query["menu_exec"][0], 0, 0, 23)
+            cmds_to_send.append(f"MENU_EXEC:{idx}")
+        elif "cam_flash" in query:
+            duty = safe_int(query["cam_flash"][0], 0, 0, 255)
+            cmds_to_send.append(f"CAM_FLASH:{duty}")
+        elif "cam_af" in query:
+            v = 1 if _flag("cam_af") else 0
+            cmds_to_send.append(f"CAM_AUTOFLASH:{v}")
+        elif "cam_wb" in query:
+            v = 1 if _flag("cam_wb") else 0
+            cmds_to_send.append(f"CAM_WB:{v}")
         elif _flag("caljoy"):
             cmds_to_send.append("CAL_JOY")
         elif _flag("goto"):
@@ -3389,6 +5965,9 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         elif "bin_mode" in query:
             bm = safe_int(query["bin_mode"][0], 0, 0, 2)
             cmds_to_send.append(f"CMD:{bm},90,41")
+        elif "lidar_pwm" in query:
+            lp = safe_int(query["lidar_pwm"][0], 180, 0, 255)
+            cmds_to_send.append(f"CMD:{lp},90,42")
         elif "cpu_mhz" in query:
             mhz = safe_int(query["cpu_mhz"][0], 160, 80, 240)
             if mhz in (80, 160, 240):
@@ -3442,7 +6021,13 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         cmds_to_send = self._translate_query_cmds(query)
         if not cmds_to_send and "cmd" in query and query["cmd"]:
             raw_c = sanitize_serial_line(query["cmd"][0])
+            if raw_c.startswith("WIFI_SET:") and "," in raw_c[9:]:
+                w_parts = raw_c[9:].split(",", 1)
+                raw_c = f"WIFI_SET:{_sanitize_wifi_field(w_parts[0])},{_sanitize_wifi_field(w_parts[1])}"
             if raw_c:
+                if not _is_allowed_raw_cmd(raw_c):
+                    self._send_json(400, {"ok": False, "err": "Disallowed raw cmd prefix"})
+                    return
                 cmds_to_send.append(raw_c)
 
         if "hmac_seq" in query or "hmac_sig" in query:
@@ -3454,12 +6039,14 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                     self._send_json(403, {"ok": False, "err": "Invalid or replayed HMAC signature"})
                     return
                 _cmd_last_seq = safe_int(seq_val, _cmd_last_seq)
+                _save_hmac_seq(_cmd_last_seq)
 
         enqueued = 0
         clean_cmds = []
         for cmd_str in cmds_to_send:
             sanitized = sanitize_serial_line(cmd_str)
-            if sanitized and enqueue_serial_cmd(sanitized):
+            ok_enq = enqueue_priority_estop(sanitized) if (sanitized == "CMD:0,90,8") else (bool(sanitized) and enqueue_serial_cmd(sanitized))
+            if ok_enq:
                 enqueued += 1
                 clean_cmds.append(sanitized)
 
@@ -3682,6 +6269,7 @@ if __name__ == "__main__":
                 print(f"[!] Cổng HTTP không hợp lệ ({port}). Phải nằm trong khoảng 1..65535.", file=sys.stderr)
                 sys.exit(2)
 
+    cloud_db.init_db()
     init_history_cache_from_csv()
     t = threading.Thread(target=serial_reader_thread, args=(pref_port,), daemon=True)
     t.start()

@@ -89,10 +89,12 @@ Tất cả các module I2C đấu **song song** vào 2 chân `SDA` và `SCL`:
 | | `MOSI` | `GPIO 14` | | |
 | | `RST` | `GPIO 21` | | |
 | | `DIO0` | *(Không nối / `-1`)* | | Đọc cờ IRQ qua SPI để nhường `GPIO 47` cho Sonar Phải |
-| **3× Siêu âm HC-SR04 / JSN-SR04T** | `TRIG` (Trước/Trái/Phải) | `GPIO 35` | `5V` | Dùng chung chân phát xung `TRIG = GPIO 35` *(Lưu ý: nếu dùng bản `ESP32-S3-N16R8` bật Octal PSRAM `BOARD_HAS_PSRAM`/`CONFIG_SPIRAM_MODE_OCT`, GPIO 35–37 trùng bus Octal PSRAM nên bắt buộc phải đổi chân Sonar sang GPIO trống khác)* |
-| *(Tránh vật cản Sonar)* | `ECHO #1` (Trước / Front) | `GPIO 36` | | **Bắt buộc chia áp `10kΩ / 20kΩ` (5V → 3.3V)** bảo vệ GPIO *(Tránh GPIO 35–37 nếu bật Octal PSRAM N16R8)* |
-| | `ECHO #2` (Trái / Left) | `GPIO 37` | | **Bắt buộc chia áp `10kΩ / 20kΩ` (5V → 3.3V)** *(Tránh GPIO 35–37 nếu bật Octal PSRAM N16R8)* |
-| | `ECHO #3` (Phải / Right) | `GPIO 47` | | **Bắt buộc chia áp `10kΩ / 20kΩ` (5V → 3.3V)** |
+| **3× Siêu âm JSN-SR04T + HC-SR04 #2** | `TRIG` (Chung 4 kênh) | `GPIO 35` | `5V` | Dùng chung chân phát xung `TRIG = GPIO 35` *(Lưu ý: nếu dùng `ESP32-S3-N16R8` bật Octal PSRAM `BOARD_HAS_PSRAM`, đổi GPIO 35–37 sang chân khác)* |
+| *(Tránh vật cản & Lùi)* | `ECHO #1` (Trước / JSN-SR04T) | `GPIO 36` | | **Bắt buộc chia áp `10kΩ / 20kΩ` (5V → 3.3V)** *(Đo từ 20–550cm)* |
+| *(Tùy chọn LiDAR / JSN)* | `LIDAR RX / ECHO #2` | `GPIO 37` | `3.3V` | **LiDAR 360° YDS2MD-3-1** (`UART0 RX`, nối thẳng TX 3.3V -> GPIO 37) hoặc JSN Trái |
+| | `LIDAR PWM / ECHO #3` | `GPIO 47` | `3.3V` / `5V` | **LiDAR YDS2MD M-C** (LEDC 20kHz PWM) hoặc JSN Phải (qua phân áp nếu 5V) |
+| **Siêu âm #2 HC-SR04** | `TRIG` / `ECHO` | `GPIO 35` / `GPIO 44` | `5V` | **Bắt buộc chia áp `10kΩ / 20kΩ` trên chân ECHO** (`GPIO 44` header `RX`). Đo 2.5–400cm: lấp vùng mù <20cm & chặn lùi khẩn (≤30cm)! |
+| **Cảm biến DHT11** | `DATA` (`OUT`) | `GPIO 48` | `3.3V` | Nhiệt/Ẩm không khí & khoang IP67 (`0–55°C`, `5–99%`), tính điểm sương **Dew Point**, bù tốc độ âm thanh & cảnh báo ngưng tụ ẩm (`>=82%`). *(Tự tắt LED RGB onboard GPIO 48 để tránh xung đột)* |
 | **SIM 4G LTE A7680C** | `RXD` | `GPIO 41` (`TX2`) | **Buck #3 riêng (`4.2V–5V / 3A`)** | **Đấu chéo TX ↔ RX**, nối chung `GND` với ESP32-S3 |
 | | `TXD` | `GPIO 42` (`RX2`) | | Không lấy nguồn từ chân 5V của ESP32 |
 | **GPS NEO-6M** | `RX` | `GPIO 17` (`TX1`) | `3.3V` / `5V` | **Đấu chéo TX ↔ RX**, đặt ăng-ten gốm hướng lên trời |
@@ -110,8 +112,8 @@ Tất cả các module I2C đấu **song song** vào 2 chân `SDA` và `SCL`:
 | **CT1 Hành trình Đáy bùn** | `NO` / `COM` | `GPIO 38` / `GND` | Nội (`INPUT_PULLUP`) | Kích hoạt mức LOW khi chạm đáy bùn |
 | **CT2 Hành trình Home** | `NO` / `COM` | `GPIO 39` / `GND` | Nội (`INPUT_PULLUP`) | Kích hoạt mức LOW khi thu lồng về sát gầm (0.00m) |
 | **Relay Solenoid Phao CO2** | `IN` (Active-HIGH) | `GPIO 45` *(Alt: `48`)* | `5V` / `12V` | Strapping `VDD_SPI` (dùng `-D USE_SAFE_ALT_PINOUT` để dời sang `GPIO 48`, sẽ nhường LED RGB onboard trên GPIO 48); kích xung `600ms` rồi tự nhả |
-| **Còi hú cứu hộ** | `IN` (Active-HIGH) | `GPIO 46` *(Alt: `44`)* | `5V` | Strapping Boot (dùng `-D USE_SAFE_ALT_PINOUT` để dời sang `GPIO 44`, tránh Native USB `19/20` & Sonar `35/36`) |
-| **LED RGB WS2812** | Onboard | `GPIO 48` | Tích hợp trên bo | Báo trạng thái hệ thống bằng 6 màu |
+| **Còi hú cứu hộ** | `IN` (Active-HIGH) | `GPIO 46` *(Alt: `44`)* | `5V` | Strapping Boot (mặc định `46`, tránh `GPIO 44` đang dùng cho HC-SR04 #2 ECHO) |
+| **LED RGB WS2812** | Onboard | `GPIO 48` | Tích hợp trên bo | Tự động vô hiệu hóa khi gắn **DHT11 trên GPIO 48** (`PIN_DHT11 = 48`) để đảm bảo đọc xung 1-wire ổn định |
 
 ---
 
@@ -129,10 +131,9 @@ flowchart LR
     end
 
     ESP --- VSPI
-    ESP --- JOY["Joystick 1 & 2 (3.3V!)\nVRy=34, VRx=35, SW=39, JOY2_VRy=36"]
-    ESP --- SWS["7 Cong tac SW1..SW7 (GND)\n32, 33, 25, 26, 27, 14, 13"]
-    ESP --- BTNS["4 Nut thong minh (USE_GCS_LOCAL_SIM4G=0)\nBTN1=0, BTN2=12, BTN3=21, BTN4=22"]
-    ESP --- SIMGCS["SIM 4G GCS (Khi USE_GCS_LOCAL_SIM4G=1)\nRX2=21, TX2=22 (Khong dung BTN3/4)"]
+    ESP --- JOY["1 Joystick Analog (3.3V!)\nVRy=34, VRx=35, SW=27 (D27 pull-up noi)"]
+    ESP --- BTNS["4 Nut bam duy nhat (GND, INPUT_PULLUP)\nBTN1=32, BTN2=33, BTN3=25, BTN4=26"]
+    ESP --- SIMGCS["SIM 4G GCS (Tuy chon USE_GCS_LOCAL_SIM4G=1)\nRX2=21, TX2=22"]
 ```
 
 ### 2.2 Bảng nối dây chi tiết ESP32 DevKit (Trạm bờ GCS)
@@ -154,27 +155,19 @@ flowchart LR
 | — | `DIO0` | *(SPI-polled / Tùy chọn `GPIO 17`)* | Firmware Trạm bờ cấu hình `LoRa.setPins(15, 16, -1)` để đọc cờ IRQ trực tiếp qua SPI (không dùng ngắt phần cứng `DIO0` trên `GPIO 17`) |
 | — | `VCC` / `GND` | **`3.3V` (Cấm 5V!)** / `GND` | Lắp ăng-ten 433MHz trước khi cấp nguồn |
 
-#### B. Joystick Analog, 7 Công tắc & 4 Nút nhấn thông minh mở rộng
+#### B. 1 Joystick Analog & 4 Nút nhấn duy nhất (`GCS_COMPACT_4BTN_MODE = 1`)
 
-> **Quan trọng:** Nguồn cho Joystick bắt buộc dùng **`3.3V`** (KHÔNG dùng `5V`).
+> **Quan trọng:** Nguồn cho Joystick bắt buộc dùng **`3.3V`** (KHÔNG dùng `5V`). Nút nhấn giữa `SW` nối **`GPIO 27` (`D27`)** để tận dụng pull-up nội của ESP32 (không cần trở ngoài như `VN/GPIO 39`).
 
 | Linh kiện / Chức năng | Chân trên Module | Chân ESP32 DevKit | Cách đấu dây & Chức năng |
 |---|---|---|---|
-| **Joystick 1 — Ga Tiến/Lùi** | `VRy` | `GPIO 34` | Analog ADC1 (Đẩy Tiến / Kéo Lùi L298N) |
-| **Joystick 1 — Bánh lái** | `VRx` | `GPIO 35` | Analog ADC1 (Bẻ lái 45°–135°) |
-| **Joystick 1 — Nút nhấn cấp số** | `SW` | `GPIO 39` (`VN`) | Nút nhấn đỉnh (`ADC1_CH3`): đổi cấp số `ECO / CRUISE / TURBO` (cần điện trở kéo lên ngoài `10kΩ` lên `3.3V` vì GPIO 39 chỉ có input, không có pull-up nội) |
-| **Joystick 2 — Điều khiển Tời** | `VRy` | `GPIO 36` (`VP`) | Analog ADC1 điều khiển Hạ / Thu tời |
-| **SW1 — Tiến L298N** | 1 chân `SW` | `GPIO 32` | Chân còn lại nối `GND` (`INPUT_PULLUP`) |
-| **SW2 — Lùi L298N** | 1 chân `SW` | `GPIO 33` | Chân còn lại nối `GND` (`INPUT_PULLUP`) |
-| **SW3 — Rẽ Trái** | 1 chân `SW` | `GPIO 25` | Chân còn lại nối `GND` (`INPUT_PULLUP`) |
-| **SW4 — Rẽ Phải** | 1 chân `SW` | `GPIO 26` | Chân còn lại nối `GND` (`INPUT_PULLUP`) |
-| **SW5 — Hạ Tời** | 1 chân `SW` | `GPIO 27` | Chân còn lại nối `GND` (`INPUT_PULLUP`) |
-| **SW6 — Thu Tời về Home** | 1 chân `SW` | `GPIO 14` | Chân còn lại nối `GND` (`INPUT_PULLUP`) |
-| **SW7 — Nút đa năng** | 1 chân `SW` | `GPIO 13` | Chân còn lại nối `GND`: 1 click đổi 6 trang TFT \| đúp đổi tốc độ \| giữ >1.2s Auto 3 tầng |
-| **BTN1 — Neo Ảo / Lưu Home** | 1 chân `BTN` | `GPIO 0` *(BOOT)* | Nhấn = Bật/Tắt Neo Ảo (`16/17`) \| Giữ 1s = Lưu Home GPS (`6`) |
-| **BTN2 — RTH / Giữ hướng** | 1 chân `BTN` | `GPIO 12` | Nhấn = Bật/Tắt RTH (`10/11`) \| Giữ 1s = Giữ hướng PID (`4/5`) — **Lưu ý Strapping `MTDI`/`VDD_SDIO`**: không gắn điện trở kéo lên ngoài `3.3V` vào `GPIO 12` (sẽ ép flash `1.8V` gây boot fail trừ khi đã burn eFuse `VDD_SDIO = 3.3V`); chỉ nối nút Active-LOW xuống `GND` dùng pull-up nội |
-| **BTN3 — Auto 3 tầng / Gear+Push** | 1 chân `BTN` | `GPIO 21` | Chỉ dùng khi `USE_GCS_LOCAL_SIM4G == 0`; Nhấn = Auto 3 tầng \| Giữ 1s = Đổi Gear + Push + Ping |
-| **BTN4 — Sonar / Tare+Eco+Còi** | 1 chân `BTN` | `GPIO 22` | Chỉ dùng khi `USE_GCS_LOCAL_SIM4G == 0`; Nhấn = Bật/Tắt né vật cản Sonar \| Giữ 1s = Tare IMU + Solar Eco + Tắt Còi |
+| **Joystick — Ga Tiến/Lùi** | `VRy` | `GPIO 34` | Analog ADC1 (Đẩy Tiến / Kéo Lùi L298N, hoặc chọn Menu Trang 7) |
+| **Joystick — Bánh lái** | `VRx` | `GPIO 35` | Analog ADC1 (Bẻ lái 45°–135°, hoặc xoay 3D Trang 4) |
+| **Joystick — Nút giữa** | `SW` | **`GPIO 27` (`D27`)** | Chân còn lại nối `GND` (`INPUT_PULLUP` nội): Nhấn = Đổi cấp số `ECO / CRUISE / TURBO` (Trang 1–6) \| Thực thi lệnh Menu (Trang 7) \| Bật/Tắt Flash ESP32-CAM (Trang 8) |
+| **BTN1 — Trang / Menu OK** | 1 chân `BTN1` | **`GPIO 32`** | Nhấn ngắn = Chuyển lần lượt 8 trang TFT (`1:HM`..`8:CM`) \| Giữ `0.8s` = Thực thi Menu (Trang 7) / Về Trang 1 |
+| **BTN2 — Auto 3 tầng / Home** | 1 chân `BTN2` | **`GPIO 33`** | Nhấn ngắn = Bật/Tắt Auto 3 tầng (`CMD3/CMD2`) \| Giữ `1s` = Thu tời về Home (`CMD2`) |
+| **BTN3 — RTH / Neo Ảo** | 1 chân `BTN3` | **`GPIO 25`** | Nhấn ngắn = Bật/Tắt Tự hành về Home (`CMD10/11`) \| Giữ `1s` = Neo Ảo GPS (`CMD16/17`) |
+| **BTN4 — E-STOP Khẩn cấp** | 1 chân `BTN4` | **`GPIO 26`** | Nhấn (cạnh nhấn tức thì) = **PHANH KHẨN E-STOP** (`queueEmergencyStopNow`, xả hàng đợi, gửi `CMD:0,90,8`) |
 
 #### C. SIM 4G dự phòng trên Trạm bờ (Tùy chọn `USE_GCS_LOCAL_SIM4G == 1`)
 
@@ -191,7 +184,7 @@ flowchart LR
 
 - Firmware chuyên biệt: [`src/esp32_cam/main.cpp`](../src/esp32_cam/main.cpp) (`pio run -e esp32cam`).
 - Cấp nguồn **5.00V / >= 2A** qua nhánh Buck riêng + tụ lọc `470µF–1000µF` sát chân `5V/GND` tránh sụt áp Brownout; giới hạn đèn Flash LED (`GPIO 4`) tối đa `180/255` PWM.
-- Mặc định kết nối STA vào Wi-Fi Trạm bờ `ChemStation-AI-GCS` với IP tĩnh `192.168.4.20` (`http://192.168.4.20:81/stream`, mDNS `http://usv-cam.local`), hỗ trợ `/capture`, `/thumb`, `/thermal` (tùy chọn `AMG8833` I2C trên `SDA=GPIO 14, SCL=GPIO 15` tại `0x69`/`0x68` hoặc fallback `OV2640_RADIOMETRIC`), và mở SoftAP dự phòng ở subnet `192.168.6.1` (tránh trùng subnet `192.168.4.1` của GCS).
+- Mặc định kết nối STA vào Wi-Fi Trạm bờ `ChemStation-AI-GCS` với IP tĩnh `192.168.4.20` (`http://192.168.4.20:81/stream`, mDNS `http://usv-cam.local`), hỗ trợ `/capture`, `/thumb`, `/tft565` (khung ảnh BGR565 `108×72` + `CamTftFrameHdr` 16B cho Trang 8 màn hình TFT), `/ai` (Edge Vision AI phát hiện Tảo/Bùn/Dầu/Rác + Auto-Flash), `/thermal` (tùy chọn `AMG8833` I2C `TwoWire(1)` trên `SDA=GPIO 14, SCL=GPIO 15` tại `0x69`/`0x68` hoặc fallback `OV2640_RADIOMETRIC`), và mở SoftAP dự phòng ở subnet `192.168.6.1` (tránh trùng subnet `192.168.4.1` của GCS).
 - Chân giao tiếp nạp code UART0: `U0T` / `U0R` + nối `GPIO 0` xuống `GND` khi nhấn Reset để nạp qua mạch **USB-TTL** (bảng phân vùng `huge_app.csv` chỉ có 1 slot app nên **không hỗ trợ Wi-Fi OTA**, mọi cập nhật firmware thực hiện qua USB-TTL); sau khi nạp xong tháo dây `GPIO 0` rồi nhấn Reset để chạy. Điều khiển đèn/preset qua `POST /control` kèm header `X-GCS-Token`.
 
 ---
@@ -216,7 +209,7 @@ flowchart LR
 
 ## PHẦN 6: TÍNH NĂNG `PRO_UPGRADE_SERIES ("5.2-PRO-ULTIMATE")` (TRÊN NỀN `5.0-SOLAR-SONAR-PRO`)
 
-- **Trạm Bờ GCS & Truyền thông RF**: **TFT 7-Page PRO HUD (20 commands)** + **4-line GCS Fault Log**; **Hot-Plug LoRa SX1278** tự thăm dò `RegVersion 0x42 == 0x12` phục hồi bus SPI; gói nhị phân **86-byte `UsvBinaryTelemetryV5`** (`< 35 ms` @ `SF7 / 500 kHz`) kèm `CMD:40` (Reverse Debris Clear) và `CMD:41` (Binary Mode).
+- **Trạm Bờ GCS & Truyền thông RF**: **TFT 8-Page PRO HUD (`1:HM..8:CM`, 24 commands, live ESP32-CAM AI trên Trang 8)** + **4-line GCS Fault Log** + **Ma trận 16 linh kiện**; **Hot-Plug LoRa SX1278** tự thăm dò `RegVersion 0x42 == 0x12` phục hồi bus SPI; gói nhị phân **86-byte `UsvBinaryTelemetryV5`** (`< 35 ms` @ `SF7 / 500 kHz`), gói **`ENV:`** (DHT11/HC-SR04 #2/LiDAR/ADS1115/PWM) và **`CAM_AI:`** kèm `CMD:40` (Reverse Debris Clear), `CMD:41` (Binary Mode), `CMD:42` (LiDAR 360° PWM 0..255).
 - **Thủy văn, Dẫn đường & Năng lượng**: **pH 3-Point Lagrange Quadratic + Nernst** (`evalPh3PointQuadraticNernst`), **Velocity-Adaptive RTCA**, **Smart Bottom-Finding (`CT1`)**, **Dead-Reckoning**, **DP PWM Burst**, **4-Tier LiPo Protection**.
-- **Thị giác, Điều hành & Tự phục hồi**: **ESP32-CAM `/thumb` + `/thermal`** & tùy chọn **I2C Thermal IR (`AMG8833 0x69` / `MLX90640 0x33`)**, **WebGL Digital CPL Polarizer & Ironbow Thermal Shader**, **Polygon Lawnmower + Geofence**, **HMAC-32 + Gamepad API**, **Auto-Healer v2.0 SQLite Vault**, **28 Unit Tests**.
+- **Thị giác, Điều hành & Tự phục hồi**: **ESP32-CAM `/tft565` + `/ai` + `/thumb` + `/thermal`** & tùy chọn **I2C Thermal IR (`AMG8833 0x69` trên `TwoWire(1)` / `MLX90640 0x33`)**, **WebGL Digital CPL Polarizer & Ironbow Thermal Shader**, **Polygon Lawnmower + Geofence**, **HMAC-32 + Gamepad API**, **AI Đa phương thức Thủy văn + Vision**, **Auto-Healer v2.0 SQLite Vault**, **66 Unit Tests**.
 - **Tài liệu thiết kế đầy đủ**: [Hồ sơ Thiết kế PRO & 6 Thực nghiệm KHKT](./HO_SO_THIET_KE_PRO_VA_6_THUC_NGHIEM_KHKT.md).

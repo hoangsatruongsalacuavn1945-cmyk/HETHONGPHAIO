@@ -1,0 +1,17 @@
+.git/
+.pio/
+.firebase/
+.agents/
+__pycache__/
+*.pyc
+data/
+logs/
+scratch/
+archive/
+gcs_local_config.json
+cam_config.json
+include/usv_secrets.h
+.env
+*.log
+docs/*.docx
+docs/*.pdf

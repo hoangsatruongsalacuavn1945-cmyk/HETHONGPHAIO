@@ -25,28 +25,39 @@
 #define LORA_RST_PIN      16
 #define LORA_DIO0_PIN     17
 
+// --- Chỉ dùng 1 Joystick (GPIO 34/35/39) + 4 Nút bấm an toàn (GPIO 32, 33, 25, 26) ---
+#define GCS_COMPACT_4BTN_MODE 1
+#define GCS_USE_JOY2_WINCH    0
+
 // --- Kênh Joystick Analog Vô Cấp điều khiển Động cơ L298N & Bánh lái (ADC1 ESP32) ---
-#define JOY1_VRY_PIN      34  // [ADC1_CH6] Trục dọc Joystick 1: Đẩy Tiến / Kéo Lùi L298N (-255..+255 PWM)
-#define JOY1_VRX_PIN      35  // [ADC1_CH7] Trục ngang Joystick 1: Bẻ Bánh Lái Trái / Phải (45°..135°)
-#define JOY2_VRY_PIN      36  // [ADC1_CH0 / VP] Trục dọc Joystick 2 (Tùy chọn): Hạ / Thu Tời
-#define JOY1_SW_PIN       39  // [ADC1_CH3 / VN] Nút nhấn đỉnh Joystick: Đổi cấp số L298N ECO/CRUISE/TURBO
+#define JOY1_VRY_PIN      34  // [ADC1_CH6] Trục dọc Joystick: Tiến / Lùi (Trang 7: Cuộn Menu Lên/Xuống)
+#define JOY1_VRX_PIN      35  // [ADC1_CH7] Trục ngang Joystick: Rẽ Trái / Phải (45°..135°)
+#define JOY2_VRY_PIN      36  // [ADC1_CH0 / VP] Tắt khi GCS_USE_JOY2_WINCH = 0
+#define JOY1_SW_PIN       27  // [D27 / GPIO 27] Nút nhấn đỉnh Joystick (INPUT_PULLUP nội, cắm thẳng không cần trở 10kΩ): Đổi tốc độ / OK Menu
 
-// --- 7 Công tắc / Nút nhấn điều khiển cơ bản (INPUT_PULLUP -> Nối đất GND) ---
-#define SW1_MOTOR_FWD     32  // SW1: Tiến L298N
-#define SW2_MOTOR_REV     33  // SW2: Lùi L298N
-#define SW3_RUDDER_LEFT   25  // SW3: Rẽ Trái
-#define SW4_RUDDER_RIGHT  26  // SW4: Rẽ Phải
-#define SW5_WINCH_DOWN    27  // SW5: Hạ Tời
-#define SW6_WINCH_HOME    14  // SW6: Thu Tời Về Home
-#define SW7_PAGE_AUTO     13  // SW7: Nhấn nhả đổi Trang (1..7) | Nhấn đúp: Cấp tốc độ | Nhấn giữ 1.2s: Auto 3 tầng
+// --- 4 Nút Nhấn Vật Lý Duy Nhất trên Trạm Bờ (INPUT_PULLUP: Nối GPIO <-> GND, an toàn khi boot) ---
+#define BTN1_PAGE_OK         32  // BTN1 (GPIO 32): Ngắn = Đổi trang (1..7) | Giữ 0.8s = OK Menu / Về Trang 1
+#define BTN2_AUTO_WINCH      33  // BTN2 (GPIO 33): Ngắn = Bật/Tắt Auto 3 Tầng | Giữ 1s = Thu tời về Home ngay
+#define BTN3_RTH_ANCHOR      25  // BTN3 (GPIO 25): Ngắn = Bật/Tắt Về Home RTH | Giữ 1s = Bật/Tắt Neo Ảo GPS
+#define BTN4_ESTOP_OBS       26  // BTN4 (GPIO 26): Ngắn = DỪNG KHẨN E-STOP | Giữ 1s = Bật/Tắt Né vật cản
 
-// --- 4 Nút Nhấn Tính Năng Thông Minh Mở Rộng trên ESP32 (Active-LOW: Nối nút vào GPIO <-> GND) ---
-#define BTN1_ANCHOR_HOME     0   // GPIO 0 (hoặc nút BOOT): Nhấn = Bật/Tắt Neo Ảo GPS (16/17) | Giữ 1s = Lưu Home GPS (6)
-#define BTN2_RTH_HEADING     12  // GPIO 12: Nhấn = Bật/Tắt Tự Hành Về Home RTH (10/11) | Giữ 1s = Khóa Hướng PID (4/5)
-#define BTN3_AUTO_GEAR       21  // GPIO 21: Nhấn = Bật/Tắt Auto 3 Tầng (3/2) | Giữ 1s = Đổi cấp tốc độ + Push Cloud + Ping LoRa
-#define BTN4_SONAR_ECO_TARE  22  // GPIO 22: Nhấn = Bật/Tắt Né Vật Cản Sonar (23/24) | Giữ 1s = Tare IMU + Solar Eco + Tắt Còi
-#define TOTAL_TFT_PAGES      7
-#define GCS_MENU_COUNT       20
+// Alias tương thích mã nội bộ cho 4 nút chuẩn mới
+#define BTN1_ANCHOR_HOME     BTN1_PAGE_OK
+#define BTN2_RTH_HEADING     BTN2_AUTO_WINCH
+#define BTN3_AUTO_GEAR       BTN3_RTH_ANCHOR
+#define BTN4_SONAR_ECO_TARE  BTN4_ESTOP_OBS
+
+// Macro SW1..SW7 dự phòng khi tắt GCS_COMPACT_4BTN_MODE (không khởi tạo GPIO khi GCS_COMPACT_4BTN_MODE = 1)
+#define SW1_MOTOR_FWD     32
+#define SW2_MOTOR_REV     33
+#define SW3_RUDDER_LEFT   25
+#define SW4_RUDDER_RIGHT  26
+#define SW5_WINCH_DOWN    27
+#define SW6_WINCH_HOME    14
+#define SW7_PAGE_AUTO     13
+
+#define TOTAL_TFT_PAGES      8
+#define GCS_MENU_COUNT       24
 
 // Cổng UART2 cho SIM 4G lắp trực tiếp trên Trạm Bờ (= 0 để giải phóng GPIO 21 & 22 cho BTN3/BTN4)
 #define USE_GCS_LOCAL_SIM4G  0
@@ -76,22 +87,22 @@
 #define C_MAGENTA   0xF81F
 #define C_BLUE      0xF800  // Hồng tím
 
-// Bảng màu Abyssal Naval Instrument (tự động bù BGR565 cho màn mạch đỏ 240x320)
+// Bảng màu Aero-Marine Pro (tự động bù BGR565 tương phản cao cho màn TFT 240x320)
 #define BGR565(r, g, b) ((uint16_t)((((b) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((r) >> 3)))
-#define C_ABYSS_BG   BGR565(4, 12, 20)
-#define C_PANEL_BG   BGR565(9, 22, 34)
-#define C_HDR_BG     BGR565(12, 30, 48)
-#define C_BORDER_SUB BGR565(24, 64, 88)
-#define C_AQUA       BGR565(0, 232, 198)
-#define C_AMBER      BGR565(255, 178, 36)
-#define C_CORAL      BGR565(255, 68, 92)
-#define C_MINT       BGR565(42, 238, 146)
-#define C_SLATE      BGR565(132, 162, 186)
-#define C_TAB_IDLE   BGR565(14, 34, 50)
-#define C_SEL_ROW    BGR565(0, 120, 114)
-#define C_SKY_DEEP   BGR565(18, 52, 84)
-#define C_SEA_DEEP   BGR565(6, 26, 40)
-#define C_LED_OFF    BGR565(18, 36, 52)
+#define C_ABYSS_BG   BGR565(8, 13, 22)
+#define C_PANEL_BG   BGR565(18, 29, 46)
+#define C_HDR_BG     BGR565(13, 21, 35)
+#define C_BORDER_SUB BGR565(46, 74, 104)
+#define C_AQUA       BGR565(0, 226, 255)
+#define C_AMBER      BGR565(255, 190, 42)
+#define C_CORAL      BGR565(255, 74, 98)
+#define C_MINT       BGR565(34, 240, 154)
+#define C_SLATE      BGR565(150, 176, 202)
+#define C_TAB_IDLE   BGR565(24, 38, 58)
+#define C_SEL_ROW    BGR565(0, 118, 148)
+#define C_SKY_DEEP   BGR565(22, 68, 116)
+#define C_SEA_DEEP   BGR565(8, 34, 54)
+#define C_LED_OFF    BGR565(30, 46, 68)
 
 extern TFT_eSPI tft;
 extern portMUX_TYPE gcsDataMux;
@@ -145,8 +156,25 @@ extern uint16_t uAcsMv;
 extern uint16_t uBatMv;
 extern uint16_t uS3HeapKb;
 extern uint16_t uS3BoardFlags;
+extern float uAirTemp, uAirHum, uDewPoint;
+extern float uHcsr04Cm, uSonarFrontCm, uLidarCm, uLidarHz;
+extern uint8_t uAdsMask, uEnvFlags;
+extern float uAdsMv[4];
+extern bool uDhtOk, uHcsr04Ok, uHullCondWarn;
+extern unsigned long uEnvRxMs;
+extern uint16_t* gcsCamRgb565;
+extern bool gcsCamFrameValid;
+extern unsigned long gcsCamLastRxMs;
+extern CamTftFrameHdr gcsCamHdr;
+extern uint8_t gcsLidarPwmReq;
+extern bool gcsCamFlashOn;
+extern bool gcsCamAutoFlash;
+extern bool gcsCamUnderwater;
+extern volatile int reqCamCtrlVar;
+extern volatile int reqCamCtrlVal;
 extern const int GCS_FEAT_BTN_PINS[4];
 extern bool btnHwSafe[4];
+extern bool btnBootStuck[4];
 extern bool btnWasPressed[4];
 extern bool btnLongHandled[4];
 extern unsigned long btnPressStartMs[4];
@@ -238,6 +266,12 @@ extern WaterLayerSample gcsLayerMid;
 extern WaterLayerSample gcsLayerBot;
 extern char gsheetScriptUrl[180];
 extern char discordWebhookUrl[220];
+extern char cloudServerUrl[180];
+extern char cloudApiKey[64];
+extern uint32_t srvPushOkCnt;
+extern uint32_t srvPushFailCnt;
+extern int srvLastHttpCode;
+extern unsigned long lastSrvPushMs;
 extern char gcsCamUrl[128];
 extern char staWifiSsid[48];
 extern char staWifiPass[65];
@@ -332,6 +366,7 @@ extern bool     gcsManualCpuOverride;
 extern bool     justReceivedLoRaFlag;
 extern volatile bool gcsWifiBusyWithTls;
 extern volatile bool gcsWifiTransitionPause;
+extern TaskHandle_t  gsWifiTaskHandle;
 extern bool     gcsArduinoOtaStarted;
 extern bool     gcsLoraAdrEnabled;
 extern float    gcsAdrRssiEma;
@@ -370,7 +405,10 @@ extern char gcsSysLog[4][42];
 extern uint8_t gcsBinTeleModeReq;
 extern uint32_t gcsBinRxCount;
 extern bool gcsLoraReady;
+extern volatile bool gcsTftRecoveryReq;
+void applyIli9342StabilityPatch();
 void executeGcsMenuItem(int idx);
+void queueEmergencyStopNow();
 bool isValidDiscordWebhookUrl(const char* url);
 bool hasInvalidRfFieldChars(const char* s);
 void syncArduinoOtaSecurity();

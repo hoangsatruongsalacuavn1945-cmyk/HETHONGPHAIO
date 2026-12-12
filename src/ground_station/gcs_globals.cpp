@@ -62,12 +62,37 @@ uint16_t uAcsMv        = 0;
 uint16_t uBatMv        = 0;
 uint16_t uS3HeapKb     = 0;
 uint16_t uS3BoardFlags = 0; // bit0:WiFiOTA, bit1:ObsAvoid, bit2:SolarEco, bits4..7:Cells, bits8..15:MotorPWM
+float         uAirTemp      = 0.0f;
+float         uAirHum       = 0.0f;
+float         uDewPoint     = 0.0f;
+float         uHcsr04Cm     = 0.0f;
+float         uSonarFrontCm = 0.0f;
+float         uLidarCm      = 0.0f;
+float         uLidarHz      = 0.0f;
+uint8_t       uAdsMask      = 0;
+float         uAdsMv[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+uint8_t       uEnvFlags     = 0;
+bool          uDhtOk        = false;
+bool          uHcsr04Ok     = false;
+bool          uHullCondWarn = false;
+unsigned long uEnvRxMs      = 0;
+uint16_t*     gcsCamRgb565  = nullptr;
+bool          gcsCamFrameValid = false;
+unsigned long gcsCamLastRxMs   = 0;
+CamTftFrameHdr gcsCamHdr       = {};
+uint8_t       gcsLidarPwmReq   = 180;
+bool          gcsCamFlashOn    = false;
+bool          gcsCamAutoFlash  = true;
+bool          gcsCamUnderwater = false;
+volatile int  reqCamCtrlVar    = 0;
+volatile int  reqCamCtrlVal    = 0;
 
 // Quản lý 4 nút nhấn tính năng thông minh (BTN1..BTN4 trên GPIO 0, 12, 21, 22) + Toast HUD TFT
 const int GCS_FEAT_BTN_PINS[4] = {
   BTN1_ANCHOR_HOME, BTN2_RTH_HEADING, BTN3_AUTO_GEAR, BTN4_SONAR_ECO_TARE
 };
 bool          btnHwSafe[4]           = {false, false, false, false};
+bool          btnBootStuck[4]        = {false, false, false, false};
 bool          btnWasPressed[4]       = {false, false, false, false};
 bool          btnLongHandled[4]      = {false, false, false, false};
 unsigned long btnPressStartMs[4]     = {0, 0, 0, 0};
@@ -191,6 +216,12 @@ WaterLayerSample gcsLayerBot  = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false};
 // =========================================================================
 char gsheetScriptUrl[180]  = DEFAULT_GOOGLE_SCRIPT_URL;
 char discordWebhookUrl[220] = DEFAULT_DISCORD_WEBHOOK_URL;
+char cloudServerUrl[180]   = "";
+char cloudApiKey[64]       = DEFAULT_GCS_ADMIN_TOKEN;
+uint32_t srvPushOkCnt      = 0;
+uint32_t srvPushFailCnt    = 0;
+int srvLastHttpCode        = 0;
+unsigned long lastSrvPushMs = 0;
 char gcsCamUrl[128]        = "http://192.168.4.20:81/stream";
 char staWifiSsid[48]       = DEFAULT_STA_WIFI_SSID;
 char staWifiPass[65]       = DEFAULT_STA_WIFI_PASS;
@@ -206,6 +237,7 @@ bool otaUploadAuthorized   = false;
 bool otaHeaderChecked      = false;
 volatile bool gcsOtaInProgress = false;
 unsigned long gcsOtaStartMs    = 0;
+TaskHandle_t  gsWifiTaskHandle = nullptr;
 
 volatile bool reqPushGSheetsTele    = false;
 volatile bool reqPushGSheetsProfile = false;

@@ -21,15 +21,30 @@ Kalman1D kalmanNTU(0.04f, 12.00f);
 Kalman1D kalmanAmp(0.006f, 0.12f);
 Kalman1D kalmanBat(0.005f, 0.08f);
 
-// Bộ 3 Cảm biến khoảng cách Siêu âm HC-SR04 / JSN-SR04T (Trước / Trái / Phải) & Laser VL53L0X I2C 0x29
+// Bộ 4 Cảm biến khoảng cách Siêu âm JSN-SR04T / HC-SR04 (Trước / Trái / Phải / Phụ HC-SR04 #2) & Laser VL53L0X I2C 0x29
 SonarChannel sonarCh[SONAR_COUNT] = {
-  { PIN_DIST_TRIG,   PIN_DIST_ECHO,   0, 0, false, false, 0, 0, 0, 0, {0, 0, 0}, 0, 0.0f, false, Kalman1D(0.08f, 1.50f) },
-  { PIN_DIST_L_TRIG, PIN_DIST_L_ECHO, 0, 0, false, false, 0, 0, 0, 0, {0, 0, 0}, 0, 0.0f, false, Kalman1D(0.08f, 1.50f) },
-  { PIN_DIST_R_TRIG, PIN_DIST_R_ECHO, 0, 0, false, false, 0, 0, 0, 0, {0, 0, 0}, 0, 0.0f, false, Kalman1D(0.08f, 1.50f) }
+  { PIN_DIST_TRIG,   PIN_DIST_ECHO,   0, 0, false, false, 0, 0, 0, 0, {0, 0, 0}, 0, 0.0f, false, Kalman1D(0.08f, 1.50f), SONAR_MIN_VALID_CM,  550.0f },
+  { PIN_DIST_L_TRIG, PIN_DIST_L_ECHO, 0, 0, false, false, 0, 0, 0, 0, {0, 0, 0}, 0, 0.0f, false, Kalman1D(0.08f, 1.50f), SONAR_MIN_VALID_CM,  550.0f },
+  { PIN_DIST_R_TRIG, PIN_DIST_R_ECHO, 0, 0, false, false, 0, 0, 0, 0, {0, 0, 0}, 0, 0.0f, false, Kalman1D(0.08f, 1.50f), SONAR_MIN_VALID_CM,  550.0f },
+  { PIN_HCSR04_TRIG, PIN_HCSR04_ECHO, 0, 0, false, false, 0, 0, 0, 0, {0, 0, 0}, 0, 0.0f, false, Kalman1D(0.08f, 1.20f), HCSR04_MIN_VALID_CM, HCSR04_MAX_VALID_CM }
 };
+bool                   dht11Valid             = false;
+bool                   hullCondensationWarn   = false;
+bool                   hcsr04Valid            = false;
+bool                   rearObstacleStopActive = false;
+float                  valAirTemp             = 0.0f;
+float                  valAirHum              = 0.0f;
+float                  valDewPoint            = 0.0f;
+float                  valHeatIndex           = 0.0f;
+float                  valHcsr04Cm            = 0.0f;
+float                  valSoundSpeedMs        = 348.27f;
+float                  valAdsSpanMv[4]        = {0.0f, 0.0f, 0.0f, 0.0f};
 bool                   hasVL53L0X        = false;
 bool                   hasTFminiPlus     = false;
 float                  valLidarFrontCm   = 0.0f;
+float                  valSonarFrontCm   = 0.0f;
+bool                   sonarFrontRawValid = false;
+uint8_t                distFrontSource   = 0;
 bool                   distValid         = false;
 bool                   distFrontValid    = false;
 bool                   distLeftValid     = false;
@@ -305,6 +320,7 @@ char usvOtaToken[48]        = DEFAULT_GCS_ADMIN_TOKEN;
 // Biến điều khiển nhận từ Trạm bờ (LoRa hoặc 4G Fallback)
 int cmdMotor  = 0;      // -255..255 (Lệnh mục tiêu từ Trạm bờ)
 int curMotor  = 0;      // -255..255 (Tốc độ thực tế sau Soft-Start Ramp)
+int curMotorMaxAbs = 0; // max(|leftOut|, |rightOut|) cho Anti-Jam khi quay tại chỗ (pivot)
 int curMotorL = 0, curMotorR = 0, targetMotorL = 0, targetMotorR = 0;
 int cmdRudder = 90;     // 45..135 độ
 int cmdWinch  = 0;      // 0: Dừng, 1: Hạ, 2: Thu, 3: Auto đo 3 tầng
@@ -411,6 +427,8 @@ uint32_t rfAuthFailWindowCnt = 0;
 unsigned long rfAuthFailWindowStartMs = 0;
 uint8_t valQcvnGrade = QCVN_UNRANKED;
 bool hasADS1115 = false;
+float valAdsMv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+uint8_t adsChanValidMask = 0;
 bool camCutoffActive = false;
 bool leakAlertActive = false;
 bool obsSnapshotPending = false;
@@ -448,3 +466,5 @@ unsigned long lastLoraProbeMs = 0;
 bool proEcoDerateActive = false;
 unsigned long lowBatProEcoStart = 0;
 unsigned long lowBatProRthStart = 0;
+volatile uint32_t usvWifiCloudPushCount = 0;
+volatile int usvWifiCloudLastHttp = 0;

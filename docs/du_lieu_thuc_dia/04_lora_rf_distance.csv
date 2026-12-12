@@ -1,0 +1,1 @@
+distance_m,profile,tx_count,rx_count,mean_rssi_dbm,mean_snr_db,payload_bytes,duration_s,lora_to_4g_switch_delay_ms

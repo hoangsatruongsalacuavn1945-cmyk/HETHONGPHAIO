@@ -5,6 +5,8 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <Update.h>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
@@ -61,26 +63,70 @@
 #define PIN_CT1_BOTTOM    38  // [CT Hành trình 1] Chống chùng bùn (COM->GND, NO->38)
 #define PIN_CT2_TOP_HOME  39  // [CT Hành trình 2] Điểm gốc Home (COM->GND, NO->39)
 
-// --- Bộ 3 Cảm biến khoảng cách Siêu âm chống nước JSN-SR04T (Trước / Trái / Phải) & LiDAR TFmini-Plus IP65 (0x10) ---
+// --- Bộ cảm biến khoảng cách: Siêu âm chống nước mũi phao (GPIO 35/36) + LiDAR 360° YDS2MD-3-1 (GPIO 37/47) ---
 // LƯU Ý: KHÔNG dùng GPIO 19/20 vì trên ESP32-S3 đó là cặp Native USB D-/D+!
-// Tất cả chân ECHO bắt buộc qua cầu phân áp 10kΩ/20kΩ hạ 5V -> 3.3V để bảo vệ GPIO ESP32-S3!
+// Chân ECHO của Siêu âm bắt buộc qua cầu phân áp 10kΩ/20kΩ hạ 5V -> 3.3V để bảo vệ GPIO ESP32-S3!
+#if !defined(BOARD_HAS_PSRAM) && !defined(CONFIG_SPIRAM_MODE_OCT)
+  #ifndef USE_YDS2MD_LIDAR
+  #define USE_YDS2MD_LIDAR 1
+  #endif
+#else
+  #define USE_YDS2MD_LIDAR 0
+#endif
+
 #ifndef PIN_DIST_TRIG
-#define PIN_DIST_TRIG     35  // TRIG #1 Trước (Front - dùng chung xung TRIG hoặc tách riêng)
+#define PIN_DIST_TRIG     35  // TRIG #1 Trước (Front - Siêu âm chống nước mũi phao)
 #endif
 #ifndef PIN_DIST_ECHO
-#define PIN_DIST_ECHO     36  // ECHO #1 Trước (Front) -> GPIO 36 (phân áp 10k/20k)
+#define PIN_DIST_ECHO     36  // ECHO #1 Trước (Front -> GPIO 36, phân áp 10k/20k)
 #endif
-#ifndef PIN_DIST_L_TRIG
-#define PIN_DIST_L_TRIG   35  // TRIG #2 Trái (Left) - mặc định nối chung GPIO 35
+
+// ---- Cảm biến Siêu âm #2 HC-SR04 (Đo gần 2.5–400cm / Lấp vùng mù <20cm & Bảo vệ Đuôi Phao) ----
+#ifndef PIN_HCSR04_TRIG
+#define PIN_HCSR04_TRIG   PIN_DIST_TRIG // Dùng chung xung TRIG GPIO 35 (hoặc gán GPIO riêng nếu tách)
 #endif
-#ifndef PIN_DIST_L_ECHO
-#define PIN_DIST_L_ECHO   37  // ECHO #2 Trái (Left) -> GPIO 37 (phân áp 10k/20k)
+#ifndef PIN_HCSR04_ECHO
+  #if !defined(BOARD_HAS_PSRAM) && !defined(CONFIG_SPIRAM_MODE_OCT) && !defined(USE_SAFE_ALT_PINOUT)
+    #define PIN_HCSR04_ECHO 44  // Chân RX/GPIO44 (qua cầu phân áp 10k/20k 5V->3.3V)
+  #else
+    #define PIN_HCSR04_ECHO -1
+  #endif
 #endif
-#ifndef PIN_DIST_R_TRIG
-#define PIN_DIST_R_TRIG   35  // TRIG #3 Phải (Right) - mặc định nối chung GPIO 35
+#define HCSR04_MIN_VALID_CM 2.5f
+#define HCSR04_MAX_VALID_CM 400.0f
+
+// ---- Cảm biến Nhiệt độ & Độ ẩm Không khí / Khoang IP67 DHT11 ----
+#ifndef PIN_DHT11
+  #ifdef USE_SAFE_ALT_PINOUT
+    #define PIN_DHT11     -1  // Nhường GPIO 48 cho PIN_CO2_TRIGGER khi bật USE_SAFE_ALT_PINOUT
+  #else
+    #define PIN_DHT11     48  // Chân non-strapping an toàn (DATA -> GPIO48, 3.3V, GND)
+  #endif
 #endif
-#ifndef PIN_DIST_R_ECHO
-#define PIN_DIST_R_ECHO   47  // ECHO #3 Phải (Right) -> GPIO 47 (tận dụng chân DIO0 không dùng do LoRa đọc IRQ qua SPI; phân áp 10k/20k)
+
+#if USE_YDS2MD_LIDAR
+  #define PIN_DIST_L_TRIG -1  // Nhường GPIO 37 cho UART0 RX của LiDAR 360° YDS2MD-3-1
+  #define PIN_DIST_L_ECHO -1
+  #define PIN_DIST_R_TRIG -1  // Nhường GPIO 47 cho PWM điều tốc motor (M-C) của LiDAR 360°
+  #define PIN_DIST_R_ECHO -1
+  #define PIN_LIDAR_RX    37  // Nối thẳng YDS2MD TX (3.3V TTL) -> GPIO 37
+  #define PIN_LIDAR_PWM   47  // Nối YDS2MD M-C -> GPIO 47 (LEDC 20 kHz)
+  #define LIDAR_LEDC_CH   6   // Kênh LEDC riêng (Motor L=4, R=5; Servo=0..3)
+  #define LIDAR_LEDC_FREQ 20000
+  #define LIDAR_LEDC_RES  8
+#else
+  #ifndef PIN_DIST_L_TRIG
+  #define PIN_DIST_L_TRIG 35
+  #endif
+  #ifndef PIN_DIST_L_ECHO
+  #define PIN_DIST_L_ECHO 37
+  #endif
+  #ifndef PIN_DIST_R_TRIG
+  #define PIN_DIST_R_TRIG 35
+  #endif
+  #ifndef PIN_DIST_R_ECHO
+  #define PIN_DIST_R_ECHO 47
+  #endif
 #endif
 #ifndef SONAR_MIN_VALID_CM
 #define SONAR_MIN_VALID_CM 20.0f // Vùng mù tối thiểu của cảm biến siêu âm chống nước JSN-SR04T (20 cm)
@@ -141,6 +187,9 @@
   #ifndef PIN_SIREN_BUZZER
   #define PIN_SIREN_BUZZER  46  // Còi hú cứu hộ khẩn cấp & cảnh báo cộng đồng
   #endif
+#endif
+#if (PIN_DHT11 >= 0) && (PIN_DHT11 == PIN_CO2_TRIGGER)
+  #error "PIN_DHT11 conflicts with PIN_CO2_TRIGGER (GPIO 48)! Remap PIN_DHT11 or disable it (-1)."
 #endif
 
 #define PIN_MOTOR_PWM     16  // L298N: ENA  | Motor Shield: PWMA (D3)
@@ -212,7 +261,7 @@ extern Kalman1D kalmanTDS;
 extern Kalman1D kalmanNTU;
 extern Kalman1D kalmanAmp;
 extern Kalman1D kalmanBat;
-enum SonarDir : uint8_t { SONAR_FRONT = 0, SONAR_LEFT = 1, SONAR_RIGHT = 2, SONAR_COUNT = 3 };
+enum SonarDir : uint8_t { SONAR_FRONT = 0, SONAR_LEFT = 1, SONAR_RIGHT = 2, SONAR_HCSR04 = 3, SONAR_COUNT = 4 };
 struct SonarChannel {
   int8_t                 trigPin;
   int8_t                 echoPin;
@@ -229,11 +278,16 @@ struct SonarChannel {
   float                  distCm;
   bool                   valid;
   Kalman1D               kalman;
+  float                  minCm;
+  float                  maxCm;
 };
 extern SonarChannel sonarCh[SONAR_COUNT];
 extern bool hasVL53L0X;
 extern bool hasTFminiPlus;
 extern float valLidarFrontCm;
+extern float valSonarFrontCm;
+extern bool  sonarFrontRawValid;
+extern uint8_t distFrontSource; // 0=NONE, 1=SONAR, 2=LIDAR, 3=FUSED
 extern bool distValid;
 extern bool distFrontValid;
 extern bool distLeftValid;
@@ -261,6 +315,7 @@ extern bool hasInaBoost;
 extern bool solarChargingActive;
 extern bool boostHealthy;
 extern bool solarEcoMode;
+extern bool thermalEcoActive;
 extern float valSolarVolt;
 extern float valSolarAmp;
 extern float valSolarWatt;
@@ -550,6 +605,7 @@ extern char usvStaPass[48];
 extern char usvOtaToken[48];
 extern int cmdMotor;
 extern int curMotor;
+extern int curMotorMaxAbs;
 extern int curMotorL, curMotorR, targetMotorL, targetMotorR;
 extern int cmdRudder;
 extern int cmdWinch;
@@ -661,6 +717,8 @@ extern uint32_t rfAuthFailWindowCnt;
 extern unsigned long rfAuthFailWindowStartMs;
 extern uint8_t valQcvnGrade;
 extern bool hasADS1115;
+extern float valAdsMv[4];
+extern uint8_t adsChanValidMask;
 extern bool camCutoffActive;
 extern bool leakAlertActive;
 extern bool obsSnapshotPending;
@@ -691,6 +749,7 @@ inline void enforceHardwareMotorSafetyGuard() {
     targetMotorR = 0;
 #endif
     curMotor = 0;
+    curMotorMaxAbs = 0;
     cmdMotor = 0;
   }
 }
@@ -700,6 +759,9 @@ void updateSmoothDualMotor();
 void startUsvWifiDirect();
 void updateUsvWifiDirectUdp();
 void updateUsvTriLinkHandover();
+void startUsvWifiCloudTask();
+extern volatile uint32_t usvWifiCloudPushCount;
+extern volatile int usvWifiCloudLastHttp;
 bool sendUsvWifiUdpRaw(const char* pkt);
 uint8_t scanUsvI2cBusMask();
 extern ActiveLinkTier usvActiveLinkTier;
@@ -728,9 +790,16 @@ extern unsigned long lastLoraProbeMs;
 extern bool proEcoDerateActive;
 extern unsigned long lowBatProEcoStart;
 extern unsigned long lowBatProRthStart;
+extern bool dht11Valid, hullCondensationWarn, hcsr04Valid, rearObstacleStopActive;
+extern float valAirTemp, valAirHum, valDewPoint, valHeatIndex, valHcsr04Cm, valSoundSpeedMs;
+extern float valAdsSpanMv[4];
+void updateDht11Sensor();
+size_t buildUsvEnvPacket(char* txBuf, size_t bufSize);
+void sendUsvEnvFrame();
 #include "failsafe_power.h"
 #include "sensors_water.h"
 #include "winch_ctrl.h"
 #include "nav_pid.h"
 #include "comms_lora_4g.h"
+#include "lidar_yds2md.h"
 void pollUsvWifiScanAsync();

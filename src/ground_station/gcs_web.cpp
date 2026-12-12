@@ -308,16 +308,16 @@ canvas{display:block;border-radius:8px}
           <button onclick="sp('ping')" class="btn-blue">PING LORA</button>
         </div>
         <div class="btns" style="grid-template-columns:repeat(4,1fr);margin-top:6px">
-          <button onclick="fbtn(1,0)" class="btn-cyan" title="GPIO 0: Ngắn = Bật/Tắt Neo ảo">F1:NEO ẢO</button>
-          <button onclick="fbtn(2,0)" class="btn-blue" title="GPIO 12: Ngắn = RTH Về Home">F2:RTH HOME</button>
-          <button onclick="fbtn(3,0)" class="btn-green" title="GPIO 21: Ngắn = Auto 3 Tầng / Thu tời">F3:AUTO 3T</button>
-          <button onclick="fbtn(4,0)" class="btn-amber" title="GPIO 22: Ngắn = Bật/Tắt Né cản">F4:NÉ CẢN</button>
+          <button onclick="fbtn(1,0)" class="btn-cyan" title="BTN1 GPIO 32: Ngắn = Đổi trang LCD (1..7)">B1:ĐỔI TRANG</button>
+          <button onclick="fbtn(2,0)" class="btn-green" title="BTN2 GPIO 33: Ngắn = Auto 3 Tầng">B2:AUTO 3T</button>
+          <button onclick="fbtn(3,0)" class="btn-blue" title="BTN3 GPIO 25: Ngắn = Tự hành về Home RTH">B3:RTH HOME</button>
+          <button onclick="fbtn(4,0)" class="btn-red" title="BTN4 GPIO 26: Ngắn = Dừng khẩn E-STOP">B4:E-STOP</button>
         </div>
         <div class="btns" style="grid-template-columns:repeat(4,1fr);margin-top:4px">
-          <button onclick="fbtn(1,1)" style="font-size:0.69rem" title="GPIO 0 giữ 1s">F1 L:LƯU HOME</button>
-          <button onclick="fbtn(2,1)" style="font-size:0.69rem" title="GPIO 12 giữ 1s">F2 L:GIỮ HƯỚNG</button>
-          <button onclick="fbtn(3,1)" style="font-size:0.69rem" title="GPIO 21 giữ 1s">F3 L:SỐ+PUSH+PNG</button>
-          <button onclick="fbtn(4,1)" style="font-size:0.69rem" title="GPIO 22 giữ 1s">F4 L:TARE+ECO</button>
+          <button onclick="fbtn(1,1)" style="font-size:0.69rem" title="BTN1 GPIO 32 giữ 0.8s">B1 L:TRG1/OK</button>
+          <button onclick="fbtn(2,1)" style="font-size:0.69rem" title="BTN2 GPIO 33 giữ 1s">B2 L:THU TỜI</button>
+          <button onclick="fbtn(3,1)" style="font-size:0.69rem" title="BTN3 GPIO 25 giữ 1s">B3 L:NEO ẢO</button>
+          <button onclick="fbtn(4,1)" style="font-size:0.69rem" title="BTN4 GPIO 26 giữ 1s">B4 L:NÉ CẢN</button>
         </div>
         <div class="btns" style="grid-template-columns:repeat(5,1fr);margin-top:6px">
           <button onclick="callCmd('siren=1','Đang phát còi Beacon Tìm Phao!')" class="btn-cyan" style="font-size:0.68rem">📢 TÌM PHAO</button>
@@ -343,7 +343,7 @@ canvas{display:block;border-radius:8px}
           <button onclick="callCmd('lora_pwr=20','LoRa 20 dBm PA_BOOST Xa Nhất!')" class="btn-cyan" style="font-size:0.66rem">⚡ 20dBm</button>
           <button onclick="callCmd('cpu_mhz=80','Hạ xung ESP32 Trạm Bờ 80MHz giảm nhiệt!')" class="btn-green" style="font-size:0.66rem">❄️ MÁT 80M</button>
         </div>
-        <div class="btns" style="grid-template-columns:repeat(7,1fr);margin-top:6px">
+        <div class="btns" style="grid-template-columns:repeat(4,1fr);margin-top:6px">
           <button onclick="setTftPage(0)" style="font-size:0.65rem">P1:LÁI</button>
           <button onclick="setTftPage(1)" style="font-size:0.65rem">P2:3T</button>
           <button onclick="setTftPage(2)" style="font-size:0.65rem">P3:RF</button>
@@ -351,6 +351,14 @@ canvas{display:block;border-radius:8px}
           <button onclick="setTftPage(4)" style="font-size:0.65rem">P5:RD</button>
           <button onclick="setTftPage(5)" class="btn-cyan" style="font-size:0.65rem">P6:IO</button>
           <button onclick="setTftPage(6)" class="btn-green" style="font-size:0.65rem">P7:MN</button>
+          <button onclick="setTftPage(7)" class="btn-amber" style="font-size:0.65rem">P8:CM</button>
+        </div>
+        <div class="btns" style="grid-template-columns:repeat(5,1fr);margin-top:4px">
+          <button onclick="callCmd('lidar_pwm=0','Tắt quay Radar LiDAR (0 PWM)')" class="btn-red" style="font-size:0.63rem">LD:OFF</button>
+          <button onclick="callCmd('lidar_pwm=110','Radar LiDAR 110 PWM (Chậm)')" style="font-size:0.63rem">LD:110</button>
+          <button onclick="callCmd('lidar_pwm=180','Radar LiDAR 180 PWM (Chuẩn)')" class="btn-cyan" style="font-size:0.63rem">LD:180</button>
+          <button onclick="callCmd('lidar_pwm=225','Radar LiDAR 225 PWM (Nhanh)')" class="btn-green" style="font-size:0.63rem">LD:225</button>
+          <button onclick="callCmd('lidar_pwm=255','Radar LiDAR 255 PWM (Tối đa)')" class="btn-amber" style="font-size:0.63rem">LD:MAX</button>
         </div>
       </div>
     </div>
@@ -361,8 +369,8 @@ canvas{display:block;border-radius:8px}
 <div id="view_board" class="tab-content">
   <div class="card">
     <div class="card-title">
-      <span>MA TRẬN 14 LINH KIỆN PHẦN CỨNG THỰC TẾ (USV S3)</span>
-      <span id="hw_summary" style="color:var(--green)">--/14 OK</span>
+      <span>MA TRẬN 16 LINH KIỆN PHẦN CỨNG THỰC TẾ (USV S3)</span>
+      <span id="hw_summary" style="color:var(--green)">--/16 OK</span>
     </div>
     <div class="hw-grid" id="hw_nodes"></div>
   </div>
@@ -470,6 +478,9 @@ canvas{display:block;border-radius:8px}
 
       <label style="font-size:0.74rem;color:var(--cyan);font-weight:700;margin-top:10px;display:block">Discord Webhook URL</label>
       <input id="cfg_discord" placeholder="https://discord.com/api/webhooks/...">
+      <label style="font-size:0.74rem;color:var(--cyan);font-weight:700;margin-top:10px;display:block">Cloud/Local Server Tự đẩy (/api/ingest)</label>
+      <input id="cfg_srv_url" placeholder="http://192.168.x.x:8080/api/ingest hoặc https://...">
+      <input id="cfg_srv_key" type="password" placeholder="X-USV-Key (để trống nếu giữ nguyên)">
       <div class="btns" style="grid-template-columns:repeat(2,1fr);margin-top:6px">
         <button onclick="testDiscord()" class="btn-cyan">GỬI TEST DISCORD</button>
         <button onclick="saveCfg()" class="btn-green">LƯU CLOUD</button>
@@ -671,7 +682,7 @@ async function callCmd(qs,okMsg){
 function cmd(m,r,w){callCmd(`m=${m}&r=${r}&w=${w}`,w===3?'Đã bật Auto 3 tầng':(w===2?'Đang thu tời về 0m':null));}
 function sp(a){callCmd(`${a}=1`,'Đã gửi lệnh: '+a.toUpperCase());}
 function fbtn(n,lg){callCmd(`${lg?'btn_long':'btn'}=${n}`,`Đã kích hoạt nút F${n}${lg?' (Giữ 1s)':''}`);}
-function setTftPage(p){callCmd(`page=${p}`,`TFT chuyển sang Trang ${p+1}/${7}`);}
+function setTftPage(p){callCmd(`page=${p}`,`TFT chuyển sang Trang ${p+1}/8`);}
 function spPush(p){callCmd(`push=${p}`,'Đang đẩy dữ liệu lên Google Sheets...');}
 function setGear(g){
   callCmd(`gear=${g}`,`Đã đổi cấp tốc độ ${g===0?'ECO 60%':(g===2?'TURBO 100%':'CRUISE 82%')}`);
@@ -705,6 +716,8 @@ async function loadCfg(){
     const r=await fetch('/api/config',{headers:authHdr()});const d=await r.json();
     document.getElementById('cfg_url').value=d.url||'';
     document.getElementById('cfg_discord').value=d.discord||'';
+    const su=document.getElementById('cfg_srv_url');if(su)su.value=d.srv_url||'';
+    const sk=document.getElementById('cfg_srv_key');if(sk)sk.value='';
     document.getElementById('cfg_ssid').value=d.ssid||'';
     document.getElementById('cfg_pass').value='';
   }catch(e){}
@@ -749,6 +762,10 @@ async function saveCfg(){
   const body=new URLSearchParams();
   body.set('url',document.getElementById('cfg_url').value.trim());
   body.set('discord',document.getElementById('cfg_discord').value.trim());
+  const suEl=document.getElementById('cfg_srv_url');
+  if(suEl)body.set('srv_url',suEl.value.trim());
+  const skEl=document.getElementById('cfg_srv_key');
+  if(skEl&&skEl.value.trim())body.set('srv_key',skEl.value.trim());
   body.set('ssid',document.getElementById('cfg_ssid').value.trim());
   const p=document.getElementById('cfg_pass').value;
   if(p)body.set('pass',p);
@@ -988,7 +1005,8 @@ const hwDefs=[
   {b:8,n:'Độ đục NTU'},{b:16,n:'Dòng ACS712'},{b:32,n:'Đo Pin LiPo'},
   {b:64,n:'IMU MPU6050'},{b:128,n:'La bàn GY271'},{b:256,n:'LoRa SX1278'},
   {b:512,n:'SIM 4G A7680'},{b:1024,n:'GPS NEO-6M'},{b:2048,n:'3x Sonar HC-SR04'},
-  {b:4096,n:'Solar Pin Mặt Trời'},{b:8192,n:'Mạch Tăng Áp Boost'}
+  {b:4096,n:'Solar Pin Mặt Trời'},{b:8192,n:'Mạch Tăng Áp Boost'},
+  {b:16384,n:'DHT11'},{b:32768,n:'LiDAR 360'}
 ];
 
 let pollInFlight=false, lastAiPollMs=0;
@@ -1105,14 +1123,20 @@ async function pollTelemetryLoop(){
     document.getElementById('sub_wh').innerText=`Cân bằng: ${(solW-(d.watt||0)).toFixed(1)}W`;
     document.getElementById('sub_age').innerText=`Tuổi gói: ${d.age||0}ms`;
 
-    // Tab 2: 14 Hardware Nodes + ADC Bars + Dual-MCU Board Diag
+    // Tab 2: 16 Hardware Nodes + ADC Bars + Dual-MCU Board Diag
     let okCnt=0,hwHtml='';
     hwDefs.forEach(h=>{
       const ok=(m&h.b)!==0, flt=(adf&h.b)!==0;if(ok)okCnt++;
       hwHtml+=`<div class="hw-node ${ok?'ok':(flt?'warn':'err')}"><span>${h.n}</span><span>${ok?'OK':(flt?'VƯỢT DẢI':'CHƯA CẮM')}</span></div>`;
     });
     document.getElementById('hw_nodes').innerHTML=hwHtml;
-    document.getElementById('hw_summary').innerText=`${okCnt}/14 LINH KIỆN HOẠT ĐỘNG`;
+    document.getElementById('hw_summary').innerText=`${okCnt}/16 LINH KIỆN HOẠT ĐỘNG`;
+    const camBadge=document.getElementById('gcsCamAiBadge');
+    if(camBadge && d.cam_ai){
+      const ca=d.cam_ai, clsNames=['NƯỚC SẠCH','TẢO NỞ HOA','ĐỤC BÙN','VÁNG DẦU/RÁC','THIẾU SÁNG','NGƯỜI (SAR)'];
+      camBadge.innerText=ca.ok?(`AI: ${clsNames[ca.class]||'NƯỚC SẠCH'} | Tảo:${ca.algae}% Bùn:${ca.mud}% Dầu:${ca.oil}% Rác:${ca.debris}%`):'AI: CHỜ ESP32-CAM';
+      camBadge.className='badge '+(ca.ok?(ca.anomaly?'red':(ca.class===0?'green':'amber')):'cyan');
+    }
 
     const adcCh=[
       {n:'pH PH-4502C (G7)',mv:d.ph_mv||0,flt:(adf&2)!==0},
@@ -1140,7 +1164,7 @@ async function pollTelemetryLoop(){
       kv('S3 Né Cản / Solar Eco',`${(bf&2)?'BẬT':'TẮT'} | ${(bf&4)?'ECO BẬT':'ECO TẮT'}`,'var(--amber)')+
       kv('GCS Heap / Chip Temp',`${Math.round((d.heap||0)/1024)} KB | ${(d.gcst||0).toFixed(1)}°C`,'var(--cyan)')+
       kv('GCS Boot / Uptime / SW4',`#${d.boot||0} | ${d.uptime||0}s | ${d.sw4c?'LOCK DIO0':'OK'}`,'#fff')+
-      kv('4 Nút G0/G12/G21/G22',`${d.btn1_ok?'OK':'!'}/${d.btn2_ok?'OK':'!'}/${d.btn3_ok?'OK':'!'}/${d.btn4_ok?'OK':'!'} | Joy:${d.joy?'OK':'NO'}`,'var(--green)')+
+      kv('4 Nút G32/G33/G25/G26',`${d.btn1_ok?'OK':'!'}/${d.btn2_ok?'OK':'!'}/${d.btn3_ok?'OK':'!'}/${d.btn4_ok?'OK':'!'} | Joy:${d.joy?'OK':'NO'}`,'var(--green)')+
       kv('LoRa CRC / Rec / RTT',`${d.lcrc||0} | ${d.lrec||0} | ${d.rtt||0} ms`,'var(--amber)')+
       kv('Google Sheets HTTP/OK/Err',`${d.gsstat} | ${d.gspush}/${d.gsfail}`,'var(--cyan)');
 
@@ -1211,8 +1235,9 @@ pollTelemetryLoop();
 </script>
 <div id="gcsCamModal" style="display:none;position:fixed;inset:0;z-index:999;background:rgba(2,6,23,0.88);backdrop-filter:blur(6px);padding:16px;overflow:auto">
   <div style="max-width:680px;margin:20px auto;background:#0f172a;border:1px solid #0ea5e9;border-radius:14px;padding:14px">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
       <b style="color:#38bdf8;font-size:0.9rem">📷 ESP32-CAM &amp; AI VISION (BỜ · BIỂN · DƯỚI NƯỚC)</b>
+      <span id="gcsCamAiBadge" class="badge cyan">AI: CHỜ ESP32-CAM</span>
       <button onclick="closeGcsCamModal()" class="btn-red" style="padding:4px 10px">ĐÓNG</button>
     </div>
     <div style="display:flex;gap:6px;margin-bottom:8px">
@@ -1228,6 +1253,7 @@ pollTelemetryLoop();
       <button onclick="ctrlCam('speed_preset',2)">🔍 HD VGA</button>
       <button onclick="ctrlCam('led',140)" class="btn-amber">FLASH BẬT</button>
       <button onclick="ctrlCam('led',0)">FLASH TẮT</button>
+      <button onclick="ctrlCam('auto_flash',1)" class="btn-green">✨ AUTO-FLASH</button>
       <button onclick="ctrlCam('underwater',1)" class="btn-cyan">DƯỚI NƯỚC ON</button>
       <button onclick="ctrlCam('underwater',0)">MẶT NƯỚC / BỜ</button>
       <button onclick="triggerSarAlert()" class="btn-red">🚨 CỨU HỘ + CÒI</button>
@@ -1391,8 +1417,9 @@ input{background:#06101b;font-weight:400}.btnm{background:var(--mint);color:#031
   <div class="kv"><div class="k">ADC Phao (pH/TDS/NTU/ACS/Bat)</div><div class="v" id="m_adc">-</div></div>
   <div class="kv"><div class="k">S3 Flags (OTA/OBS/ECO/ADS)</div><div class="v" id="m_s3f">-</div></div>
   <div class="kv"><div class="k">Joystick ADC (J1Y/J1X/J2)</div><div class="v" id="m_joy">-</div></div>
+  <div class="kv"><div class="k">Edge AI CAM / LiDAR PWM</div><div class="v" id="m_cam">-</div></div>
 </div></div>
-<div class="card"><h2>3. 14 Linh Kien Phao &amp; 11 Nut GCS Truc Tiep</h2>
+<div class="card"><h2>3. 16 Linh Kien Phao &amp; 11 Nut GCS Truc Tiep</h2>
   <div class="chips" id="c_hw"></div>
   <div class="chips" id="c_io" style="margin-top:6px"></div>
 </div>
@@ -1408,6 +1435,8 @@ input{background:#06101b;font-weight:400}.btnm{background:var(--mint);color:#031
     <button onclick="qCmd('cal_ph=686')">🧪 pH 6.86</button>
     <button onclick="qCmd('cal_ph=918')">🧪 pH 9.18</button>
     <button class="btna" onclick="qCmd('page=6')">📺 Mo Trang Menu</button>
+    <button class="btna" onclick="qCmd('page=7')">📷 Mo Trang CAM</button>
+    <button class="btnm" onclick="qCmd('cam_af=1')">✨ Auto-Flash CAM</button>
     <button class="btnm" onclick="qCmd('debris=1')">🌀 Go Rac Chan Vit</button>
     <button class="btnm" onclick="qCmd('bin_mode=2')">📦 LoRa Binary 86B</button>
     <button class="btnm" onclick="qCmd('bin_mode=0')">📄 LoRa CSV Mode</button>
@@ -1416,7 +1445,7 @@ input{background:#06101b;font-weight:400}.btnm{background:var(--mint);color:#031
   <div id="msg"></div>
 </div></div>
 <script>
-const HW=['DS18','pH','TDS','NTU','ACS','BAT','MPU','GY','LoRa','4G','GPS','Dist','Sol','Bst'];
+const HW=['DS18','pH','TDS','NTU','ACS','BAT','MPU','GY','LoRa','4G','GPS','Dist','Sol','Bst','DHT11','LiDAR'];
 const tk=document.getElementById('tok');tk.value=sessionStorage.getItem('gcs_token')||localStorage.getItem('gcs_admin_token')||'';
 function saveTok(){sessionStorage.setItem('gcs_token',tk.value.trim());document.getElementById('msg').textContent='Da luu Token vao phien.';}
 async function qCmd(q){
@@ -1446,6 +1475,9 @@ async function poll(){
     const bf=d.s3_bflags;
     document.getElementById('m_s3f').textContent='OTA:'+(bf&1)+' OBS:'+((bf>>1)&1)+' ECO:'+((bf>>2)&1)+' ADS:'+((bf>>7)&1);
     document.getElementById('m_joy').textContent=d.joy_mv.join(' / ')+' mV';
+    const ca=d.cam_ai||{};const cLbl=['SACH','TAO','BUN','DAU/RAC','TOI','NGUOI'];
+    const mc=document.getElementById('m_cam');
+    if(mc)mc.textContent=(ca.ok?(cLbl[ca.class]||'SACH')+' A:'+ca.algae+'% B:'+ca.mud+'%':'CHO CAM')+' | PWM:'+d.lidar_pwm;
     document.getElementById('c_hw').innerHTML=HW.map((n,i)=>'<span class="chip '+((d.hw_mask&(1<<i))?'ok':'bad')+'">'+n+'</span>').join('');
     let io='';for(let i=0;i<7;i++)io+='<span class="chip '+((d.sw_mask&(1<<i))?'on':'')+'">SW'+(i+1)+'</span>';
     for(let i=0;i<4;i++)io+='<span class="chip '+((d.btn_mask&(1<<i))?'on':'')+'">BTN'+(i+1)+'</span>';
@@ -1661,6 +1693,14 @@ void setupWebServer() {
     }
     String tk = webServer.arg("token");
     if (tk.length() == 0) tk = webServer.arg("pass");
+    if (tk.length() == 0 && webServer.hasArg("plain")) {
+      char tokBuf[96] = "";
+      const char* pBody = webServer.arg("plain").c_str();
+      if (!extractJsonStrField(pBody, "token", tokBuf, sizeof(tokBuf))) {
+        extractJsonStrField(pBody, "pass", tokBuf, sizeof(tokBuf));
+      }
+      tk = String(tokBuf);
+    }
     tk.trim();
     if (strlen(gcsAdminToken) > 0 && chemConstTimeEq(tk.c_str(), gcsAdminToken)) {
       loginFailCnt = 0;
@@ -1669,7 +1709,7 @@ void setupWebServer() {
       char cookie[96];
       snprintf(cookie, sizeof(cookie), "gcs_sess=%s; Path=/; HttpOnly; SameSite=Strict", gcsSessionToken);
       webServer.sendHeader("Set-Cookie", cookie);
-      webServer.send(200, "application/json", "{\"ok\":true}");
+      webServer.send(200, "application/json", "{\"ok\":true,\"authorized\":true}");
     } else {
       loginFailCnt++;
       if (loginFailCnt >= 5) {
@@ -1704,23 +1744,81 @@ void setupWebServer() {
     lastWebActivityMs = millis();
     unsigned long nowMs = millis();
     uint8_t swMask = 0, btnMask = 0;
+#if !GCS_COMPACT_4BTN_MODE
     const int swPins[7] = {SW1_MOTOR_FWD, SW2_MOTOR_REV, SW3_RUDDER_LEFT, SW4_RUDDER_RIGHT, SW5_WINCH_DOWN, SW6_WINCH_HOME, SW7_PAGE_AUTO};
     for (int i = 0; i < 7; i++) {
       if (!(i == 3 && sw4DisabledConflict) && digitalRead(swPins[i]) == LOW) swMask |= (1U << i);
     }
-    const int bPins[4] = {BTN1_ANCHOR_HOME, BTN2_RTH_HEADING, BTN3_AUTO_GEAR, BTN4_SONAR_ECO_TARE};
+#endif
+#if GCS_COMPACT_4BTN_MODE
+    const int bPins[4] = {BTN1_PAGE_OK, BTN2_AUTO_WINCH, BTN3_RTH_ANCHOR, BTN4_ESTOP_OBS};
     for (int i = 0; i < 4; i++) {
       if (btnHwSafe[i] && digitalRead(bPins[i]) == LOW) btnMask |= (1U << i);
     }
-    char rsnEsc[48];
-    jsonEscapeInto(rsnEsc, sizeof(rsnEsc), gcsLastHandoverReason);
+#endif
+    char rsnLocal[36], rsnEsc[48];
     char bIp[24];
+    static char diagJsonBuf[2560];
+    bool dCamOk = false, dDhtOk = false, dHullCond = false, dSr04Ok = false;
+    CamTftFrameHdr dCamHdr;
+    uint32_t dSrvOk = 0, dSrvFail = 0;
+    int dSrvHttp = 0, dRssi = 0;
+    float dAirT = 0.0f, dAirH = 0.0f, dDewP = 0.0f, dSr04 = 0.0f, dLidar = 0.0f, dLidarHz = 0.0f;
+    float dSnr = 0.0f, dThermalMax = 0.0f, dS3Temp = 0.0f;
+    uint8_t dAdsMask = 0, dLidarPwm = 0, dPhSlope = 0;
+    uint16_t dS3HeapKb = 0, dS3BFlags = 0, dPhMv = 0, dTdsMv = 0, dNtuMv = 0, dAcsMv = 0, dBatMv = 0;
+    unsigned int dHwHealth = 0, dAdcFault = 0, dCtBits = 0;
+    unsigned long dRttMs = 0, dLastRx = 0, dExpInt = 1000UL, dRxCnt = 0, dLastWifiMs = 0;
+    portENTER_CRITICAL(&gcsDataMux);
+    nowMs       = millis();
+    copyStringSafe(rsnLocal, sizeof(rsnLocal), gcsLastHandoverReason);
     snprintf(bIp, sizeof(bIp), "%u.%u.%u.%u", buoyWifiIp[0], buoyWifiIp[1], buoyWifiIp[2], buoyWifiIp[3]);
-    unsigned long wifiAge = (lastWifiRxFromBuoyMs > 0) ? (nowMs - lastWifiRxFromBuoyMs) : 0UL;
-    char json[1600];
+    dCamOk      = gcsCamFrameValid;
+    dCamHdr     = gcsCamHdr;
+    dSrvOk      = srvPushOkCnt;
+    dSrvFail    = srvPushFailCnt;
+    dSrvHttp    = srvLastHttpCode;
+    dAirT       = uAirTemp;
+    dAirH       = uAirHum;
+    dDewP       = uDewPoint;
+    dDhtOk      = uDhtOk;
+    dHullCond   = uHullCondWarn;
+    dSr04       = uHcsr04Cm;
+    dSr04Ok     = uHcsr04Ok;
+    dLidar      = uLidarCm;
+    dLidarHz    = uLidarHz;
+    dAdsMask    = uAdsMask;
+    dLidarPwm   = gcsLidarPwmReq;
+    dLastRx     = lastRxFromBuoy;
+    dExpInt     = gcsExpectedTxIntervalMs;
+    dRxCnt      = rxPacketCount;
+    dLastWifiMs = lastWifiRxFromBuoyMs;
+    dS3HeapKb   = uS3HeapKb;
+    dRttMs      = uLoraRttMs;
+    dRssi       = uRSSI;
+    dSnr        = uSNR;
+    dPhSlope    = uPhSlopePct;
+    dThermalMax = uThermalMaxC;
+    dCtBits     = uCtBits;
+    dS3Temp     = uS3ChipTemp;
+    dS3BFlags   = uS3BoardFlags;
+    dHwHealth   = uHwHealth;
+    dAdcFault   = uAdcFault;
+    dPhMv       = uPhMv;
+    dTdsMv      = uTdsMv;
+    dNtuMv      = uNtuMv;
+    dAcsMv      = uAcsMv;
+    dBatMv      = uBatMv;
+    portEXIT_CRITICAL(&gcsDataMux);
+    jsonEscapeInto(rsnEsc, sizeof(rsnEsc), rsnLocal);
+    unsigned long wifiAge = (dLastWifiMs > 0 && nowMs >= dLastWifiMs) ? (nowMs - dLastWifiMs) : 0UL;
+    bool dS3Online = (dRxCnt > 0) && (nowMs >= dLastRx) && ((nowMs - dLastRx) < max(2800UL, dExpInt * 2UL + 800UL));
+    bool dWifiBuoyOnline = (dLastWifiMs > 0) && (nowMs >= dLastWifiMs) && ((nowMs - dLastWifiMs) < 3500UL);
+
     snprintf(
-      json, sizeof(json),
-      "{\"ok\":true,\"link_tier\":\"%s\",\"trilink\":%u,\"ho_cnt\":%lu,\"ho_rsn\":\"%s\","
+      diagJsonBuf, sizeof(diagJsonBuf),
+      "{\"ok\":true,\"online\":%s,\"wifi_buoy_online\":%s,\"wifi_buoy_ip\":\"%s\",\"s3_heap\":%u,"
+      "\"link_tier\":\"%s\",\"trilink\":%u,\"ho_cnt\":%lu,\"ho_rsn\":\"%s\","
       "\"wifi_rx\":%lu,\"wifi_tx\":%lu,\"buoy_ip\":\"%s\",\"wifi_age_ms\":%lu,\"sim4g_trb\":%s,"
       "\"lora_prof\":%u,\"adr\":%s,\"rtt_ms\":%lu,\"rssi\":%d,\"snr\":%.1f,"
       "\"crc_err\":%lu,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu,"
@@ -1728,28 +1826,47 @@ void setupWebServer() {
       "\"gcs_heap\":%u,\"gcs_min_heap\":%u,\"gcs_temp\":%.1f,\"cpu_mhz\":%lu,\"uptime\":%lu,"
       "\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"boot_strap\":%u,"
       "\"s3_heap_kb\":%u,\"s3_temp\":%.1f,\"s3_bflags\":%u,\"hw_mask\":%u,\"adc_fault\":%u,"
-      "\"adc_mv\":[%u,%u,%u,%u,%u],\"joy_mv\":[%.0f,%.0f,%.0f],\"sw_mask\":%u,\"btn_mask\":%u}",
+      "\"adc_mv\":[%u,%u,%u,%u,%u],\"joy_mv\":[%.0f,%.0f,%.0f],\"sw_mask\":%u,\"btn_mask\":%u,"
+      "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,"
+      "\"hcsr04_cm\":%.1f,\"hcsr04_ok\":%s,\"lidar_cm\":%.1f,\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"ads_mask\":%u,"
+      "\"lidar_pwm\":%u,\"wifi_stack_free\":%u,\"max_alloc_heap\":%u,\"cam_ai\":{\"ok\":%s,\"class\":%u,\"label\":\"%s\",\"algae\":%u,\"mud\":%u,\"oil\":%u,\"debris\":%u,\"bright\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
+      "\"srv_ok\":%lu,\"srv_fail\":%lu,\"srv_http\":%d}",
+      dS3Online ? "true" : "false", dWifiBuoyOnline ? "true" : "false", bIp, (unsigned int)((unsigned long)dS3HeapKb * 1024UL),
       getActiveLinkTierName((uint8_t)gcsActiveLinkTier), (unsigned int)gcsTriLinkMode,
       (unsigned long)gcsHandoverCount, rsnEsc,
       (unsigned long)gcsWifiRxCount, (unsigned long)gcsWifiTxCount, bIp, wifiAge,
       gcsSim4gTurboRequested ? "true" : "false",
       (unsigned int)gcsLoraProfile, gcsLoraAdrEnabled ? "true" : "false",
-      (unsigned long)uLoraRttMs, uRSSI, safeJsonF(uSNR),
+      dRttMs, dRssi, safeJsonF(dSnr),
       (unsigned long)(crcErrorCnt + loraHwCrcErrCnt), (unsigned long)gcsPktDropCount,
       (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt,
       gcsLoraReady ? "true" : "false", (unsigned long)gcsBinRxCount,
-      (unsigned int)uPhSlopePct, safeJsonF(uThermalMaxC), (uCtBits & 0x04) ? "true" : "false",
+      (unsigned int)dPhSlope, safeJsonF(dThermalMax), (dCtBits & 0x04) ? "true" : "false",
       (unsigned int)ESP.getFreeHeap(), (unsigned int)esp_get_minimum_free_heap_size(),
       safeJsonF(uGcsChipTemp), (unsigned long)gcsCpuMhz, (unsigned long)(nowMs / 1000UL),
       (unsigned long)gcsTftDrawLastMs, (unsigned long)gcsTftDrawMaxMs,
       (unsigned long)gcsLoraPollMaxUs, (unsigned int)gcsBootStrapMask,
-      (unsigned int)uS3HeapKb, safeJsonF(uS3ChipTemp), (unsigned int)uS3BoardFlags,
-      (unsigned int)uHwHealth, (unsigned int)uAdcFault,
-      (unsigned int)uPhMv, (unsigned int)uTdsMv, (unsigned int)uNtuMv, (unsigned int)uAcsMv, (unsigned int)uBatMv,
-      readJoystickFastMv(JOY1_VRY_PIN), readJoystickFastMv(JOY1_VRX_PIN), readJoystickFastMv(JOY2_VRY_PIN),
-      (unsigned int)swMask, (unsigned int)btnMask
+      (unsigned int)dS3HeapKb, safeJsonF(dS3Temp), (unsigned int)dS3BFlags,
+      dHwHealth, dAdcFault,
+      (unsigned int)dPhMv, (unsigned int)dTdsMv, (unsigned int)dNtuMv, (unsigned int)dAcsMv, (unsigned int)dBatMv,
+      joyCurVyMv, joyCurVxMv, readJoystickFastMv(JOY2_VRY_PIN),
+      (unsigned int)swMask, (unsigned int)btnMask,
+      safeJsonF(dAirT), safeJsonF(dAirH), safeJsonF(dDewP),
+      dDhtOk ? "true" : "false", dHullCond ? "true" : "false",
+      safeJsonF(dSr04), dSr04Ok ? "true" : "false",
+      safeJsonF(dLidar), safeJsonF(dLidarHz), (dLidarHz > 0.2f) ? (int)lroundf(dLidarHz * 60.0f) : 0, (unsigned int)dAdsMask,
+      (unsigned int)dLidarPwm,
+      gsWifiTaskHandle ? (unsigned int)uxTaskGetStackHighWaterMark(gsWifiTaskHandle) : 0U,
+      (unsigned int)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+      dCamOk ? "true" : "false", (unsigned int)dCamHdr.aiClass, getCamAiClassLabel(dCamHdr.aiClass),
+      (unsigned int)dCamHdr.algaePct, (unsigned int)dCamHdr.mudPct,
+      (unsigned int)dCamHdr.oilPct, (unsigned int)dCamHdr.debrisPct,
+      (unsigned int)dCamHdr.brightPct, (unsigned int)dCamHdr.fpsX10, (unsigned int)dCamHdr.flashDuty, (unsigned int)dCamHdr.flags,
+      (dCamHdr.flags & 0x04U) ? "true" : "false",
+      (((dCamHdr.flags & 0x08U) != 0) || (dCamHdr.aiClass == CAM_AI_PERSON)) ? "true" : "false",
+      (unsigned long)dSrvOk, (unsigned long)dSrvFail, dSrvHttp
     );
-    webServer.send(200, "application/json", json);
+    webServer.send_P(200, "application/json", diagJsonBuf, strlen(diagJsonBuf));
   });
 
 #ifdef HAVE_WEB_VISION_JS_GZ
@@ -1761,21 +1878,28 @@ void setupWebServer() {
 
   webServer.on("/api/telemetry", HTTP_GET, []() {
     lastWebActivityMs = millis();
-    static char json[4096];
-    unsigned long nowMs = millis();
-    unsigned long lLastRx, lExpTxInt, lSeq, lRttMs, lGsPush, lGsFail, lLastGsMs;
+    static char json[4352];
+    unsigned long nowMs = 0;
+    unsigned long lLastRx, lExpTxInt, lRxCnt, lSeq, lRttMs, lGsPush, lGsFail, lLastGsMs;
     int lRSSI, lWQI, lCT1, lCT2, lStage, lGsStat;
     float lSNR, lPH, lDO, lTDS, lEC, lNTU, lTemp, lMpuT, lS3T, lDep, lBat, lAmp, lWatt;
     float lRoll, lPitch, lHdg, lSpd, lAlt, lHomeD, lTgtHdg, lDist, lDistF, lDistL, lDistR;
     float lSolV, lBstV, lSolW, lSAmp;
     double lLat, lLng;
     unsigned int lHw, lAdf, lAlr, lSats, lFlags2;
-    uint8_t lBatCells, lPwrSt;
+    uint8_t lBatCells, lPwrSt, lAdsMask, lLidarPwm;
     uint16_t lPhMv, lTdsMv, lNtuMv, lAcsMv, lBatMv, lS3HeapKb, lS3BFlags;
+    float lAirT, lAirH, lDewP, lSr04, lLidar, lLidarHz;
+    bool lDhtOk, lHullCond, lSr04Ok, lCamOk;
+    int lTftPage;
+    CamTftFrameHdr lCamHdr;
     WaterLayerSample lSurf, lMid, lBot;
+    char hoRsnSnap[36];
 
     portENTER_CRITICAL(&gcsDataMux);
-    lLastRx = lastRxFromBuoy; lExpTxInt = gcsExpectedTxIntervalMs; lSeq = uS3SeqId; lRttMs = uLoraRttMs;
+    nowMs = millis();
+    lLastRx = lastRxFromBuoy; lExpTxInt = gcsExpectedTxIntervalMs; lRxCnt = rxPacketCount;
+    lSeq = uS3SeqId; lRttMs = uLoraRttMs;
     lRSSI = uRSSI; lSNR = uSNR; lPH = uPH; lDO = uDO; lTDS = uTDS; lEC = uEC; lNTU = uNTU;
     lTemp = uTemp; lMpuT = uMpuTemp; lS3T = uS3ChipTemp; lWQI = uWQI; lDep = uDepthM;
     lBat = uBat; lBatCells = uBatCellsCfg; lAmp = uAmp; lWatt = uPowerWatt;
@@ -1788,21 +1912,27 @@ void setupWebServer() {
     lPhMv = uPhMv; lTdsMv = uTdsMv; lNtuMv = uNtuMv; lAcsMv = uAcsMv; lBatMv = uBatMv;
     lS3HeapKb = uS3HeapKb; lS3BFlags = uS3BoardFlags;
     lGsStat = gsheetLastStatus; lGsPush = gsheetPushCount; lGsFail = gsheetFailCnt; lLastGsMs = lastGsheetPushMs;
+    lAirT = uAirTemp; lAirH = uAirHum; lDewP = uDewPoint; lDhtOk = uDhtOk; lHullCond = uHullCondWarn;
+    lSr04 = uHcsr04Cm; lSr04Ok = uHcsr04Ok; lLidar = uLidarCm; lLidarHz = uLidarHz; lAdsMask = uAdsMask;
+    lLidarPwm = gcsLidarPwmReq; lTftPage = currentPage; lCamOk = gcsCamFrameValid; lCamHdr = gcsCamHdr;
     lSurf = gcsLayerSurf; lMid = gcsLayerMid; lBot = gcsLayerBot;
+    copyStringSafe(hoRsnSnap, sizeof(hoRsnSnap), gcsLastHandoverReason);
     portEXIT_CRITICAL(&gcsDataMux);
 
     unsigned long onlineTimeoutMs = max(2800UL, lExpTxInt * 2UL + 800UL);
-    bool s3Online = (rxPacketCount > 0) && (nowMs - lLastRx < onlineTimeoutMs);
+    bool s3Online = (lRxCnt > 0) && (nowMs >= lLastRx) && ((nowMs - lLastRx) < onlineTimeoutMs);
     bool okBAT = (lHw & HW_OK_BAT3S) != 0;
     int batPct = okBAT ? calcBattery3SPercent(lBat, lBatCells) : 0;
     char ipBuf[24];
     IPAddress lip = WiFi.localIP();
     snprintf(ipBuf, sizeof(ipBuf), "%u.%u.%u.%u", lip[0], lip[1], lip[2], lip[3]);
     bool staUp = (WiFi.status() == WL_CONNECTED);
-    unsigned long ageMs = (lLastRx > 0) ? (nowMs - lLastRx) : 0;
+    unsigned long ageMs = (lLastRx > 0 && nowMs >= lLastRx) ? (nowMs - lLastRx) : 0;
     uint8_t qGrade = calcQcvn08Grade(lPH, lDO, lNTU, lTDS);
     const char* qRank = getQcvn08RankCode(qGrade);
     const char* qCls  = getQcvn08Classification(lWQI, lPH, lTDS, lNTU, lDO);
+    char hoRsnEsc[64];
+    jsonEscapeInto(hoRsnEsc, sizeof(hoRsnEsc), hoRsnSnap);
     snprintf(
       json, sizeof(json),
       "{\"online\":%s,\"seq\":%lu,\"ph\":%.2f,\"do\":%.2f,\"tds\":%.0f,\"ec\":%.0f,\"ntu\":%.0f,"
@@ -1823,6 +1953,9 @@ void setupWebServer() {
       "\"adr\":%s,\"adr_rssi\":%.1f,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"pkt_drop\":%lu,\"boot_strap\":%u,"
       "\"link_tier\":\"%s\",\"wifi_rx\":%lu,\"wifi_tx\":%lu,\"ho_cnt\":%lu,\"ho_rsn\":\"%s\",\"sim4g_trb\":%s,\"trilink\":%u,"
       "\"gsstat\":%d,\"gspush\":%lu,\"gsfail\":%lu,\"gslast\":%lu,"
+      "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,"
+      "\"hcsr04_cm\":%.1f,\"hcsr04_ok\":%s,\"lidar_cm\":%.1f,\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"ads_mask\":%u,"
+      "\"lidar_pwm\":%u,\"tft_page\":%d,\"cam_ai\":{\"ok\":%s,\"class\":%u,\"label\":\"%s\",\"algae\":%u,\"mud\":%u,\"oil\":%u,\"debris\":%u,\"bright\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
       "\"prf\":{\"s\":{\"v\":%s,\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.0f,\"t\":%.1f,\"do\":%.2f},"
       "\"m\":{\"v\":%s,\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.0f,\"t\":%.1f,\"do\":%.2f},"
       "\"b\":{\"v\":%s,\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.0f,\"t\":%.1f,\"do\":%.2f}},"
@@ -1853,10 +1986,21 @@ void setupWebServer() {
       (unsigned int)gcsBootStrapMask,
       getActiveLinkTierName((uint8_t)gcsActiveLinkTier),
       (unsigned long)gcsWifiRxCount, (unsigned long)gcsWifiTxCount,
-      (unsigned long)gcsHandoverCount, gcsLastHandoverReason,
+      (unsigned long)gcsHandoverCount, hoRsnEsc,
       gcsSim4gTurboRequested ? "true" : "false", (unsigned int)gcsTriLinkMode,
       lGsStat, lGsPush, lGsFail,
-      lLastGsMs ? (nowMs - lLastGsMs) : 0UL,
+      (lLastGsMs > 0 && nowMs >= lLastGsMs) ? (nowMs - lLastGsMs) : 0UL,
+      safeJsonF(lAirT), safeJsonF(lAirH), safeJsonF(lDewP),
+      lDhtOk ? "true" : "false", lHullCond ? "true" : "false",
+      safeJsonF(lSr04), lSr04Ok ? "true" : "false",
+      safeJsonF(lLidar), safeJsonF(lLidarHz), (lLidarHz > 0.2f) ? (int)lroundf(lLidarHz * 60.0f) : 0, (unsigned int)lAdsMask,
+      (unsigned int)lLidarPwm, lTftPage,
+      lCamOk ? "true" : "false", (unsigned int)lCamHdr.aiClass, getCamAiClassLabel(lCamHdr.aiClass),
+      (unsigned int)lCamHdr.algaePct, (unsigned int)lCamHdr.mudPct,
+      (unsigned int)lCamHdr.oilPct, (unsigned int)lCamHdr.debrisPct,
+      (unsigned int)lCamHdr.brightPct, (unsigned int)lCamHdr.fpsX10, (unsigned int)lCamHdr.flashDuty, (unsigned int)lCamHdr.flags,
+      (lCamHdr.flags & 0x04U) ? "true" : "false",
+      (((lCamHdr.flags & 0x08U) != 0) || (lCamHdr.aiClass == CAM_AI_PERSON)) ? "true" : "false",
       lSurf.valid ? "true" : "false", safeJsonF(lSurf.ph), safeJsonF(lSurf.tds), safeJsonF(lSurf.ntu), safeJsonF(lSurf.temp), safeJsonF(lSurf.doMgL),
       lMid.valid  ? "true" : "false", safeJsonF(lMid.ph),  safeJsonF(lMid.tds),  safeJsonF(lMid.ntu),  safeJsonF(lMid.temp),  safeJsonF(lMid.doMgL),
       lBot.valid  ? "true" : "false", safeJsonF(lBot.ph),  safeJsonF(lBot.tds),  safeJsonF(lBot.ntu),  safeJsonF(lBot.temp),  safeJsonF(lBot.doMgL),
@@ -1948,12 +2092,42 @@ void setupWebServer() {
   webServer.on("/api/cmd", HTTP_POST, []() {
     lastWebActivityMs = millis();
     if (!requireWebAuth()) return;
-    if (webServer.hasArg("page")) {
-      int p = constrain(webServer.arg("page").toInt(), 0, TOTAL_TFT_PAGES - 1);
+    if (webServer.hasArg("page") || webServer.hasArg("tft_page")) {
+      int p = constrain(webServer.arg(webServer.hasArg("page") ? "page" : "tft_page").toInt(), 0, TOTAL_TFT_PAGES - 1);
+      bool pageChanged = false;
+      portENTER_CRITICAL(&gcsDataMux);
       if (p != currentPage) {
         currentPage = p;
+        pageChanged = true;
+      }
+      portEXIT_CRITICAL(&gcsDataMux);
+      if (pageChanged) {
         drawCurrentStaticPage();
       }
+      lastUiTick = 0;
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("tft_recover") && webServer.arg("tft_recover").toInt() != 0) {
+      gcsTftRecoveryReq = true;
+      lastUiTick = 0;
+      gcsPushLog("WEB: Reset TFT ILI9342");
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("auto")) {
+      bool on = (webServer.arg("auto").toInt() != 0);
+      autoModeRequested = on;
+      if (!on) webWinchOverride = 0;
+      queueSpecialCmd(on ? "CMD:0,90,3" : "CMD:0,90,2");
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("menu_exec")) {
+      int mIdx = constrain(webServer.arg("menu_exec").toInt(), 0, GCS_MENU_COUNT - 1);
+      gcsMenuIdx = mIdx;
+      executeGcsMenuItem(mIdx);
+      lastUiTick = 0;
       webServer.send(200, "text/plain", "OK");
       return;
     }
@@ -2128,7 +2302,8 @@ void setupWebServer() {
     if (webServer.hasArg("winch_home")){ autoModeRequested = false; webWinchOverride = 0; queueSpecialCmd("CMD:0,90,2"); webServer.send(200, "text/plain", "OK"); return; }
     if (webServer.hasArg("winch_stop")){ autoModeRequested = false; webWinchOverride = 0; queueSpecialCmd("CMD:0,90,7"); webServer.send(200, "text/plain", "OK"); return; }
     if (webServer.hasArg("winch_down")){
-      if (webOverrideExpireMs == 0 || (long)(millis() - webOverrideExpireMs) >= 0) { webMotorOverride = 0; webRudderOverride = 90; }
+      webMotorOverride = 0;
+      webRudderOverride = 90;
       autoModeRequested = false; webWinchOverride = WINCH_CMD_DOWN;
       unsigned long exp = millis() + 2500UL;
       webOverrideExpireMs = (exp == 0) ? 1UL : exp;
@@ -2154,11 +2329,7 @@ void setupWebServer() {
     if (webServer.hasArg("anchor_off")){ queueSpecialCmd("CMD:0,90,17"); webServer.send(200, "text/plain", "OK"); return; }
     if (webServer.hasArg("report"))  { queueSpecialCmd("CMD:0,90,13"); webServer.send(200, "text/plain", "OK"); return; }
     if (webServer.hasArg("emerg") || webServer.hasArg("estop")) {
-      autoModeRequested = false;
-      webMotorOverride  = 0;
-      webRudderOverride = 90;
-      queueSpecialCmd("CMD:0,90,8");
-      showGcsToast("PHANH KHAN CAP!", C_RED);
+      queueEmergencyStopNow();
       gcsPushLog("WEB E-STOP KHAN CAP!");
       webServer.send(200, "text/plain", "OK");
       return;
@@ -2182,6 +2353,54 @@ void setupWebServer() {
       queueSpecialCmd(c);
       showGcsToast((bm == 2) ? "LORA: BINARY 86B" : ((bm == 1) ? "LORA: DUAL MODE" : "LORA: CSV MODE"), C_AQUA);
       gcsPushLog("WEB: LoRa bin_mode=%d", bm);
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("lidar_pwm")) {
+      int lp = constrain(webServer.arg("lidar_pwm").toInt(), 0, 255);
+      gcsLidarPwmReq = (uint8_t)lp;
+      char c[28];
+      snprintf(c, sizeof(c), "CMD:%d,90,%d", lp, (int)WINCH_CMD_LIDAR_PWM);
+      queueSpecialCmd(c);
+      char tMsg[32];
+      snprintf(tMsg, sizeof(tMsg), "WEB: RADA PWM=%d", lp);
+      showGcsToast(tMsg, lp == 0 ? C_CORAL : C_AQUA);
+      gcsPushLog("WEB: Rada PWM=%d", lp);
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("cam_flash")) {
+      int duty = constrain(webServer.arg("cam_flash").toInt(), 0, 255);
+      portENTER_CRITICAL(&gcsDataMux);
+      gcsCamFlashOn   = (duty > 0);
+      gcsCamAutoFlash = false;
+      reqCamCtrlVal   = duty;
+      reqCamCtrlVar   = 1;
+      portEXIT_CRITICAL(&gcsDataMux);
+      showGcsToast(duty > 0 ? "CAM: BAT DEN FLASH" : "CAM: TAT DEN FLASH", duty > 0 ? C_AMBER : C_SLATE);
+      lastUiTick = 0;
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("cam_wb")) {
+      bool en = (webServer.arg("cam_wb").toInt() != 0);
+      portENTER_CRITICAL(&gcsDataMux);
+      gcsCamUnderwater = en;
+      reqCamCtrlVal    = en ? 1 : 0;
+      reqCamCtrlVar    = 3;
+      portEXIT_CRITICAL(&gcsDataMux);
+      showGcsToast(en ? "CAM: CHE DO DUOI NUOC" : "CAM: CHE DO MAT NUOC", C_AQUA);
+      lastUiTick = 0;
+      webServer.send(200, "text/plain", "OK");
+      return;
+    }
+    if (webServer.hasArg("cam_af")) {
+      gcsCamAutoFlash = (webServer.arg("cam_af").toInt() != 0);
+      portENTER_CRITICAL(&gcsDataMux);
+      reqCamCtrlVal   = gcsCamAutoFlash ? 1 : 0;
+      reqCamCtrlVar   = 2;
+      portEXIT_CRITICAL(&gcsDataMux);
+      showGcsToast(gcsCamAutoFlash ? "CAM: AUTO-FLASH BAT" : "CAM: AUTO-FLASH TAT", gcsCamAutoFlash ? C_MINT : C_SLATE);
       webServer.send(200, "text/plain", "OK");
       return;
     }
@@ -2235,14 +2454,14 @@ void setupWebServer() {
     if (webServer.hasArg("m")) webMotorOverride  = constrain(webServer.arg("m").toInt(), -255, 255);
     if (webServer.hasArg("r")) webRudderOverride = constrain(webServer.arg("r").toInt(), 45, 135);
     if (webServer.hasArg("w")) {
-      webWinchOverride = constrain(webServer.arg("w").toInt(), 0, 41);
+      webWinchOverride = constrain(webServer.arg("w").toInt(), 0, (int)WINCH_CMD_LIDAR_PWM);
       if (webWinchOverride == WINCH_CMD_AUTO_3LVL) {
         autoModeRequested = true;
       } else if (webWinchOverride == WINCH_CMD_EMERGENCY_STOP) {
-        autoModeRequested = false;
-        webMotorOverride  = 0;
-        webRudderOverride = 90;
+        queueEmergencyStopNow();
         gcsPushLog("WEB E-STOP KHAN CAP!");
+        webServer.send(200, "text/plain", "OK");
+        return;
       } else if (webWinchOverride != 0) {
         // Lệnh tời thủ công (DỪNG / HẠ / THU HOME) phải hủy chế độ Auto 3 tầng,
         // giống hành vi công tắc vật lý SW5/SW6 — tránh Auto bật lại sau 2.5s.
@@ -2318,11 +2537,14 @@ void setupWebServer() {
   webServer.on("/api/config", HTTP_GET, []() {
     if (!requireWebAuth()) return;
     // Thoát JSON trước khi ghép chuỗi (SSID/URL có thể chứa " hoặc \)
-    static char urlEsc[400], discEsc[460], ssidEsc[110], ipEsc[40], apEsc[40], mdnsEsc[40];
-    char tmpUrl[320], tmpDisc[360];
+    static char urlEsc[400], discEsc[460], srvEsc[400], ssidEsc[110], ipEsc[40], apEsc[40], mdnsEsc[40];
+    char tmpUrl[320], tmpDisc[360], tmpSrv[220];
+    bool hasSrvKey = false;
     portENTER_CRITICAL(&gcsDataMux);
     copyStringSafe(tmpUrl, sizeof(tmpUrl), gsheetScriptUrl);
     copyStringSafe(tmpDisc, sizeof(tmpDisc), discordWebhookUrl);
+    copyStringSafe(tmpSrv, sizeof(tmpSrv), cloudServerUrl);
+    hasSrvKey = (cloudApiKey[0] != '\0');
     portEXIT_CRITICAL(&gcsDataMux);
 
     char ipRaw[24];
@@ -2331,17 +2553,18 @@ void setupWebServer() {
 
     jsonEscapeInto(urlEsc,   sizeof(urlEsc),   tmpUrl);
     jsonEscapeInto(discEsc,  sizeof(discEsc),  tmpDisc);
+    jsonEscapeInto(srvEsc,   sizeof(srvEsc),   tmpSrv);
     jsonEscapeInto(ssidEsc,  sizeof(ssidEsc),  staWifiSsid);
     jsonEscapeInto(ipEsc,    sizeof(ipEsc),    ipRaw);
     jsonEscapeInto(apEsc,    sizeof(apEsc),    GCS_WIFI_SSID);
     jsonEscapeInto(mdnsEsc,  sizeof(mdnsEsc),  GCS_MDNS_HOST);
 
-    static char json[1500];
+    static char json[1850];
     snprintf(
       json, sizeof(json),
-      "{\"url\":\"%s\",\"discord\":\"%s\",\"ssid\":\"%s\",\"has_pass\":%s,\"ap\":\"%s\",\"ip\":\"%s\","
+      "{\"url\":\"%s\",\"discord\":\"%s\",\"srv_url\":\"%s\",\"has_srv_key\":%s,\"ssid\":\"%s\",\"has_pass\":%s,\"ap\":\"%s\",\"ip\":\"%s\","
       "\"sta\":%s,\"fw\":\"%s\",\"boot\":%lu,\"uptime\":%lu,\"heap\":%u,\"mdns\":\"http://%s.local\"}",
-      urlEsc, discEsc, ssidEsc, strlen(staWifiPass) ? "true" : "false",
+      urlEsc, discEsc, srvEsc, hasSrvKey ? "true" : "false", ssidEsc, strlen(staWifiPass) ? "true" : "false",
       apEsc, ipEsc,
       (WiFi.status() == WL_CONNECTED) ? "true" : "false",
       FW_VERSION, (unsigned long)gcsBootCount, millis() / 1000UL,
@@ -2361,7 +2584,9 @@ void setupWebServer() {
     if (webServer.hasArg("adm_tok")) {
       String tk = webServer.arg("adm_tok"); tk.trim();
       if (tk.length() >= 4 && !chemConstTimeEq(tk.c_str(), gcsAdminToken)) {
+        portENTER_CRITICAL(&gcsDataMux);
         copyStringSafe(gcsAdminToken, sizeof(gcsAdminToken), tk.c_str());
+        portEXIT_CRITICAL(&gcsDataMux);
         ensureGcsSessionToken(true);
         changedToken = true;
       }
@@ -2389,6 +2614,41 @@ void setupWebServer() {
       } else {
         webServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Discord Webhook phai bat dau bang https://discord.com/api/webhooks/ hoac https://discordapp.com/api/webhooks/\"}");
         return;
+      }
+    }
+    if (webServer.hasArg("srv_url")) {
+      String su = webServer.arg("srv_url");
+      su.trim();
+      bool suBad = false;
+      for (size_t i = 0; i < (size_t)su.length(); i++) {
+        unsigned char ch = (unsigned char)su[i];
+        if (ch <= 0x20 || ch >= 0x7F || ch == '"' || ch == '\'') { suBad = true; break; }
+      }
+      if (!suBad && (su.length() == 0 || su.startsWith("http://") || su.startsWith("https://"))) {
+        portENTER_CRITICAL(&gcsDataMux);
+        copyStringSafe(cloudServerUrl, sizeof(cloudServerUrl), su.c_str());
+        portEXIT_CRITICAL(&gcsDataMux);
+      } else {
+        webServer.send(400, "application/json", "{\"ok\":false,\"err\":\"srv_url phai bat dau bang http:// hoac https:// va khong chua ky tu dieu khien\"}");
+        return;
+      }
+    }
+    if (webServer.hasArg("srv_key")) {
+      String sk = webServer.arg("srv_key");
+      sk.trim();
+      bool skBad = false;
+      for (size_t i = 0; i < (size_t)sk.length(); i++) {
+        unsigned char ch = (unsigned char)sk[i];
+        if (ch < 0x20 || ch >= 0x7F || ch == '"' || ch == '\'') { skBad = true; break; }
+      }
+      if (skBad) {
+        webServer.send(400, "application/json", "{\"ok\":false,\"err\":\"srv_key chua ky tu dieu khien khong hop le\"}");
+        return;
+      }
+      if (sk.length() > 0) {
+        portENTER_CRITICAL(&gcsDataMux);
+        copyStringSafe(cloudApiKey, sizeof(cloudApiKey), sk.c_str());
+        portEXIT_CRITICAL(&gcsDataMux);
       }
     }
     if (webServer.hasArg("ssid")) {
@@ -2454,11 +2714,17 @@ void setupWebServer() {
         webServer.send(400, "application/json", "{\"ok\":false,\"err\":\"URL Camera phai la http:// hoac https://\"}");
         return;
       }
+      portENTER_CRITICAL(&gcsDataMux);
       copyStringSafe(gcsCamUrl, sizeof(gcsCamUrl), newUrl);
-      gcsPrefs.putString("cam_url", gcsCamUrl);
+      portEXIT_CRITICAL(&gcsDataMux);
+      gcsPrefs.putString("cam_url", newUrl);
     }
+    char camUrlLocal[128];
+    portENTER_CRITICAL(&gcsDataMux);
+    copyStringSafe(camUrlLocal, sizeof(camUrlLocal), gcsCamUrl);
+    portEXIT_CRITICAL(&gcsDataMux);
     char cEsc[200], out[320];
-    jsonEscapeInto(cEsc, sizeof(cEsc), gcsCamUrl);
+    jsonEscapeInto(cEsc, sizeof(cEsc), camUrlLocal);
     snprintf(out, sizeof(out),
              "{\"ok\":true,\"url\":\"%s\",\"stream_url\":\"%s\",\"config\":{\"stream_url\":\"%s\"}}",
              cEsc, cEsc, cEsc);
@@ -2636,8 +2902,13 @@ void setupWebServer() {
       HTTPUpload& upload = webServer.upload();
       if (upload.status == UPLOAD_FILE_START) {
         esp_task_wdt_reset();
-        otaUploadAuthorized = isWebAuthenticated();
         otaHeaderChecked = false;
+        if (gcsOtaInProgress) {
+          otaUploadAuthorized = false;
+          Serial.println("[GCS-OTA] Tu choi: OTA khac dang chay!");
+          return;
+        }
+        otaUploadAuthorized = isWebAuthenticated();
         if (!otaUploadAuthorized) {
           Serial.println("[GCS-OTA] Tu choi OTA: Chua xac thuc Quan tri!");
           return;
@@ -2661,6 +2932,7 @@ void setupWebServer() {
             Serial.printf("[GCS-OTA] File khong hop le (magic=0x%02X != 0xE9) -> Huy OTA!\n", upload.buf[0]);
             Update.abort();
             gcsOtaInProgress = false;
+            otaUploadAuthorized = false;
             return;
           }
           otaHeaderChecked = true;
@@ -2673,11 +2945,9 @@ void setupWebServer() {
           Serial.printf("[GCS-OTA] NAP THANH CONG %u bytes. Dang khoi dong lai...\n", upload.totalSize);
         } else {
           Update.printError(Serial);
-          if (Update.canRollBack()) {
-            Update.rollBack();
-            Serial.println("[GCS-OTA] Da kich hoat Rollback phien ban an toan truoc do.");
-          }
+          Update.abort();
           gcsOtaInProgress = false;
+          otaUploadAuthorized = false;
         }
       } else if (upload.status == UPLOAD_FILE_ABORTED) {
         if (!otaUploadAuthorized) return;

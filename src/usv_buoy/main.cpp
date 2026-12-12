@@ -61,12 +61,15 @@ void setup() {
   adcAttachPin(PIN_PH);            analogSetPinAttenuation(PIN_PH, ADC_11db);
   adcAttachPin(PIN_ACS712);        analogSetPinAttenuation(PIN_ACS712, ADC_11db);
 
-  // Khởi tạo RTC Pull-Down trên toàn bộ 5 chân ADC1 (dùng PIN_BAT_3S thay vì cứng GPIO_NUM_3)
+  // Khởi tạo RTC Pull-Down trên 4 chân ADC1 cảm biến nước; tắt pull-up/pull-down trên PIN_BAT_3S để tránh kéo sụt hoặc trôi áp cầu chia
+  rtc_gpio_init((gpio_num_t)PIN_BAT_3S);
+  rtc_gpio_pullup_dis((gpio_num_t)PIN_BAT_3S);
+  rtc_gpio_pulldown_dis((gpio_num_t)PIN_BAT_3S);
   const gpio_num_t adc_pins[] = {
-    (gpio_num_t)PIN_BAT_3S, (gpio_num_t)PIN_TDS, (gpio_num_t)PIN_TURBIDITY,
+    (gpio_num_t)PIN_TDS, (gpio_num_t)PIN_TURBIDITY,
     (gpio_num_t)PIN_PH, (gpio_num_t)PIN_ACS712
   };
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 4; i++) {
     rtc_gpio_init(adc_pins[i]);
     rtc_gpio_pullup_dis(adc_pins[i]);
     rtc_gpio_pulldown_en(adc_pins[i]);
@@ -320,7 +323,14 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(PIN_CT1_BOTTOM), isrBottomMud, FALLING);
   attachInterrupt(digitalPinToInterrupt(PIN_CT2_TOP_HOME), isrTopHome, FALLING);
 
-  // Khởi tạo 3 Cảm biến khoảng cách Siêu âm Non-blocking (TRIG chung=35, ECHO=36/37/47)
+  // Khởi tạo LiDAR 360° YDS2MD-3-1 trước (giải phóng U0TXD/U0RXD trên GPIO 43/44), sau đó mới gắn ngắt Siêu âm
+  initYds2mdLidar();
+  setYds2mdPwm(nvsPrefs.getUChar("ldr_pwm", 180));
+#if (USE_DUAL_MOTOR_L298N && (USE_YDS2MD_LIDAR == 0))
+  gpio_reset_pin((gpio_num_t)PIN_MOTOR_R_IN3);
+  pinMode(PIN_MOTOR_R_IN3, OUTPUT);
+  digitalWrite(PIN_MOTOR_R_IN3, LOW);
+#endif
   initSonarEchoInterrupts();
 
   ESP32PWM::allocateTimer(0);
@@ -359,6 +369,7 @@ void setup() {
   initLoRaRadio(false);
   printLoraDiagnostics();
 
+  initUsvWifiCtrlMutex();
   core0CmdQueue = xQueueCreate(8, sizeof(Core0CmdItem));
 
   esp_task_wdt_init(WDT_TIMEOUT_SEC, true);
@@ -385,19 +396,21 @@ void setup() {
       float cBoot = calcBatteryCellVolt(vBoot, forcedBatteryCells);
       if (cBoot > 0.5f && cBoot < BAT_CELL_TIER3_CUTOFF_V) {
         batCritOnBoot = true;
+        batTier3CutoffActive = true;
       }
     }
   }
   if (wifiDirectEnabled && !batCritOnBoot) {
     startUsvWifiDirect();
+    startUsvWifiCloudTask();
     if (wifiOtaEnabledCfg) {
       startUsvWifiOta();
     }
   } else if (wifiOtaEnabledCfg && !batCritOnBoot) {
     startUsvWifiOta();
+    startUsvWifiCloudTask();
   } else {
-    WiFi.disconnect(true, true);
-    WiFi.mode(WIFI_OFF);
+    shutdownUsvWifiSafe();
     Serial.println(F("[USV-OTA] Wi-Fi OTA dang TAT theo cau hinh NVS (gui OTA_ON de bat)."));
   }
 
@@ -410,6 +423,7 @@ void setup() {
 
 void loop() {
   esp_task_wdt_reset();
+  recoverSonarChannelsOnCore1();
   updateBuoyStatusLed();
   core1LoopCnt++;
   unsigned long now = millis();
@@ -468,10 +482,8 @@ void loop() {
     nvsPrefs.putString("sta_ssid", sLocal);
     nvsPrefs.putString("sta_pass", pLocal);
     nvsPrefs.putString("ota_tok",  usvOtaToken);
-    if (wifiOtaActive && strlen(sLocal) > 0) {
-      WiFi.mode(WIFI_AP_STA);
-      WiFi.begin(sLocal, pLocal);
-      WiFi.setTxPower(WIFI_POWER_15dBm);
+    if ((wifiOtaActive || wifiDirectEnabled) && strlen(sLocal) > 0) {
+      applyUsvStaCredentialsSafe(sLocal, pLocal);
     }
   }
   if (reqWifiOtaOn) {
@@ -651,6 +663,7 @@ void loop() {
                   batSnap, calcBatteryCellVolt(batSnap, forcedBatteryCells), (unsigned long long)BAT_DEEP_SLEEP_SOLAR_SEC);
     driveMotor(0);
     driveWinch(WINCH_CMD_STOP);
+    setYds2mdPwm(0);
     stopSirenPattern();
     digitalWrite(PIN_CO2_TRIGGER, LOW);
     if (PIN_CLEAN_PUMP >= 0)  digitalWrite(PIN_CLEAN_PUMP, LOW);
@@ -723,7 +736,8 @@ void loop() {
 
   // 3. Cơ chế Fail-safe mất sóng điều khiển:
   // 3A. Mất lệnh ngắn (> 2.8s): Dừng khẩn cấp động cơ tránh đâm va trôi tự do & dừng hạ tời (Không hủy Neo Ảo hay Nhiệm vụ lưới Grid hay Gỡ rác)
-  if (!returnHomeActive && !virtualAnchorActive && !gridMissionActive && !reverseDebrisActive && now - lastCmdRxTime > FAILSAFE_TIMEOUT_MS) {
+  now = millis();
+  if (!returnHomeActive && !virtualAnchorActive && !gridMissionActive && !reverseDebrisActive && ((long)(now - lastCmdRxTime) > (long)FAILSAFE_TIMEOUT_MS)) {
     if (cmdMotor != 0 || cmdRudder != 90) {
       cmdMotor  = 0;
       curMotor  = 0;
@@ -739,9 +753,9 @@ void loop() {
   }
 
   // 3B. S-05: Mất tín hiệu kép (LoRa > FAILSAFE_RADIO_BLACKOUT_RTH_MS = 30s VÀ 4G Cloud > 30s): Tự động Return-To-Home GPS
-  bool loraLost = (now - lastCmdRxTime > FAILSAFE_RADIO_BLACKOUT_RTH_MS);
+  bool loraLost = ((long)(now - lastCmdRxTime) > (long)FAILSAFE_RADIO_BLACKOUT_RTH_MS);
   unsigned long cloudOkSnap = last4gCloudOkMs;
-  bool simLost  = (!simModemOnline || !simNetOpen || cloudOkSnap == 0 || (now - cloudOkSnap > FAILSAFE_RADIO_BLACKOUT_RTH_MS));
+  bool simLost  = (!simModemOnline || !simNetOpen || cloudOkSnap == 0 || ((long)(now - cloudOkSnap) > (long)FAILSAFE_RADIO_BLACKOUT_RTH_MS));
   if (!batTier3CutoffActive && !returnHomeActive && loraLost && simLost) {
     if (gpsFixValid && (homeGpsLat != 0.0 || homeGpsLng != 0.0) && homeDistanceM > 5.0f) {
       virtualAnchorActive = false; // Mất sóng kéo dài -> hủy Neo Ảo để tự động quay về bờ
@@ -768,14 +782,10 @@ void loop() {
     }
   }
 
-  // 4. Cập nhật Wi-Fi Direct UDP/HTTP, Tri-Link Auto-Handover, I2C X-Ray Scan, Failsafe Pin, Còi FSM, PID
+  // 4. Cập nhật LiDAR 360° YDS2MD-3-1, Wi-Fi Direct UDP/HTTP, Tri-Link Auto-Handover, Failsafe Pin, Còi FSM, PID
+  pollYds2mdLidar();
   updateUsvWifiDirectUdp();
   updateUsvTriLinkHandover();
-  static unsigned long lastI2cMaskScanMs = 0;
-  if (now - lastI2cMaskScanMs >= 10000UL) {
-    lastI2cMaskScanMs = now;
-    usvI2cFoundMask = scanUsvI2cBusMask();
-  }
   updateSirenFsm();
   updateMultiTierBatteryFailsafes();
   updateDeadReckoning();
@@ -822,16 +832,18 @@ void loop() {
       Serial.printf("[USV-TX-PRF] %s (OK)\n", pendingPrfLoRaBuf);
     }
   }
+  now = millis();
   LoraProfileDef curLp = getLoraProfileDef(currentLoraProfile);
   unsigned long replyDelayMs = (curLp.bwHz >= 250000UL) ? 10UL : 30UL;
   unsigned long minGapMs     = (curLp.bwHz >= 500000UL) ? 120UL : ((curLp.bwHz >= 250000UL) ? 240UL : 750UL);
   unsigned long effLoraGapMs = wifiPrimary ? TRI_LINK_LORA_STANDBY_MS : loraTxIntervalMs;
   if (!isLoraTxBusy() &&
-      ((!wifiPrimary && pendingTelemetryReply && (now - cmdReceivedAtTick >= replyDelayMs) && (now - lastLoraTx >= minGapMs)) ||
-       (now - lastLoraTx >= effLoraGapMs))) {
+      ((!wifiPrimary && pendingTelemetryReply && ((long)(now - cmdReceivedAtTick) >= (long)replyDelayMs) && ((long)(now - lastLoraTx) >= (long)minGapMs)) ||
+       ((long)(now - lastLoraTx) >= (long)effLoraGapMs))) {
     pendingTelemetryReply = false;
     sendLoRaTelemetry();
   }
+  sendUsvEnvFrame();
 
   // 6. Tự phục hồi LoRa nếu treo SPI
   checkAndRecoverLoRa();

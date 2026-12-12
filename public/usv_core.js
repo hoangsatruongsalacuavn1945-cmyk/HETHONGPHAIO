@@ -326,7 +326,11 @@
     if (!validFlag) {
       return { v: false, depth: defaultDepth, ph: null, tds: null, ntu: null, temp: null, do: null, ec: null, wqi: null };
     }
-    const doVal = (rawDo !== null && rawDo > 0) ? +rawDo.toFixed(2) : estimateVirtualDo(temp ?? 0, tds ?? 0, ph ?? 0, ntu ?? 0);
+    const doVal = (rawDo !== null && rawDo > 0)
+      ? +rawDo.toFixed(2)
+      : (temp !== null && temp > 1.0)
+        ? estimateVirtualDo(temp, tds ?? 0, ph ?? 0, ntu ?? 0)
+        : null;
     const ecVal = finiteOrNull(layer.ec) ?? (tds !== null ? Math.round(tds * 2.0) : null);
     const wqiVal = finiteOrNull(layer.wqi) ?? calcWqi(ph ?? 0, doVal ?? 0, tds ?? 0, ntu ?? 0, temp ?? 0);
     return {
@@ -358,6 +362,7 @@
         online: fresh,
         stale: !fresh,
         port: '4G-CLOUD',
+        src: String(latest.src || (r.length > 26 ? r[26] : '') || '').trim(),
         seq: finiteOrNull(r[1]),
         ph: finiteOrNull(r[2]),
         do: finiteOrNull(r[3]),
@@ -383,9 +388,28 @@
         rssi: finiteOrNull(r[23]),
         wqi: finiteOrNull(r[25]),
         ct1: (flags2 & 0x0020) ? 1 : 0,
-        hwm: finiteOrNull(latest.hwm) ?? (1 << 9),
+        hwm: finiteOrNull(latest.hwm) ?? 0,
         s3_bflags: finiteOrNull(latest.s3_bflags ?? latest.bflags) ?? 0,
-        dist_f: finiteOrNull(latest.dist_f ?? latest.dist ?? latest.distf) ?? 0
+        dist_f: finiteOrNull(latest.dist_f ?? latest.dist ?? latest.distf) ?? 0,
+        dht_ok: latest.dht_ok,
+        air_temp: latest.air_temp,
+        air_hum: latest.air_hum,
+        dew_point: latest.dew_point,
+        hull_cond_warn: latest.hull_cond_warn,
+        hcsr04_ok: latest.hcsr04_ok,
+        hcsr04_cm: latest.hcsr04_cm,
+        rear_obs_stop: latest.rear_obs_stop,
+        ads1115: latest.ads1115,
+        ads_mv: latest.ads_mv,
+        lidar_ok: latest.lidar_ok,
+        lidar_cm: latest.lidar_cm,
+        lidar_hz: latest.lidar_hz,
+        lidar_pwm: latest.lidar_pwm,
+        sonar_ok: latest.sonar_ok,
+        sonar_f_cm: latest.sonar_f_cm,
+        dist_src: latest.dist_src,
+        cam_online: latest.cam_online,
+        cam_ai: latest.cam_ai
       };
       if (input.sheets.Profile_3Tang && Array.isArray(input.sheets.Profile_3Tang.last)) {
         const pr = input.sheets.Profile_3Tang.last;
@@ -416,8 +440,8 @@
     const rawDo = finiteOrNull(d.do ?? d.do_mgl);
     const doVal = (rawDo !== null && rawDo > 0)
       ? +rawDo.toFixed(2)
-      : (temp !== null || ph !== null || tds !== null || ntu !== null)
-        ? estimateVirtualDo(temp ?? 0, tds ?? 0, ph ?? 0, ntu ?? 0)
+      : (temp !== null && temp > 1.0)
+        ? estimateVirtualDo(temp, tds ?? 0, ph ?? 0, ntu ?? 0)
         : null;
     const ec = finiteOrNull(d.ec) ?? (tds !== null ? Math.round(tds * 2.0) : null);
     const bat = finiteOrNull(d.bat ?? d.batt_v);
@@ -478,14 +502,15 @@
     const rawTs = d.ts || '';
     const hasParsedTs = parseCloudTimestamp(rawTs) !== null;
     const freshTs = hasParsedTs ? isFreshTimestamp(rawTs, 120000) : null;
-    const online = d.online !== undefined ? Boolean(d.online) : (freshTs !== null ? freshTs : true);
-    const stale = d.stale !== undefined ? Boolean(d.stale) : (freshTs !== null ? !freshTs : !online);
+    const online = d.online !== undefined ? Boolean(d.online) : (freshTs === true);
+    const stale = d.stale !== undefined ? Boolean(d.stale) : (!online || freshTs === false);
 
     return {
       ts: rawTs,
       online: online,
       stale: stale,
       port: d.port || 'AUTO',
+      src: String(d.src || '').trim(),
       ip: d.ip || '',
       seq: finiteOrNull(d.seq),
       ph: ph !== null ? +ph.toFixed(2) : null,
@@ -541,7 +566,29 @@
       snr: finiteOrNull(d.snr),
       wqi: wqi,
       qcvn: qcvn,
-      prf: prf
+      prf: prf,
+      dht_ok: Boolean(d.dht_ok),
+      air_temp: finiteOrNull(d.air_temp),
+      air_hum: finiteOrNull(d.air_hum),
+      dew_point: finiteOrNull(d.dew_point),
+      hull_cond_warn: Boolean(d.hull_cond_warn),
+      hcsr04_ok: Boolean(d.hcsr04_ok),
+      hcsr04_cm: finiteOrNull(d.hcsr04_cm),
+      rear_obs_stop: Boolean(d.rear_obs_stop),
+      ads1115: Boolean(d.ads1115),
+      ads_mv: Array.isArray(d.ads_mv) ? d.ads_mv.map((v) => finiteOrNull(v)) : null,
+      lidar_ok: Boolean(d.lidar_ok),
+      lidar_cm: finiteOrNull(d.lidar_cm),
+      lidar_hz: finiteOrNull(d.lidar_hz),
+      lidar_pwm: finiteOrNull(d.lidar_pwm),
+      sonar_ok: Boolean(d.sonar_ok),
+      sonar_f_cm: finiteOrNull(d.sonar_f_cm),
+      dist_src: (d.dist_src != null && String(d.dist_src).trim()) ? String(d.dist_src).trim() : null,
+      cam_online: Boolean(d.cam_online),
+      cam_ai: (d.cam_ai && typeof d.cam_ai === 'object' && !Array.isArray(d.cam_ai)) ? d.cam_ai : null,
+      is_demo: Boolean(d.is_demo),
+      demo_scenario: d.demo_scenario ? String(d.demo_scenario) : 'off',
+      demo_banner: d.demo_banner ? String(d.demo_banner) : ''
     };
   }
 
@@ -638,17 +685,23 @@
   async function checkGcsAuthStatus() {
     if (!isLocalGcsHost()) return false;
     try {
+      const tok = getGcsToken();
+      const hdrs = tok ? { 'X-GCS-Token': tok } : {};
       const res = await fetch('/api/auth_status', {
         credentials: 'same-origin',
+        headers: hdrs,
         cache: 'no-store'
       });
       if (res.ok) {
         const data = await res.json();
-        return Boolean(data && (data.authenticated || data.authorized || data.ok));
+        if (data && typeof data.authenticated === 'boolean') return data.authenticated;
+        if (data && typeof data.authorized === 'boolean') return data.authorized;
+        return Boolean(data && data.ok);
       }
       if (res.status === 404) {
         const cfgRes = await fetch('/api/config', {
           credentials: 'same-origin',
+          headers: hdrs,
           cache: 'no-store'
         });
         if (cfgRes.ok) {
@@ -716,7 +769,7 @@
       if (!localGcs && ep.startsWith('/api/')) {
         continue;
       }
-      if (isHttps && /^http:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|[^/]+\.local)/i.test(ep)) {
+      if (isHttps && ((!localGcs && /^http:\/\//i.test(ep)) || /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|[^/]+\.local)/i.test(ep))) {
         mixedBlocked = true;
         console.warn('[UsvCore] Bỏ qua endpoint HTTP nội bộ trên trang HTTPS (Mixed Content):', ep);
         continue;
@@ -728,10 +781,11 @@
       };
       if (token) headers['X-GCS-Token'] = token;
 
+      const targetUrl = (queryStr && !ep.includes('?')) ? `${ep}?${queryStr}` : ep;
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 2200);
       try {
-        const res = await fetch(ep, {
+        const res = await fetch(targetUrl, {
           method: 'POST',
           credentials: 'same-origin',
           headers,
@@ -950,7 +1004,11 @@
     const deadzone = (v, dz = 0.12) => (Math.abs(v) > dz ? Math.max(-1, Math.min(1, v)) : 0);
 
     const tick = (nowMs) => {
-      if (stopped) return;
+      if (stopped) { rafId = 0; return; }
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = 0;
+        return;
+      }
       const pads = (typeof navigator !== 'undefined' && navigator.getGamepads) ? navigator.getGamepads() : [];
       const gp = pads ? Array.from(pads).find(Boolean) : null;
       if (gp) {
@@ -1008,13 +1066,26 @@
       }
     };
 
-    if (typeof global.requestAnimationFrame === 'function') {
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden && !stopped && !rafId && typeof global.requestAnimationFrame === 'function') {
+        rafId = global.requestAnimationFrame(tick);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    if (typeof global.requestAnimationFrame === 'function' && (typeof document === 'undefined' || !document.hidden)) {
       rafId = global.requestAnimationFrame(tick);
     }
     return () => {
       stopped = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       if (rafId && typeof global.cancelAnimationFrame === 'function') {
         global.cancelAnimationFrame(rafId);
+        rafId = 0;
       }
     };
   }
@@ -1113,6 +1184,14 @@
           cache: 'no-store'
         });
         clearTimeout(t);
+        if (res.status === 401 || res.status === 403) {
+          return {
+            ok: false,
+            status: res.status,
+            reason: 'unauthorized',
+            message: 'Thiếu hoặc sai X-GCS-Token để xuất báo cáo PDF (HTTP ' + res.status + ')'
+          };
+        }
         if (res.ok) {
           const ct = (res.headers.get('content-type') || '').toLowerCase();
           if (ct.includes('pdf') || ct.includes('html')) {
@@ -1167,6 +1246,14 @@
           cache: 'no-store'
         });
         clearTimeout(t);
+        if (res.status === 401 || res.status === 403) {
+          return {
+            ok: false,
+            status: res.status,
+            reason: 'unauthorized',
+            message: 'Thiếu hoặc sai X-GCS-Token để xuất CSV phân tầng (HTTP ' + res.status + ')'
+          };
+        }
         if (res.ok && !(res.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
           const blob = await res.blob();
           const objUrl = URL.createObjectURL(blob);
@@ -1182,16 +1269,23 @@
       } catch (_) {}
     }
 
+    function sanitizeCsvCell(val) {
+      const s = val == null ? '' : String(val);
+      const trimmed = s.replace(/^[ \t\r\n]+/, '');
+      const safe = (/^[=+\-@\t\r\n]/.test(s) || /^[=+\-@]/.test(trimmed)) ? ("'" + s) : s;
+      return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    }
+
     const rows = Array.isArray(fallbackRows) ? fallbackRows : [];
     const cols = ['Timestamp', 'Lat', 'Lng', 'Layer', 'Depth_m', 'pH', 'DO_mgL', 'TDS_ppm', 'NTU', 'Temp_C', 'WQI', 'QCVN_Grade'];
     const lines = [cols.join(',')];
     for (const r of rows) {
       lines.push([
-        `"${String(r.ts || '').replace(/"/g, '""')}"`,
+        sanitizeCsvCell(r.ts || ''),
         r.lat ?? '', r.lng ?? '',
-        `"${String(r.layer || '').replace(/"/g, '""')}"`,
+        sanitizeCsvCell(r.layer || ''),
         r.depth ?? '', r.ph ?? '', r.do ?? '', r.tds ?? '', r.ntu ?? '', r.temp ?? '', r.wqi ?? '',
-        `"${String(r.grade || '').replace(/"/g, '""')}"`
+        sanitizeCsvCell(r.grade || '')
       ].join(','));
     }
     const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
@@ -1213,11 +1307,19 @@
     });
   }
 
+  function sanitizeCsvCellPublic(val) {
+    const s = val == null ? '' : String(val);
+    const trimmed = s.replace(/^[ \t\r\n]+/, '');
+    const safe = (/^[=+\-@\t\r\n]/.test(s) || /^[=+\-@]/.test(trimmed)) ? ("'" + s) : s;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  }
+
   global.UsvCore = {
     DEFAULT_HOME,
     GAS_DEFAULT_URL,
     SHEETS_EDIT_URL,
     escapeHtml,
+    sanitizeCsvCell: sanitizeCsvCellPublic,
     finiteOrNull,
     calcBatteryCellCount,
     calcBatterySoc,

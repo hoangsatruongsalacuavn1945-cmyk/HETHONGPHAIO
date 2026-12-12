@@ -387,7 +387,7 @@
 
         <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
           <div class="text-slate-400">Tọa độ trạm gốc (Home Anchor):</div>
-          <div class="text-white font-bold" id="currentHomePos">21.054820°N, 105.821450°E</div>
+          <div class="text-slate-400 font-bold" id="currentHomePos">CHƯA FIX GPS</div>
           <div class="flex gap-2 pt-1">
             <button onclick="setHomeToCurrentBuoy()" class="flex-1 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold transition">
               ⚓ Đặt Neo tại vị trí Phao
@@ -443,9 +443,13 @@
       window.lucide.createIcons();
     }
 
+    let mapResizeObserver = null;
     function syncMapHeaderOffset() {
       const hdr = document.getElementById('mapHeader');
       if (hdr) document.documentElement.style.setProperty('--map-hdr-h', hdr.offsetHeight + 'px');
+      if (map && typeof map.invalidateSize === 'function') {
+        map.invalidateSize({ pan: false });
+      }
     }
     window.addEventListener('resize', syncMapHeaderOffset);
 
@@ -515,6 +519,10 @@
       rssi_dbm: null,
       wqi: null,
       wqi_grade: '--',
+      thermal_max_c: null,
+      ph_slope_pct: null,
+      lora_ready: false,
+      geofence_violated: false,
       source: 'CHỜ KẾT NỐI'
     };
 
@@ -869,6 +877,8 @@
       const rawObj = (raw && raw.data && typeof raw.data === 'object')
         ? raw.data
         : ((raw && raw.latestTelemetry && typeof raw.latestTelemetry === 'object') ? raw.latestTelemetry : (raw || {}));
+      const isDemo = Boolean((raw && raw.is_demo) || (rawObj && rawObj.is_demo) || (norm && norm.is_demo));
+      telemetry.is_demo = isDemo;
       const thMax = Number(rawObj.thermal_max_c);
       telemetry.thermal_max_c = Number.isFinite(thMax) ? thMax : null;
       const phSlp = Number(rawObj.ph_slope_pct);
@@ -881,7 +891,7 @@
         : null;
 
       const trackKey = `${telemetry.seq}|${telemetry.lat}|${telemetry.lng}`;
-      if (telemetry.gps_fix && trackKey !== lastTrackKey) {
+      if (!isDemo && telemetry.gps_fix && trackKey !== lastTrackKey) {
         lastTrackKey = trackKey;
         trackHistory.push({
           ts: new Date().toISOString(),
@@ -1059,9 +1069,10 @@
       const isGeoBreach = Boolean(telemetry.geofence_violated) || (telemetry.gps_fix && distHome > geofenceRadius);
       const proThermalPill = document.getElementById('proThermalPill');
       if (proThermalPill) {
-        if (telemetry.thermal_max_c !== null) {
-          proThermalPill.textContent = `🌡️ IR: ${telemetry.thermal_max_c.toFixed(1)}°C`;
-          proThermalPill.className = telemetry.thermal_max_c >= 45
+        if (telemetry.thermal_max_c != null && Number.isFinite(Number(telemetry.thermal_max_c))) {
+          const tMax = Number(telemetry.thermal_max_c);
+          proThermalPill.textContent = `🌡️ IR: ${tMax.toFixed(1)}°C`;
+          proThermalPill.className = tMax >= 45
             ? 'px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/50 font-bold'
             : 'px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/40';
         } else {
@@ -1071,9 +1082,10 @@
       }
       const proPhSlopePill = document.getElementById('proPhSlopePill');
       if (proPhSlopePill) {
-        if (telemetry.ph_slope_pct !== null) {
-          proPhSlopePill.textContent = `🧪 pH-Slp: ${Math.round(telemetry.ph_slope_pct)}%`;
-          proPhSlopePill.className = telemetry.ph_slope_pct < 80
+        if (telemetry.ph_slope_pct != null && Number.isFinite(Number(telemetry.ph_slope_pct))) {
+          const phSlp = Number(telemetry.ph_slope_pct);
+          proPhSlopePill.textContent = `🧪 pH-Slp: ${Math.round(phSlp)}%`;
+          proPhSlopePill.className = phSlp < 80
             ? 'px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/50 font-bold'
             : 'px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40';
         } else {
@@ -1104,7 +1116,7 @@
         }
       }
       if (geofenceCircle) {
-        if (distHome > geofenceRadius) {
+        if (telemetry.gps_fix && distHome > geofenceRadius) {
           geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444', fillOpacity: 0.18 });
           const nowMs = Date.now();
           if (voiceAlarmEnabled && 'speechSynthesis' in window && nowMs - lastGeofenceVoiceMs > 20000) {
@@ -1128,18 +1140,53 @@
     // -------------------------------------------------------------------------
     // 5. STARTUP
     // -------------------------------------------------------------------------
+    function stopSyncLoop() {
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      if (activePollCtrl) {
+        try { activePollCtrl.abort(); } catch (_) {}
+        activePollCtrl = null;
+      }
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    }
+
+    function cleanupMapPage() {
+      stopSyncLoop();
+      if (mapResizeObserver) {
+        mapResizeObserver.disconnect();
+        mapResizeObserver = null;
+      }
+      window.removeEventListener('resize', syncMapHeaderOffset);
+    }
+
     function scheduleSyncLoop() {
       if (pollTimer) clearTimeout(pollTimer);
+      if (document.hidden) { pollTimer = null; return; }
       syncTelemetry().finally(() => {
-        pollTimer = setTimeout(scheduleSyncLoop, 3500);
+        if (!document.hidden) {
+          pollTimer = setTimeout(scheduleSyncLoop, 3500);
+        } else {
+          pollTimer = null;
+        }
       });
     }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopSyncLoop();
+      } else {
+        scheduleSyncLoop();
+      }
+    });
+    window.addEventListener('pagehide', cleanupMapPage);
 
     window.addEventListener('DOMContentLoaded', () => {
       syncMapHeaderOffset();
       if (typeof ResizeObserver !== 'undefined') {
         const hdr = document.getElementById('mapHeader');
-        if (hdr) new ResizeObserver(syncMapHeaderOffset).observe(hdr);
+        if (hdr) {
+          mapResizeObserver = new ResizeObserver(syncMapHeaderOffset);
+          mapResizeObserver.observe(hdr);
+        }
       }
       initGoogleSatelliteMap();
       updateMapAndHUD();
@@ -1212,13 +1259,14 @@
     }
 
     function exportTrackCsv() {
+      const safeCsv = (v) => (window.UsvCore && window.UsvCore.sanitizeCsvCell) ? window.UsvCore.sanitizeCsvCell(v) : String(v ?? '');
       let csv = 'Time,Lat,Lng,Heading,Speed_kmh,pH,DO_mgL,TDS_ppm,NTU,Temp_C,Pin_V,WQI\n';
       if (trackHistory.length > 0) {
         trackHistory.forEach((pt) => {
-          csv += `${pt.ts},${pt.lat},${pt.lng},${pt.heading ?? ''},${pt.speed ?? ''},${pt.ph ?? ''},${pt.do ?? ''},${pt.tds ?? ''},${pt.ntu ?? ''},${pt.temp ?? ''},${pt.bat ?? ''},${pt.wqi ?? ''}\n`;
+          csv += `${safeCsv(pt.ts)},${pt.lat},${pt.lng},${pt.heading ?? ''},${pt.speed ?? ''},${pt.ph ?? ''},${pt.do ?? ''},${pt.tds ?? ''},${pt.ntu ?? ''},${pt.temp ?? ''},${pt.bat ?? ''},${pt.wqi ?? ''}\n`;
         });
       } else {
-        csv += `${new Date().toISOString()},${telemetry.lat},${telemetry.lng},${telemetry.heading},${telemetry.speed},${telemetry.ph ?? ''},${telemetry.do ?? ''},${telemetry.tds ?? ''},${telemetry.ntu ?? ''},${telemetry.temp ?? ''},${telemetry.bat ?? ''},${telemetry.wqi ?? ''}\n`;
+        csv += `${safeCsv(new Date().toISOString())},${telemetry.lat},${telemetry.lng},${telemetry.heading},${telemetry.speed},${telemetry.ph ?? ''},${telemetry.do ?? ''},${telemetry.tds ?? ''},${telemetry.ntu ?? ''},${telemetry.temp ?? ''},${telemetry.bat ?? ''},${telemetry.wqi ?? ''}\n`;
       }
       const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
       const objUrl = URL.createObjectURL(blob);
@@ -1287,7 +1335,7 @@
           onVisionUpdate: (res) => {
             const vic = res && (res.victim || (res.best_victim && res.best_victim.proj));
             const conf = (res && ((res.victim && res.victim.conf) || (res.best_victim && res.best_victim.conf))) || 0;
-            if (res && res.water_people_count > 0 && vic && map && window.L) {
+            if (res && res.water_people_count > 0 && vic && vic.hasGps && Number.isFinite(vic.lat) && Number.isFinite(vic.lng) && map && window.L) {
               if (!window.sarVictimMarker) {
                 window.sarVictimMarker = L.circleMarker([vic.lat, vic.lng], {
                   radius: 11, color: '#ef4444', fillColor: '#dc2626', fillOpacity: 0.8, weight: 3

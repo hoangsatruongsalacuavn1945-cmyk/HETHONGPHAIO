@@ -8,6 +8,7 @@ CHEMSTATION AI — AUTONOMOUS SELF-HEALING ENGINE (Hardened)
 - No external CSV/log os.replace() races (gcs_web_server/usv_protocol handle rotation).
 """
 
+import atexit
 import collections
 import datetime as dt
 import gc
@@ -15,11 +16,13 @@ import json
 import logging
 import multiprocessing
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from usv_protocol import atomic_write_json, calc_battery_cell_count, load_or_create_local_admin_token
@@ -60,8 +63,16 @@ SERIAL_STALE_SEC = 25.0
 _last_ct1_cmd_ts = 0.0
 _last_clean_cmd_ts = 0.0
 _last_rth_cmd_ts = 0.0
+_last_leak_cmd_ts = 0.0
+_last_jam_cmd_ts = 0.0
+_last_cam_debris_ts = 0.0
+_last_cam_oil_ts = 0.0
+_last_cam_person_ts = 0.0
 _last_serial_nudge_ts = 0.0
+_last_com_stale_db_ts = 0.0
 _last_gc_ts = 0.0
+_last_archived_seq = None
+_last_archived_ts = 0.0
 _spawned_gcs_proc = None
 _py_mtimes = {}
 _restart_timestamps = collections.deque(maxlen=20)
@@ -117,6 +128,7 @@ class LocalSqliteVault:
             cur = self._conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL;")
             cur.execute("PRAGMA synchronous=NORMAL;")
+            cur.execute("PRAGMA busy_timeout=5000;")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS telemetry_snapshots (
@@ -225,7 +237,12 @@ class LocalSqliteVault:
                             )
                 self._conn.commit()
                 return True
-            except Exception:
+            except Exception as exc:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                healer_log.warning("SQLite archive_telemetry failed: %s", exc)
                 return False
 
     def record_incident_db(self, category: str, detail: str, action_taken: str, healed: bool = True) -> bool:
@@ -243,24 +260,37 @@ class LocalSqliteVault:
                 )
                 self._conn.commit()
                 return True
-            except Exception:
+            except Exception as exc:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                healer_log.warning("SQLite record_incident_db failed: %s", exc)
                 return False
 
     def get_recent_counts(self) -> dict:
-        """Return total archived record counts across all 3 SQLite vault tables."""
+        """Return total archived record counts across all 3 SQLite vault tables (5s TTL cache)."""
+        now_m = time.monotonic()
+        cached = getattr(self, "_counts_cache", None)
+        if cached and (now_m - getattr(self, "_counts_cache_mono", 0.0)) < 5.0:
+            return dict(cached)
         with self._lock:
             try:
                 cur = self._conn.cursor()
                 snap_cnt = cur.execute("SELECT COUNT(*) FROM telemetry_snapshots").fetchone()[0]
                 prof_cnt = cur.execute("SELECT COUNT(*) FROM profile_layers").fetchone()[0]
                 evt_cnt = cur.execute("SELECT COUNT(*) FROM healing_events").fetchone()[0]
-                return {
+                res = {
                     "snapshots": int(snap_cnt),
                     "profiles": int(prof_cnt),
                     "events": int(evt_cnt),
                 }
-            except Exception:
-                return {"snapshots": 0, "profiles": 0, "events": 0}
+                self._counts_cache = dict(res)
+                self._counts_cache_mono = time.monotonic()
+                return res
+            except Exception as exc:
+                healer_log.warning("SQLite get_recent_counts failed: %s", exc)
+                return dict(cached) if cached else {"snapshots": 0, "profiles": 0, "events": 0}
 
     def close(self):
         with self._lock:
@@ -385,21 +415,44 @@ def get_telemetry_snapshot() -> dict:
 
 def send_emergency_command(query_str: str) -> bool:
     """Send authenticated emergency command via POST /api/cmd and X-GCS-Token header."""
-    try:
-        url = f"{SERVER_URL}/api/cmd?{query_str}"
-        headers = {"User-Agent": "ChemStationAutoHealer/1.0", "Content-Type": "application/json"}
-        if GCS_ADMIN_TOKEN:
-            headers["X-GCS-Token"] = GCS_ADMIN_TOKEN
-        req = urllib.request.Request(url, data=b"{}", headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            return resp.status == 200
-    except Exception as exc:
-        healer_log.warning("Gửi lệnh khẩn cấp (%s) thất bại: %s", query_str, exc)
+    global GCS_ADMIN_TOKEN
+    for attempt in range(2):
+        try:
+            url = f"{SERVER_URL}/api/cmd?{query_str}"
+            headers = {"User-Agent": "ChemStationAutoHealer/1.0", "Content-Type": "application/json"}
+            if GCS_ADMIN_TOKEN:
+                headers["X-GCS-Token"] = GCS_ADMIN_TOKEN
+            req = urllib.request.Request(url, data=b"{}", headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                return resp.status == 200
+        except urllib.error.HTTPError as he:
+            if he.code == 401 and attempt == 0:
+                GCS_ADMIN_TOKEN = load_or_create_local_admin_token(GCS_CFG_PATH)
+                continue
+            healer_log.warning("Gửi lệnh khẩn cấp (%s) thất bại: %s", query_str, he)
+            return False
+        except Exception as exc:
+            healer_log.warning("Gửi lệnh khẩn cấp (%s) thất bại: %s", query_str, exc)
+            return False
+    return False
+
+
+def _is_gcs_server_cmdline(cmdline_list) -> bool:
+    """Strict script matching for gcs_web_server.py in process cmdline arguments."""
+    if not cmdline_list:
         return False
+    target_abs = os.path.normcase(os.path.abspath(GCS_SCRIPT))
+    for arg in cmdline_list[1:]:
+        s = str(arg).strip()
+        if not s:
+            continue
+        if os.path.basename(s).lower() == "gcs_web_server.py" or os.path.normcase(os.path.abspath(s)) == target_abs:
+            return True
+    return False
 
 
 def _terminate_managed_proc():
-    """Terminate previously spawned gcs_web_server.py handle or psutil processes."""
+    """Terminate previously spawned gcs_web_server.py handle or lingering GCS processes."""
     global _spawned_gcs_proc
     if _spawned_gcs_proc is not None:
         try:
@@ -410,8 +463,16 @@ def _terminate_managed_proc():
                     _spawned_gcs_proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
                     _spawned_gcs_proc.kill()
-                    if sys.platform == "win32":
-                        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=3)
+                    try:
+                        _spawned_gcs_proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if sys.platform == "win32" and _spawned_gcs_proc.poll() is None:
+                        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=3)
+                        try:
+                            _spawned_gcs_proc.wait(timeout=3.0)
+                        except subprocess.TimeoutExpired:
+                            pass
                 healer_log.info("Đã dừng tiến trình GCS quản lý PID: %d", pid)
         except Exception:
             pass
@@ -420,16 +481,45 @@ def _terminate_managed_proc():
     if psutil:
         for p in psutil.process_iter(["pid", "name", "cmdline"]):
             try:
-                cmdline = " ".join(p.info.get("cmdline") or [])
-                if "gcs_web_server.py" in cmdline and p.pid != os.getpid():
-                    p.kill()
+                pname = (p.info.get("name") or "").lower()
+                cmdline_list = p.info.get("cmdline") or []
+                argv0 = os.path.basename(str(cmdline_list[0])).lower() if cmdline_list else ""
+                is_python = ("python" in pname) or ("python" in argv0)
+                if is_python and _is_gcs_server_cmdline(cmdline_list) and p.pid != os.getpid():
+                    p.terminate()
                     try:
-                        p.wait(timeout=5)
+                        p.wait(timeout=3)
                     except Exception:
-                        pass
+                        p.kill()
+                        try:
+                            p.wait(timeout=5)
+                        except Exception:
+                            pass
                     healer_log.info("Đã chấm dứt tiến trình cũ PID: %d", p.pid)
             except Exception:
                 pass
+    elif sys.platform == "win32":
+        try:
+            ps_cmd = (
+                "Get-CimInstance Win32_Process | "
+                "Where-Object { $_.Name -match '^python' -and $_.CommandLine -match '(^|[\\\\/\\s\"\\x27])gcs_web_server\\.py([\\s\"\\x27]|$)' } | "
+                "Select-Object -ExpandProperty ProcessId"
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True, text=True, timeout=5,
+            )
+            if res.returncode == 0:
+                for tok in res.stdout.splitlines():
+                    tok = tok.strip()
+                    if not tok.isdigit():
+                        continue
+                    pid = int(tok)
+                    if pid != os.getpid():
+                        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=3)
+                        healer_log.info("Đã chấm dứt tiến trình cũ (taskkill) PID: %d", pid)
+        except Exception:
+            pass
 
 
 def restart_gcs_server_process(reason: str = "SERVER_DOWN"):
@@ -477,8 +567,15 @@ def restart_gcs_server_process(reason: str = "SERVER_DOWN"):
         )
         with stats_lock:
             healer_stats["server_restarts"] += 1
-        time.sleep(2.0)
-        recovered = is_gcs_server_responding()
+        recovered = False
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            if _spawned_gcs_proc.poll() is not None:
+                break
+            if is_gcs_server_responding():
+                recovered = True
+                break
+            time.sleep(0.5)
         record_incident(
             category,
             f"GCS Web Server gặp sự cố: {reason}",
@@ -519,11 +616,12 @@ def check_and_heal_server_health():
     restart_gcs_server_process(reason=reason)
 
 
-def check_and_heal_hardware_telemetry():
-    """Monitor telemetry for mud contact, ADC saturation, and per-cell low battery."""
+def check_and_heal_hardware_telemetry(tele: dict = None):
+    """Monitor telemetry for mud contact, ADC saturation, low battery, hull leak, motor jam & CAM AI."""
     global _last_ct1_cmd_ts, _last_clean_cmd_ts, _last_rth_cmd_ts
-    t = get_telemetry_snapshot()
-    if not t:
+    global _last_leak_cmd_ts, _last_jam_cmd_ts, _last_cam_debris_ts, _last_cam_oil_ts, _last_cam_person_ts
+    t = tele if isinstance(tele, dict) else get_telemetry_snapshot()
+    if not t or t.get("online") is False or t.get("is_demo"):
         return
 
     now = time.time()
@@ -548,6 +646,8 @@ def check_and_heal_hardware_telemetry():
     bat_pct = int(t.get("batpct", 0) or 0)
     alr = int(t.get("alr", 0) or 0)
     flags2 = int(t.get("flags2", 0) or 0)
+    s3_bflags = int(t.get("s3_bflags", 0) or 0)
+    samp_val = float(t.get("samp", 0.0) or 0.0)
     cells = calc_battery_cell_count(bat_val)
     v_cell = (bat_val / cells) if cells > 0 else 0.0
     is_low_bat = (cells > 0 and v_cell < 3.26) or bool(alr & 0x02) or (bat_val > 1.0 and 0 < bat_pct <= 15)
@@ -566,10 +666,95 @@ def check_and_heal_hardware_telemetry():
                 healed=ok,
             )
 
+    if (s3_bflags & 0x08) and (now - _last_leak_cmd_ts > 60.0):
+        ok_rth = send_emergency_command("goto=1")
+        ok_siren = send_emergency_command("siren=1")
+        ok = ok_rth and ok_siren
+        if ok:
+            _last_leak_cmd_ts = now
+        if ok_rth or ok_siren:
+            with stats_lock:
+                healer_stats["safety_cmds_sent"] += (1 if ok_rth else 0) + (1 if ok_siren else 0)
+        record_incident(
+            "HULL_LEAK_RTH",
+            f"Phát hiện rò nước khoang IP67 (s3_bflags=0x{s3_bflags:02X})",
+            "Kích hoạt RTH khẩn cấp (goto=1) & bật còi báo động (siren=1)",
+            healed=ok,
+        )
+
+    if (alr & 0x01) and (now - _last_jam_cmd_ts > 45.0):
+        ok = send_emergency_command("debris=1")
+        if ok:
+            _last_jam_cmd_ts = now
+            with stats_lock:
+                healer_stats["safety_cmds_sent"] += 1
+        record_incident(
+            "MOTOR_JAM_DEBRIS_CLEAR",
+            f"Cảnh báo kẹt/quá dòng chân vịt (alr=0x{alr:02X})",
+            "Kích hoạt đảo chiều chân vịt gỡ rác (debris=1)",
+            healed=ok,
+        )
+
+    cam_ai = t.get("cam_ai") if isinstance(t.get("cam_ai"), dict) else {}
+    if cam_ai.get("ok"):
+        debris_pct = int(cam_ai.get("debris_pct", 0) or 0)
+        oil_pct = int(cam_ai.get("oil_pct", 0) or 0)
+        person_det = bool(cam_ai.get("person_detected")) or (int(cam_ai.get("class_id", 0) or 0) == 5)
+        person_pct = int(cam_ai.get("person_pct", 0) or 0)
+        if person_det and (now - _last_cam_person_ts > 30.0):
+            ok = send_emergency_command("siren=1")
+            if ok:
+                _last_cam_person_ts = now
+                with stats_lock:
+                    healer_stats["safety_cmds_sent"] += 1
+            record_incident(
+                "CAM_PERSON_SAR_ALERT",
+                f"ESP32-CAM AI phat hien nguoi / nan nhan SAR ({person_pct}%)",
+                "Kich hoat coi SAR khan cap & chup luu anh hien truong (siren=1)",
+                healed=ok,
+            )
+        if debris_pct >= 45 and (now - _last_cam_debris_ts > 60.0):
+            ok = send_emergency_command("debris=1")
+            if ok:
+                _last_cam_debris_ts = now
+                with stats_lock:
+                    healer_stats["safety_cmds_sent"] += 1
+            record_incident(
+                "CAM_DEBRIS_GUARD",
+                f"ESP32-CAM AI phát hiện rác/bèo dày đặc ({debris_pct}%)",
+                "Kích hoạt gỡ rác chân vịt tự động (debris=1)",
+                healed=ok,
+            )
+        sampling_active = (
+            bool(t.get("auto"))
+            or int(t.get("stage", 0) or 0) > 0
+            or bool(t.get("sampling"))
+            or ("stage" not in t and "auto" not in t and samp_val > 0.0)
+        )
+        if oil_pct >= 35 and sampling_active and (now - _last_cam_oil_ts > 60.0):
+            ok = send_emergency_command("stopall=1")
+            if ok:
+                _last_cam_oil_ts = now
+                with stats_lock:
+                    healer_stats["safety_cmds_sent"] += 1
+            record_incident(
+                "CAM_OIL_GUARD",
+                f"ESP32-CAM AI phát hiện váng dầu ({oil_pct}%) khi đang lấy mẫu (stage={t.get('stage', 0)})",
+                "Tạm dừng khẩn cấp bơm lấy mẫu & động cơ (stopall=1)",
+                healed=ok,
+            )
+
 
 def check_and_verify_python_code():
     """Verify syntax of core Python modules via py_compile only when mtime changes."""
-    py_files = ["usv_protocol.py", "gcs_web_server.py", "gsheets_live_bridge.py", "ai_client.py", "export_components_to_excel.py"]
+    py_files = [
+        "gcs_web_server.py",
+        "usv_protocol.py",
+        "water_analytics_ai.py",
+        "usv_cloud_db.py",
+        "gsheets_live_bridge.py",
+        "chemstation_auto_healer.py",
+    ]
     for fname in py_files:
         fpath = os.path.join(BASE_DIR, fname)
         if os.path.exists(fpath):
@@ -634,42 +819,47 @@ def run_multiprocessing_watchdog_step(timeout_s: float = 1.5) -> dict:
 
 def check_and_heal_once(verify_code: bool = False, archive: bool = True) -> dict:
     """Execute one full Auto-Healer v2.0 cycle: health, telemetry, SQLite vault, COM watchdog, and GC."""
-    global _last_serial_nudge_ts, _last_gc_ts
+    global _last_serial_nudge_ts, _last_com_stale_db_ts, _last_gc_ts
+    global _last_archived_seq, _last_archived_ts
     with stats_lock:
         healer_stats["total_checks"] += 1
 
     check_and_heal_server_health()
-    check_and_heal_hardware_telemetry()
+    t = get_telemetry_snapshot()
+    check_and_heal_hardware_telemetry(t)
 
     now = time.time()
-    t = get_telemetry_snapshot()
     archived = False
     if archive and isinstance(t, dict) and t:
-        archived = vault.archive_telemetry(t)
+        is_online = bool(t.get("online"))
+        cur_seq = t.get("seq")
+        if (is_online and cur_seq != _last_archived_seq) or ((now - _last_archived_ts) >= 60.0):
+            archived = vault.archive_telemetry(t)
+            if archived:
+                _last_archived_seq = cur_seq
+                _last_archived_ts = now
 
     diag = get_diag_snapshot()
     rx_age = None
-    if isinstance(diag, dict) and "serial_rx_age_s" in diag:
+    raw_age = (
+        diag.get("serial_rx_age_s")
+        if isinstance(diag, dict) and "serial_rx_age_s" in diag
+        else (t.get("age") if isinstance(t, dict) else None)
+    )
+    if raw_age is not None:
         try:
-            rx_age = float(diag.get("serial_rx_age_s") or 0.0)
-        except (TypeError, ValueError):
-            rx_age = None
-    elif isinstance(t, dict) and "age" in t:
-        try:
-            rx_age = float(t.get("age") or 0.0)
+            rx_age = float(raw_age)
         except (TypeError, ValueError):
             rx_age = None
 
     serial_port = str((diag or {}).get("serial_port") or (t or {}).get("port") or "")
-    is_offline_stale = (
-        (rx_age is not None and rx_age >= SERIAL_STALE_SEC)
-        or (isinstance(t, dict) and t and not t.get("online", True) and serial_port in ("", "AUTO"))
-    )
+    is_offline_stale = rx_age is not None and rx_age >= SERIAL_STALE_SEC
     nudged = False
-    if is_offline_stale and (now - _last_serial_nudge_ts > 45.0):
+    if is_offline_stale and serial_port not in ("", "AUTO") and (now - _last_serial_nudge_ts > 45.0):
+        _last_serial_nudge_ts = now
         nudged = send_emergency_command("ping=1")
-        if nudged:
-            _last_serial_nudge_ts = now
+    if is_offline_stale and (now - _last_com_stale_db_ts >= 60.0):
+        _last_com_stale_db_ts = now
         vault.record_incident_db(
             "COM_PORT_STALE",
             f"Serial/Telemetry stale (age={rx_age}, port={serial_port or 'AUTO'})",
@@ -716,6 +906,58 @@ def autonomous_healing_loop():
         healer_log.info("Auto-Healer dừng bởi người dùng. Đang dọn tiến trình con...")
         _terminate_managed_proc()
         vault.close()
+
+
+def _terminate_spawned_proc_only():
+    """Terminate only the child gcs_web_server.py process directly spawned by this healer."""
+    global _spawned_gcs_proc
+    if _spawned_gcs_proc is None:
+        return
+    try:
+        if _spawned_gcs_proc.poll() is None:
+            pid = _spawned_gcs_proc.pid
+            _spawned_gcs_proc.terminate()
+            try:
+                _spawned_gcs_proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                _spawned_gcs_proc.kill()
+                try:
+                    _spawned_gcs_proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                if sys.platform == "win32" and _spawned_gcs_proc.poll() is None:
+                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=3)
+                    try:
+                        _spawned_gcs_proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+            healer_log.info("Đã dừng tiến trình GCS quản lý PID: %d", pid)
+    except Exception:
+        pass
+    _spawned_gcs_proc = None
+
+
+def _cleanup_on_exit():
+    try:
+        _terminate_spawned_proc_only()
+    except Exception:
+        pass
+    try:
+        vault.close()
+    except Exception:
+        pass
+
+
+def _handle_sigterm(_signum, _frame):
+    _cleanup_on_exit()
+    raise SystemExit(0)
+
+
+atexit.register(_cleanup_on_exit)
+try:
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+except Exception:
+    pass
 
 
 if __name__ == "__main__":

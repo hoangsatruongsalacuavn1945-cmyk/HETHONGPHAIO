@@ -20,14 +20,17 @@ void setBuoyRgbLed(uint8_t r, uint8_t g, uint8_t b) {
 #if defined(USE_SAFE_ALT_PINOUT) && (PIN_CO2_TRIGGER == 48)
   (void)r; (void)g; (void)b;
   return;
+#elif defined(PIN_DHT11) && (PIN_DHT11 == 48)
+  (void)r; (void)g; (void)b;
+  return;
 #elif defined(RGB_BUILTIN)
-  if ((int)RGB_BUILTIN == PIN_CT1_BOTTOM || (int)RGB_BUILTIN == PIN_CT2_TOP_HOME || (int)RGB_BUILTIN == PIN_CO2_TRIGGER) {
+  if ((int)RGB_BUILTIN == PIN_CT1_BOTTOM || (int)RGB_BUILTIN == PIN_CT2_TOP_HOME || (int)RGB_BUILTIN == PIN_CO2_TRIGGER || (int)RGB_BUILTIN == PIN_DHT11) {
     (void)r; (void)g; (void)b;
     return;
   }
   neopixelWrite(RGB_BUILTIN, r, g, b);
 #else
-  if (48 == PIN_CT1_BOTTOM || 48 == PIN_CT2_TOP_HOME || 48 == PIN_CO2_TRIGGER) {
+  if (48 == PIN_CT1_BOTTOM || 48 == PIN_CT2_TOP_HOME || 48 == PIN_CO2_TRIGGER || 48 == PIN_DHT11) {
     (void)r; (void)g; (void)b;
     return;
   }
@@ -100,7 +103,7 @@ void updateBuoyStatusLed() {
   }
 
   // Ưu tiên 4: ĐỘNG CƠ ĐẨY L298N ĐANG CHẠY (Sáng XANH CYAN liên tục)
-  if (curMotor != 0) {
+  if (curMotor != 0 || curMotorMaxAbs != 0) {
     setBuoyRgbLed(0, 35, 35); // Cyan
     return;
   }
@@ -195,7 +198,8 @@ void updateSolarAndBoostPower() {
                      ? (valVolt3S * (-valSignedAmp)) : 0.0f;
     #else
       valSolarVolt = 0.0f;
-      if (acs712Valid && valSignedAmp < -0.15f && curMotor == 0 && winchMode == 0) {
+      if (acs712Valid && batValid && valVolt3S >= 3.0f && valSignedAmp < -0.15f && valSignedAmp > -12.0f &&
+          curMotor == 0 && curMotorMaxAbs == 0 && winchMode == 0) {
         solarChargingActive = true;
         valSolarAmp  = -valSignedAmp;
         valSolarWatt = valVolt3S * valSolarAmp;
@@ -241,9 +245,11 @@ void updateSolarAndBoostPower() {
 void updateAntiJamProtection() {
   unsigned long now = millis();
 
+  int effMotorAbs = max(abs(curMotor), curMotorMaxAbs);
+
   switch (jamState) {
     case JAM_NORMAL:
-      if (valAmp > CURRENT_JAM_LIMIT_A && abs(curMotor) > 30) {
+      if (valAmp > CURRENT_JAM_LIMIT_A && effMotorAbs > 30) {
         if (overAmpStart == 0) {
           overAmpStart = now;
         } else if (now - overAmpStart >= 250) {
@@ -251,6 +257,7 @@ void updateAntiJamProtection() {
           Serial.printf("[USV-WARN] Phat hien ket chan vit (>2.8A, lan #%u)! Kich hoat dao chieu go rac...\n", jamConsecutiveStrikes);
           driveMotor(0);
           curMotor = 0;
+          curMotorMaxAbs = 0;
           if (jamConsecutiveStrikes >= 3) {
             // Khóa bảo vệ cấp 3: Đã thử gỡ 3 lần không thành công -> Khóa cứng ngắt động cơ để bảo vệ cuộn dây và L298N
             jamState = JAM_LOCKED_WAIT_RELEASE;
@@ -268,7 +275,7 @@ void updateAntiJamProtection() {
         }
       } else {
         overAmpStart = 0;
-        if (abs(curMotor) > 30 && valAmp <= CURRENT_JAM_LIMIT_A) {
+        if (effMotorAbs > 30 && valAmp <= CURRENT_JAM_LIMIT_A) {
           if (lastNormalRunTick == 0) lastNormalRunTick = now;
           else if (now - lastNormalRunTick >= 5000UL) {
             jamConsecutiveStrikes = 0; // Đã chạy bình thường > 5s -> reset số lần kẹt
@@ -293,6 +300,7 @@ void updateAntiJamProtection() {
       if (now - jamTimerTick >= 1500) { // Xung lực 1.5 giây để văng rác
         driveMotor(0);
         curMotor = 0;
+        curMotorMaxAbs = 0;
         jamState = JAM_NORMAL;
         overAmpStart = 0;
       }
@@ -301,10 +309,12 @@ void updateAntiJamProtection() {
     case JAM_LOCKED_WAIT_RELEASE:
       driveMotor(0);
       curMotor = 0;
+      curMotorMaxAbs = 0;
       // Bắt buộc người lái phải trả cần ga về 0 (Neutral) VÀ chờ ít nhất 5 giây để tránh tự khởi động lại khi chưa an toàn
       if (cmdMotor == 0 && (now - jamTimerTick >= 5000UL)) {
         jamState = JAM_NORMAL;
         overAmpStart = 0;
+        jamConsecutiveStrikes = 0;
       }
       break;
   }
@@ -394,6 +404,7 @@ void updateMultiTierBatteryFailsafes() {
         batTier3CutoffActive = true;
         cmdMotor = 0;
         curMotor = 0;
+        curMotorMaxAbs = 0;
         driveMotor(0);
         driveWinch(WINCH_CMD_STOP);
         returnHomeActive = false;
@@ -611,7 +622,7 @@ void updateCoulombAndTieredPower() {
     return;
   }
 
-  float loadA  = acs712Valid ? (max(0.0f, valSignedAmp) + 0.35f) : ((float)abs(curMotor) / 255.0f * 1.4f + 0.35f);
+  float loadA  = acs712Valid ? (max(0.0f, valSignedAmp) + 0.35f) : ((float)max(abs(curMotor), curMotorMaxAbs) / 255.0f * 1.4f + 0.35f);
   float chargeA = solarChargingActive ? max(0.0f, valSolarAmp) : 0.0f;
   coulombState.updateSample(valVolt3S, loadA, chargeA, dtMs, forcedBatteryCells);
 

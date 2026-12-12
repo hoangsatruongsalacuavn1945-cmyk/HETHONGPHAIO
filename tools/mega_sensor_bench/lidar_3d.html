@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YDS2MD-3-1 // Bản Đồ Quét LiDAR 3D Thời Gian Thực</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='44' fill='%23060b16' stroke='%2338bdf8' stroke-width='6'/><circle cx='50' cy='50' r='16' fill='%2300f5d4'/></svg>" />
+  <style>
+    :root {
+      --bg: #060b16;
+      --panel: rgba(11, 18, 34, 0.84);
+      --border: rgba(56, 189, 248, 0.26);
+      --cyan: #38bdf8;
+      --teal: #00f5d4;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --red: #ef4444;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    #glCanvas {
+      position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; z-index: 1;
+    }
+    .glass {
+      background: var(--panel);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+      border-radius: 12px;
+    }
+    .hud-top {
+      position: fixed; top: 12px; left: 12px; right: 12px; z-index: 10;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 10px 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--amber); box-shadow: 0 0 10px var(--amber);
+    }
+    .dot.live { background: var(--emerald); box-shadow: 0 0 12px var(--emerald); }
+    .dot.err { background: var(--red); box-shadow: 0 0 12px var(--red); }
+    .title { font-size: 14px; font-weight: 700; letter-spacing: 0.3px; color: #e2e8f0; }
+    .sub { font-size: 11px; color: var(--cyan); font-family: Consolas, monospace; margin-top: 2px; }
+
+    .controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .btn {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: #cbd5e1; padding: 6px 11px; border-radius: 8px;
+      font-size: 12px; font-weight: 600; cursor: pointer; transition: 0.15s;
+    }
+    .btn:hover { background: rgba(56, 189, 248, 0.22); border-color: var(--cyan); color: #fff; }
+    .btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; box-shadow: 0 0 12px rgba(56,189,248,0.45); }
+    .btn.warn.active { background: #b45309; border-color: var(--amber); }
+
+    .sep { width: 1px; height: 22px; background: rgba(148, 163, 184, 0.22); margin: 0 2px; }
+    .slider-grp {
+      display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted);
+      background: rgba(15, 23, 42, 0.7); padding: 4px 8px; border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .slider-grp input[type="range"] { width: 78px; accent-color: var(--cyan); cursor: pointer; }
+    .slider-val { color: var(--teal); font-family: Consolas, monospace; font-weight: 700; min-width: 34px; text-align: right; }
+
+    .hud-right {
+      position: fixed; top: 76px; right: 12px; bottom: 12px; width: 295px; z-index: 10;
+      display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow-y: auto;
+    }
+    .card-hdr {
+      font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.7px;
+      color: var(--cyan); border-bottom: 1px solid rgba(56,189,248,0.2); padding-bottom: 5px;
+    }
+    .min-box {
+      background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35);
+      border-radius: 9px; padding: 9px 10px;
+    }
+    .min-lbl { font-size: 10px; text-transform: uppercase; color: #fca5a5; font-weight: 700; }
+    .min-val { font-size: 21px; font-weight: 800; font-family: Consolas, monospace; color: #fff; margin-top: 2px; }
+    .min-sub { font-size: 11px; color: #cbd5e1; margin-top: 2px; }
+
+    .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .kpi {
+      background: rgba(15, 23, 42, 0.65); border: 1px solid rgba(148,163,184,0.16);
+      border-radius: 8px; padding: 7px 8px;
+    }
+    .kpi-k { font-size: 10px; color: var(--muted); }
+    .kpi-v { font-size: 14px; font-weight: 700; font-family: Consolas, monospace; color: #e2e8f0; margin-top: 2px; }
+
+    .sector-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+    .sec {
+      background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(148,163,184,0.16);
+      border-radius: 7px; padding: 5px 4px; text-align: center;
+    }
+    .sec-ang { font-size: 10px; color: var(--cyan); font-weight: 700; }
+    .sec-mm { font-size: 11px; font-family: Consolas, monospace; color: #f8fafc; margin-top: 2px; }
+
+    #radarCanvas {
+      width: 100%; height: 195px; background: rgba(3, 7, 18, 0.85);
+      border: 1px solid rgba(56,189,248,0.22); border-radius: 10px; display: block;
+    }
+
+    .legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 10px; color: var(--muted); }
+    .leg-item { display: flex; align-items: center; gap: 4px; }
+    .sw { width: 9px; height: 9px; border-radius: 2px; }
+
+    #bannerOverlay {
+      position: fixed; left: 12px; bottom: 12px; z-index: 10;
+      padding: 8px 12px; font-size: 11px; color: var(--muted);
+    }
+    #errBanner {
+      display: none; position: fixed; top: 76px; left: 12px; z-index: 15;
+      background: rgba(127, 29, 29, 0.92); border: 1px solid #ef4444;
+      color: #fee2e2; padding: 9px 13px; border-radius: 10px; font-size: 12px; font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="glCanvas"></canvas>
+
+    <div id="hudTop" class="glass hud-top">
+    <div class="brand">
+      <div id="statusDot" class="dot"></div>
+      <div>
+        <div class="title">BẢN ĐỒ QUÉT LIDAR 3D // YDS2MD-3-1</div>
+        <div id="statusSub" class="sub">Đang chờ luồng dữ liệu COM15...</div>
+      </div>
+    </div>
+
+    <div class="controls-row">
+      <button id="mWalls" class="btn active" onclick="setMode('walls')">Tường 3D</button>
+      <button id="mCloud" class="btn" onclick="setMode('cloud')">Đám mây 3D</button>
+      <button id="mWaterfall" class="btn" onclick="setMode('waterfall')">Thác 3D</button>
+      <div class="sep"></div>
+      <button class="btn" onclick="setCameraPreset('iso')">3D Phối cảnh</button>
+      <button class="btn" onclick="setCameraPreset('top')">2D Trên cao</button>
+      <button class="btn" onclick="setCameraPreset('low')">Góc thấp</button>
+      <div class="sep"></div>
+      <div class="slider-grp" title="Độ cao dựng tường / cao độ Z">
+        <span>Cao Z</span>
+        <input id="heightSlider" type="range" min="0.15" max="1.60" step="0.05" value="0.55" />
+        <span id="heightVal" class="slider-val">0.55m</span>
+      </div>
+      <div class="slider-grp" title="Điều chỉnh tốc độ motor LiDAR (Pin 9 @ 31.37 kHz)">
+        <span>PWM</span>
+        <input id="pwmSlider" type="range" min="0" max="255" step="5" value="180" />
+        <span id="pwmVal" class="slider-val">180</span>
+      </div>
+      <button id="btnFreeze" class="btn warn" onclick="toggleFreeze()">Tạm dừng</button>
+      <button class="btn" onclick="clearHistory()">Xóa mây</button>
+      <button class="btn" onclick="window.location='/api/export_csv'">Xuất CSV</button>
+    </div>
+  </div>
+
+  <div id="errBanner"></div>
+
+    <div id="hudRight" class="glass hud-right">
+    <div class="card-hdr">Thông số quét thực tế (L1)</div>
+
+    <div class="min-box">
+      <div class="min-lbl">Vật cản gần nhất</div>
+      <div id="minVal" class="min-val">-- mm</div>
+      <div id="minSub" class="min-sub">Góc: --° | Chưa có điểm hợp lệ</div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-k">Tốc độ quay</div><div id="kRpm" class="kpi-v">-- RPM</div></div>
+      <div class="kpi"><div class="kpi-k">Tần số quét</div><div id="kHz" class="kpi-v">-- Hz</div></div>
+      <div class="kpi"><div class="kpi-k">Điểm thực / s</div><div id="kPts" class="kpi-v">--</div></div>
+      <div class="kpi"><div class="kpi-k">Gói chuẩn XOR</div><div id="kCs" class="kpi-v">-- %</div></div>
+    </div>
+
+    <div class="card-hdr">Khoảng cách 8 hướng (mm)</div>
+    <div class="sector-grid">
+      <div class="sec"><div class="sec-ang">0°</div><div id="s0" class="sec-mm">--</div></div>
+      <div class="sec"><div class="sec-ang">45°</div><div id="s45" class="sec-mm">--</div></div>
+      <div class="sec"><div class="sec-ang">90°</div><div id="s90" class="sec-mm">--</div></div>
+      <div class="sec"><div class="sec-ang">135°</div><div id="s135" class="sec-mm">--</div></div>
+      <div class="sec"><div class="sec-ang">180°</div><div id="s180" class="sec-mm">--</div></div>
+      <div class="sec"><div class="sec-ang">225°</div><div id="s225" class="sec-mm">--</div></div>
+      <div class="sec"><div class="sec-ang">270°</div><div id="s270" class="sec-mm">--</div></div>
+      <div class="sec"><div class="sec-ang">315°</div><div id="s315" class="sec-mm">--</div></div>
+    </div>
+
+    <div class="card-hdr">Radar 2D trực tiếp</div>
+    <canvas id="radarCanvas" width="268" height="195"></canvas>
+
+    <div class="legend">
+      <div class="leg-item"><span class="sw" style="background:#ef4444"></span>&lt; 0.35 m</div>
+      <div class="leg-item"><span class="sw" style="background:#f59e0b"></span>0.35–0.80 m</div>
+      <div class="leg-item"><span class="sw" style="background:#00f5d4"></span>0.80–2.0 m</div>
+      <div class="leg-item"><span class="sw" style="background:#38bdf8"></span>&gt; 2.0 m</div>
+    </div>
+  </div>
+
+  <div id="bannerOverlay" class="glass">
+    Kéo chuột trái: Xoay 3D &nbsp;|&nbsp; Lăn chuột: Phóng to/nhỏ &nbsp;|&nbsp; Chuột phải: Dịch chuyển &nbsp;|&nbsp; Dữ liệu thật 100% từ Mega COM15
+  </div>
+
+  <script>
+    function loadScriptSeq(urls) {
+      return new Promise((resolve, reject) => {
+        let i = 0;
+        function next() {
+          if (i >= urls.length) { reject(new Error("CDN load failed")); return; }
+          const s = document.createElement("script");
+          s.src = urls[i++];
+          s.onload = () => resolve();
+          s.onerror = next;
+          document.head.appendChild(s);
+        }
+        next();
+      });
+    }
+
+    let scene, camera, renderer, controls;
+    let rotorMesh, minBeamLine, minRingMesh;
+    let wallMesh, wallEdgeLines, currentPtsObj;
+    let cloudPtsObj, cloudPosAttr, cloudColAttr, cloudCount = 0;
+    const CLOUD_MAX = 32000;
+    let wfGroup;
+    const wfRings = [];
+    const WF_MAX_RINGS = 42;
+
+    let currentMode = "walls";
+    let frozen = false;
+    let wallHeight = 0.55;
+    let lastScanHz = 0;
+    let latestSnap = null;
+    let wallBuilt = false;
+
+    const radarCanvas = document.getElementById("radarCanvas");
+    const rctx = radarCanvas.getContext("2d");
+
+    function distToColorRGB(r_m) {
+      if (r_m < 0.35) return [1.0, 0.24, 0.28];
+      if (r_m < 0.80) return [0.98, 0.72, 0.14];
+      if (r_m < 2.00) return [0.0, 0.96, 0.83];
+      return [0.22, 0.74, 0.98];
+    }
+
+    function makeTextSprite(text, colorHex) {
+      const c = document.createElement("canvas");
+      c.width = 128; c.height = 64;
+      const ctx = c.getContext("2d");
+      ctx.font = "bold 30px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = colorHex;
+      ctx.fillText(text, 64, 32);
+      const tex = new THREE.CanvasTexture(c);
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+      const sp = new THREE.Sprite(mat);
+      sp.scale.set(0.45, 0.225, 1);
+      return sp;
+    }
+
+    function init3D() {
+      const canvas = document.getElementById("glCanvas");
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x060b16);
+      scene.fog = new THREE.FogExp2(0x060b16, 0.065);
+
+      camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.05, 80);
+      camera.position.set(1.85, 2.05, 2.45);
+
+      renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, preserveDrawingBuffer: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.07;
+      controls.maxPolarAngle = Math.PI * 0.49;
+      controls.target.set(0, 0.12, 0);
+
+      scene.add(new THREE.AmbientLight(0xcbd5e1, 0.65));
+      const dirLight = new THREE.DirectionalLight(0x38bdf8, 0.9);
+      dirLight.position.set(3, 6, 4);
+      scene.add(dirLight);
+
+      // Floor grid + Polar rings
+      const grid = new THREE.GridHelper(10, 40, 0x1e3a5f, 0x0f172a);
+      scene.add(grid);
+
+      const radii = [0.25, 0.5, 1.0, 2.0, 4.0, 6.0];
+      radii.forEach((r, idx) => {
+        const ringGeo = new THREE.RingGeometry(r - 0.005, r + 0.005, 96);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: idx === 2 ? 0x0284c7 : 0x1e3a5f,
+          side: THREE.DoubleSide, transparent: true, opacity: idx === 2 ? 0.75 : 0.45
+        });
+        const m = new THREE.Mesh(ringGeo, ringMat);
+        m.position.y = 0.002;
+        scene.add(m);
+        if (r >= 0.5 && r <= 4.0) {
+          const sp = makeTextSprite(r + "m", "#38bdf8");
+          sp.position.set(0.08, 0.06, -r);
+          scene.add(sp);
+        }
+      });
+
+      // Compass axes labels (0, 90, 180, 270)
+      const dirs = [
+        ["0°", 0, -1.25], ["90°", 1.25, 0], ["180°", 0, 1.25], ["270°", -1.25, 0]
+      ];
+      dirs.forEach(([lbl, x, z]) => {
+        const sp = makeTextSprite(lbl, "#00f5d4");
+        sp.position.set(x, 0.08, z);
+        scene.add(sp);
+      });
+
+      // 3D YDS2MD-3-1 LiDAR housing + spinning rotor
+      const baseGeo = new THREE.CylinderGeometry(0.055, 0.06, 0.036, 32);
+      const baseMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.5, roughness: 0.4 });
+      const baseMesh = new THREE.Mesh(baseGeo, baseMat);
+      baseMesh.position.y = 0.018;
+      scene.add(baseMesh);
+
+      const rotorGeo = new THREE.CylinderGeometry(0.046, 0.046, 0.022, 24);
+      const rotorMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, emissive: 0x0369a1, emissiveIntensity: 0.45 });
+      rotorMesh = new THREE.Mesh(rotorGeo, rotorMat);
+      rotorMesh.position.y = 0.048;
+      const lens = new THREE.Mesh(
+        new THREE.BoxGeometry(0.014, 0.014, 0.048),
+        new THREE.MeshBasicMaterial({ color: 0x00f5d4 })
+      );
+      lens.position.set(0, 0, -0.024);
+      rotorMesh.add(lens);
+      scene.add(rotorMesh);
+
+      // Closest-obstacle highlight beam & pulsing ring
+      const beamGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0.05, 0), new THREE.Vector3(0, 0.05, -0.2)
+      ]);
+      minBeamLine = new THREE.Line(beamGeo, new THREE.LineBasicMaterial({ color: 0xef4444 }));
+      minBeamLine.visible = false;
+      scene.add(minBeamLine);
+
+      const mRingGeo = new THREE.RingGeometry(0.035, 0.055, 24);
+      mRingGeo.rotateX(-Math.PI / 2);
+      minRingMesh = new THREE.Mesh(mRingGeo, new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide }));
+      minRingMesh.visible = false;
+      scene.add(minRingMesh);
+
+      // Mode 1: Extruded 3D Walls + Top Edge + Current Points
+      wallMesh = new THREE.Mesh(
+        new THREE.BufferGeometry(),
+        new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.38, side: THREE.DoubleSide })
+      );
+      scene.add(wallMesh);
+
+      wallEdgeLines = new THREE.LineSegments(
+        new THREE.BufferGeometry(),
+        new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 })
+      );
+      scene.add(wallEdgeLines);
+
+      currentPtsObj = new THREE.Points(
+        new THREE.BufferGeometry(),
+        new THREE.PointsMaterial({ size: 0.042, vertexColors: true, sizeAttenuation: true })
+      );
+      scene.add(currentPtsObj);
+
+      // Mode 2: Accumulated 3D Point Cloud
+      const cGeo = new THREE.BufferGeometry();
+      const cPos = new Float32Array(CLOUD_MAX * 3);
+      const cCol = new Float32Array(CLOUD_MAX * 3);
+      cloudPosAttr = new THREE.BufferAttribute(cPos, 3);
+      cloudColAttr = new THREE.BufferAttribute(cCol, 3);
+      cGeo.setAttribute("position", cloudPosAttr);
+      cGeo.setAttribute("color", cloudColAttr);
+      cGeo.setDrawRange(0, 0);
+      cloudPtsObj = new THREE.Points(cGeo, new THREE.PointsMaterial({ size: 0.036, vertexColors: true }));
+      cloudPtsObj.visible = false;
+      scene.add(cloudPtsObj);
+
+      // Mode 3: Waterfall Group
+      wfGroup = new THREE.Group();
+      wfGroup.visible = false;
+      scene.add(wfGroup);
+
+      window.addEventListener("resize", () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        syncHudLayout();
+      });
+
+      syncHudLayout();
+      if (window.ResizeObserver) {
+        new ResizeObserver(syncHudLayout).observe(document.getElementById("hudTop"));
+      }
+      animate();
+    }
+
+    function syncHudLayout() {
+      const topEl = document.getElementById("hudTop");
+      const rightEl = document.getElementById("hudRight");
+      if (topEl && rightEl) {
+        rightEl.style.top = (Math.ceil(topEl.getBoundingClientRect().bottom) + 10) + "px";
+      }
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      document.getElementById("mWalls").classList.toggle("active", mode === "walls");
+      document.getElementById("mCloud").classList.toggle("active", mode === "cloud");
+      document.getElementById("mWaterfall").classList.toggle("active", mode === "waterfall");
+
+      wallMesh.visible = (mode === "walls");
+      wallEdgeLines.visible = (mode === "walls");
+      currentPtsObj.visible = (mode === "walls");
+      cloudPtsObj.visible = (mode === "cloud");
+      wfGroup.visible = (mode === "waterfall");
+      if (latestSnap) updateSceneData(latestSnap, true);
+    }
+
+    function setCameraPreset(preset) {
+      if (preset === "top") {
+        camera.position.set(0.01, 4.2, 0.01);
+        controls.target.set(0, 0, 0);
+      } else if (preset === "low") {
+        camera.position.set(0.2, 0.55, 2.3);
+        controls.target.set(0, 0.25, 0);
+      } else {
+        camera.position.set(1.85, 2.05, 2.45);
+        controls.target.set(0, 0.12, 0);
+      }
+      controls.update();
+    }
+
+    function toggleFreeze() {
+      frozen = !frozen;
+      const b = document.getElementById("btnFreeze");
+      b.classList.toggle("active", frozen);
+      b.textContent = frozen ? "Tiếp tục" : "Tạm dừng";
+    }
+
+    function clearHistory() {
+      cloudCount = 0;
+      cloudPtsObj.geometry.setDrawRange(0, 0);
+      while (wfRings.length > 0) {
+        const line = wfRings.pop();
+        wfGroup.remove(line);
+        line.geometry.dispose();
+        line.material.dispose();
+      }
+    }
+
+    function updateWallsMode(pts) {
+      const n = pts.length;
+      if (n === 0) {
+        wallMesh.geometry.setDrawRange(0, 0);
+        wallEdgeLines.geometry.setDrawRange(0, 0);
+        currentPtsObj.geometry.setDrawRange(0, 0);
+        return;
+      }
+
+      const coords = [];
+      for (let i = 0; i < n; i++) {
+        const [ang, mm] = pts[i];
+        const r = mm / 1000.0;
+        const rad = ang * Math.PI / 180.0;
+        coords.push([r * Math.sin(rad), -r * Math.cos(rad), r]);
+      }
+
+      // Live vertex points at top edge + ground
+      const pPos = new Float32Array(n * 3);
+      const pCol = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const [x, z, r] = coords[i];
+        const [cr, cg, cb] = distToColorRGB(r);
+        pPos[i * 3] = x; pPos[i * 3 + 1] = wallHeight; pPos[i * 3 + 2] = z;
+        pCol[i * 3] = cr; pCol[i * 3 + 1] = cg; pCol[i * 3 + 2] = cb;
+      }
+      currentPtsObj.geometry.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+      currentPtsObj.geometry.setAttribute("color", new THREE.BufferAttribute(pCol, 3));
+      currentPtsObj.geometry.setDrawRange(0, n);
+
+      // Build quads & top contour lines only between contiguous obstacles (jump <= 0.22 m)
+      const wPos = [];
+      const wCol = [];
+      const ePos = [];
+      const eCol = [];
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const [x1, z1, r1] = coords[i];
+        const [x2, z2, r2] = coords[j];
+        const dSq = (x2 - x1) * (x2 - x1) + (z2 - z1) * (z2 - z1);
+        if (dSq > 0.22 * 0.22) continue;
+
+        const [cr1, cg1, cb1] = distToColorRGB(r1);
+        const [cr2, cg2, cb2] = distToColorRGB(r2);
+
+        // Quad made of 2 triangles: (x1,0,z1), (x2,0,z2), (x2,H,z2) and (x1,0,z1), (x2,H,z2), (x1,H,z1)
+        wPos.push(
+          x1, 0.01, z1,  x2, 0.01, z2,  x2, wallHeight, z2,
+          x1, 0.01, z1,  x2, wallHeight, z2,  x1, wallHeight, z1
+        );
+        wCol.push(
+          cr1 * 0.4, cg1 * 0.4, cb1 * 0.4,
+          cr2 * 0.4, cg2 * 0.4, cb2 * 0.4,
+          cr2, cg2, cb2,
+          cr1 * 0.4, cg1 * 0.4, cb1 * 0.4,
+          cr2, cg2, cb2,
+          cr1, cg1, cb1
+        );
+
+        // Top glowing contour
+        ePos.push(x1, wallHeight, z1, x2, wallHeight, z2);
+        eCol.push(cr1, cg1, cb1, cr2, cg2, cb2);
+      }
+
+      wallMesh.geometry.dispose();
+      const wg = new THREE.BufferGeometry();
+      wg.setAttribute("position", new THREE.Float32BufferAttribute(wPos, 3));
+      wg.setAttribute("color", new THREE.Float32BufferAttribute(wCol, 3));
+      wallMesh.geometry = wg;
+
+      wallEdgeLines.geometry.dispose();
+      const eg = new THREE.BufferGeometry();
+      eg.setAttribute("position", new THREE.Float32BufferAttribute(ePos, 3));
+      eg.setAttribute("color", new THREE.Float32BufferAttribute(eCol, 3));
+      wallEdgeLines.geometry = eg;
+    }
+
+    function updateCloudMode(pts) {
+      if (frozen || pts.length === 0) return;
+      const pArr = cloudPosAttr.array;
+      const cArr = cloudColAttr.array;
+      const zElev = wallHeight;
+      for (let i = 0; i < pts.length; i += 2) {
+        const [ang, mm] = pts[i];
+        const r = mm / 1000.0;
+        const rad = ang * Math.PI / 180.0;
+        const idx = (cloudCount % CLOUD_MAX) * 3;
+        pArr[idx] = r * Math.sin(rad);
+        pArr[idx + 1] = zElev;
+        pArr[idx + 2] = -r * Math.cos(rad);
+        const [cr, cg, cb] = distToColorRGB(r);
+        cArr[idx] = cr; cArr[idx + 1] = cg; cArr[idx + 2] = cb;
+        cloudCount++;
+      }
+      cloudPosAttr.needsUpdate = true;
+      cloudColAttr.needsUpdate = true;
+      cloudPtsObj.geometry.setDrawRange(0, Math.min(cloudCount, CLOUD_MAX));
+    }
+
+    function updateWaterfallMode(pts) {
+      if (frozen || pts.length === 0) return;
+      const pos = [];
+      const col = [];
+      for (let i = 0; i < pts.length; i++) {
+        const [ang, mm] = pts[i];
+        const r = mm / 1000.0;
+        const rad = ang * Math.PI / 180.0;
+        pos.push(r * Math.sin(rad), 0.04, -r * Math.cos(rad));
+        const [cr, cg, cb] = distToColorRGB(r);
+        col.push(cr, cg, cb);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+      const line = new THREE.LineLoop(
+        g,
+        new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 })
+      );
+      wfGroup.add(line);
+      wfRings.unshift(line);
+      if (wfRings.length > WF_MAX_RINGS) {
+        const old = wfRings.pop();
+        wfGroup.remove(old);
+        old.geometry.dispose();
+        old.material.dispose();
+      }
+      for (let k = 0; k < wfRings.length; k++) {
+        wfRings[k].position.y = k * (wallHeight * 0.065);
+        wfRings[k].material.opacity = Math.max(0.12, 1.0 - k / WF_MAX_RINGS);
+      }
+    }
+
+    function drawMiniRadar(pts, minMm, minDeg) {
+      const w = radarCanvas.width, h = radarCanvas.height;
+      const cx = w / 2, cy = h / 2;
+      const maxR_m = 3.0;
+      const pxPerM = (Math.min(w, h) * 0.44) / maxR_m;
+
+      rctx.clearRect(0, 0, w, h);
+      rctx.strokeStyle = "rgba(56, 189, 248, 0.2)";
+      rctx.lineWidth = 1;
+      [0.5, 1.0, 2.0, 3.0].forEach((rm) => {
+        rctx.beginPath();
+        rctx.arc(cx, cy, rm * pxPerM, 0, Math.PI * 2);
+        rctx.stroke();
+      });
+      rctx.beginPath();
+      rctx.moveTo(cx, 6); rctx.lineTo(cx, h - 6);
+      rctx.moveTo(10, cy); rctx.lineTo(w - 10, cy);
+      rctx.stroke();
+
+      for (let i = 0; i < pts.length; i++) {
+        const [ang, mm] = pts[i];
+        const r = Math.min(mm / 1000.0, maxR_m);
+        const rad = ang * Math.PI / 180.0;
+        const px = cx + r * pxPerM * Math.sin(rad);
+        const py = cy - r * pxPerM * Math.cos(rad);
+        const [cr, cg, cb] = distToColorRGB(mm / 1000.0);
+        rctx.fillStyle = `rgb(${Math.round(cr*255)},${Math.round(cg*255)},${Math.round(cb*255)})`;
+        rctx.fillRect(px - 1, py - 1, 2.2, 2.2);
+      }
+
+      if (minMm > 0) {
+        const rm = Math.min(minMm / 1000.0, maxR_m);
+        const rad = minDeg * Math.PI / 180.0;
+        const mx = cx + rm * pxPerM * Math.sin(rad);
+        const my = cy - rm * pxPerM * Math.cos(rad);
+        rctx.strokeStyle = "#ef4444";
+        rctx.beginPath();
+        rctx.moveTo(cx, cy); rctx.lineTo(mx, my);
+        rctx.stroke();
+        rctx.beginPath();
+        rctx.arc(mx, my, 4, 0, Math.PI * 2);
+        rctx.stroke();
+      }
+    }
+
+    function updateSceneData(snap, forceRebuild) {
+      latestSnap = snap;
+      const st = snap.status;
+      const pts = snap.points || [];
+
+      const dot = document.getElementById("statusDot");
+      const errBanner = document.getElementById("errBanner");
+      if (!st.connected) {
+        dot.className = "dot err";
+        document.getElementById("statusSub").textContent = st.error || "Mất kết nối COM";
+        errBanner.style.display = "block";
+        errBanner.textContent = "Cảnh báo kết nối thật: " + (st.error || "Chưa đọc được dữ liệu COM");
+      } else {
+        dot.className = pts.length > 0 ? "dot live" : "dot";
+        document.getElementById("statusSub").textContent =
+          `LIVE ${st.port} @ ${st.baud} | ${st.scan_hz} Hz (${st.rpm} RPM) | ${st.pkts_ok} pkts/s | PWM ${st.pwm}`;
+        errBanner.style.display = "none";
+      }
+
+      lastScanHz = st.scan_hz || 0;
+      document.getElementById("kRpm").textContent = `${st.rpm} RPM`;
+      document.getElementById("kHz").textContent = `${st.scan_hz} Hz`;
+      document.getElementById("kPts").textContent = `${st.pts_s}/s`;
+      document.getElementById("kCs").textContent = `${st.cs_pct}%`;
+
+      if (st.min_mm > 0) {
+        document.getElementById("minVal").textContent = `${st.min_mm} mm`;
+        document.getElementById("minSub").textContent = `Góc: ${st.min_deg}° | Hiển thị ${pts.length} tia thực`;
+        const rad = st.min_deg * Math.PI / 180.0;
+        const rm = st.min_mm / 1000.0;
+        const mx = rm * Math.sin(rad);
+        const mz = -rm * Math.cos(rad);
+        minBeamLine.geometry.setFromPoints([
+          new THREE.Vector3(0, 0.05, 0),
+          new THREE.Vector3(mx, wallHeight * 0.5, mz)
+        ]);
+        minBeamLine.visible = true;
+        minRingMesh.position.set(mx, 0.015, mz);
+        minRingMesh.visible = true;
+      } else {
+        document.getElementById("minVal").textContent = "-- mm";
+        document.getElementById("minSub").textContent = "Chưa có vật cản hợp lệ";
+        minBeamLine.visible = false;
+        minRingMesh.visible = false;
+      }
+
+      const secs = snap.sectors || {};
+      ["0", "45", "90", "135", "180", "225", "270", "315"].forEach((k) => {
+        const el = document.getElementById("s" + k);
+        if (el) el.textContent = secs[k] > 0 ? secs[k] : "--";
+      });
+
+      if (!frozen || forceRebuild) {
+        if (currentMode === "walls") updateWallsMode(pts);
+        else if (currentMode === "cloud") updateCloudMode(pts);
+        else if (currentMode === "waterfall") updateWaterfallMode(pts);
+        drawMiniRadar(pts, st.min_mm, st.min_deg);
+      }
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      if (rotorMesh && lastScanHz > 0 && !frozen) {
+        rotorMesh.rotation.y -= 0.25;
+      }
+      if (minRingMesh && minRingMesh.visible) {
+        const s = 1.0 + 0.22 * Math.sin(performance.now() * 0.01);
+        minRingMesh.scale.set(s, s, 1);
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    // Sliders
+    document.getElementById("heightSlider").addEventListener("input", (e) => {
+      wallHeight = parseFloat(e.target.value);
+      document.getElementById("heightVal").textContent = wallHeight.toFixed(2) + "m";
+      if (latestSnap) updateSceneData(latestSnap, true);
+    });
+
+    let pwmTimer = null;
+    document.getElementById("pwmSlider").addEventListener("input", (e) => {
+      const v = parseInt(e.target.value, 10);
+      document.getElementById("pwmVal").textContent = String(v);
+      clearTimeout(pwmTimer);
+      pwmTimer = setTimeout(() => {
+        fetch(`/api/pwm?val=${v}`).catch(() => {});
+      }, 60);
+    });
+
+    function connectSSE() {
+      const es = new EventSource("/events");
+      es.onmessage = (ev) => {
+        try {
+          const snap = JSON.parse(ev.data);
+          updateSceneData(snap, false);
+        } catch (e) {}
+      };
+      es.onerror = () => {
+        document.getElementById("statusDot").className = "dot err";
+        document.getElementById("statusSub").textContent = "Mất kết nối SSE — đang tự nối lại...";
+      };
+    }
+
+    (async function boot() {
+      try {
+        await loadScriptSeq([
+          "https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js",
+          "https://unpkg.com/three@0.147.0/build/three.min.js"
+        ]);
+        await loadScriptSeq([
+          "https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js",
+          "https://unpkg.com/three@0.147.0/examples/js/controls/OrbitControls.js"
+        ]);
+        init3D();
+        connectSSE();
+      } catch (err) {
+        document.getElementById("errBanner").style.display = "block";
+        document.getElementById("errBanner").textContent = "Không tải được Three.js: " + err.message;
+      }
+    })();
+  </script>
+</body>
+</html>

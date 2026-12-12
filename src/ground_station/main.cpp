@@ -1,4 +1,15 @@
 #include "gcs_config.h"
+#include <driver/gpio.h>
+#include <esp_heap_caps.h>
+
+extern bool isGcsLoRaTxActive();
+extern bool isGcsLoraLbtDeferring();
+extern bool pollGcsLoRaTxDone();
+extern volatile bool gcsTftRecoveryReq;
+
+static bool pendingTdmaReply = false;
+static unsigned long tdmaReplyAtMs = 0;
+static int8_t pendingDeferredLoraProfile = -1;
 
 static void printGcsVspiBench() {
   Serial.printf("[GCS-VSPI-BENCH] page=%d tft_ms=%lu tft_max=%lu lora_poll_us=%lu rx=%lu drop=%lu\n",
@@ -83,6 +94,7 @@ void setup() {
   lastStaRetryMs = millis();
 
   Serial.setRxBufferSize(512);
+  Serial.setTxBufferSize(1024);
   Serial.begin(115200);
 #if USE_GCS_LOCAL_SIM4G
   Serial2.begin(115200, SERIAL_8N1, GCS_SIM_RX2_PIN, GCS_SIM_TX2_PIN);
@@ -102,8 +114,15 @@ void setup() {
                 gcsLoraAdrEnabled ? "ON" : "OFF");
 
   pinMode(TFT_CS_PIN, OUTPUT);   digitalWrite(TFT_CS_PIN, HIGH);
+  pinMode(TFT_RST, OUTPUT);      digitalWrite(TFT_RST, HIGH);
   pinMode(LORA_NSS_PIN, OUTPUT); digitalWrite(LORA_NSS_PIN, HIGH);
+  pinMode(LORA_RST_PIN, OUTPUT); digitalWrite(LORA_RST_PIN, HIGH);
+  gpio_set_drive_capability((gpio_num_t)2,  GPIO_DRIVE_CAP_3);
+  gpio_set_drive_capability((gpio_num_t)5,  GPIO_DRIVE_CAP_3);
+  gpio_set_drive_capability((gpio_num_t)18, GPIO_DRIVE_CAP_3);
+  gpio_set_drive_capability((gpio_num_t)23, GPIO_DRIVE_CAP_3);
 
+#if !GCS_COMPACT_4BTN_MODE
   pinMode(SW1_MOTOR_FWD,    INPUT_PULLUP);
   pinMode(SW2_MOTOR_REV,    INPUT_PULLUP);
   pinMode(SW3_RUDDER_LEFT,  INPUT_PULLUP);
@@ -134,34 +153,31 @@ void setup() {
       Serial.printf("[GCS-WARN] SW%d (GPIO %d) dang LOW luc boot -> Khoa lien dong cho toi khi nha!\n", i + 1, swPinsBoot[i]);
     }
   }
-
-  // Khởi tạo & kiểm tra an toàn 4 nút nhấn tính năng (GPIO 0, 12, 21, 22 - Active LOW)
-  for (uint8_t i = 0; i < 4; i++) {
-#if USE_GCS_LOCAL_SIM4G
-    if (i >= 2) continue; // Khi bật SIM 4G tại GCS, nhường GPIO 21/22 cho Serial2
+#else
+  sw4DisabledConflict = false;
+  for (int i = 0; i < 6; i++) swBootStuck[i] = false;
 #endif
+
+#if GCS_COMPACT_4BTN_MODE
+  // Khởi tạo & kiểm tra an toàn 4 nút nhấn duy nhất (BTN1..BTN4 trên GPIO 32, 33, 25, 26 - Active LOW)
+  for (uint8_t i = 0; i < 4; i++) {
     pinMode(GCS_FEAT_BTN_PINS[i], INPUT_PULLUP);
   }
   delay(10);
   for (uint8_t i = 0; i < 4; i++) {
-#if USE_GCS_LOCAL_SIM4G
-    if (i >= 2) {
-      btnHwSafe[i] = false;
-      continue;
-    }
-#endif
     int lowCnt = 0;
     for (int s = 0; s < 10; s++) {
       if (digitalRead(GCS_FEAT_BTN_PINS[i]) == LOW) lowCnt++;
       delay(2);
     }
     if (lowCnt == 10) {
-      btnHwSafe[i] = false;
-      pinMode(GCS_FEAT_BTN_PINS[i], INPUT);
-      Serial.printf("[GCS-WARN] BTN%u (GPIO %d) bi keo LOW lien tuc luc boot -> Tam khoa de tranh kich hoat nham!\n",
+      btnBootStuck[i] = true;
+      btnHwSafe[i]    = false;
+      Serial.printf("[GCS-WARN] BTN%u (GPIO %d) bi keo LOW luc boot -> Cho nha HIGH de tu mo khoa!\n",
                     (unsigned int)(i + 1), GCS_FEAT_BTN_PINS[i]);
     } else {
-      btnHwSafe[i] = true;
+      btnBootStuck[i] = false;
+      btnHwSafe[i]    = true;
     }
   }
   Serial.printf("[GCS-BTN] BTN1(G%d):%s BTN2(G%d):%s BTN3(G%d):%s BTN4(G%d):%s\n",
@@ -169,6 +185,7 @@ void setup() {
                 BTN2_RTH_HEADING,    btnHwSafe[1] ? "OK" : "KHOA",
                 BTN3_AUTO_GEAR,      btnHwSafe[2] ? "OK" : "KHOA",
                 BTN4_SONAR_ECO_TARE, btnHwSafe[3] ? "OK" : "KHOA");
+#endif
 
   int strapG0  = digitalRead(0);
   int strapG2  = digitalRead(2);
@@ -184,34 +201,45 @@ void setup() {
   pinMode(JOY1_VRY_PIN, INPUT);
   pinMode(JOY1_VRX_PIN, INPUT);
   pinMode(JOY2_VRY_PIN, INPUT);
+#if JOY1_SW_PIN < 34
+  pinMode(JOY1_SW_PIN,  INPUT_PULLUP);
+#else
   pinMode(JOY1_SW_PIN,  INPUT);
+#endif
 
   calibrateJoystickCenterNow();
 
-  SPI.begin(18, 19, 23, -1);
+  // Khoi tao bus VSPI dung chung 1 lan duy nhat (tranh SPI.begin trung lap), kich hoat LoRa & Wi-Fi truoc TFT de tranh sut ap RF cal lam trang man hinh
+  tft.getSPIinstance().begin(18, 19, 23, -1);
+  initGcsLoRa(false);
+  setupWebServer();
+
+  selectTFT();
   tft.init();
+  applyIli9342StabilityPatch();
   tft.setRotation(1);
+  deselectTFT();
   Serial.printf("[GCS-TFT] Resolution: %dx%d (Rotation 1)\n", tft.width(), tft.height());
 
-  // Khởi tạo các sprite đệm bộ nhớ RAM (8-bit RGB332 giảm 50% DRAM: 73.2KB -> 36.6KB)
-  sprHorizon.setColorDepth(8);
-  sprDepth.setColorDepth(8);
+  // Khởi tạo các sprite đệm bộ nhớ RAM (16-bit BGR565 cho Horizon/Depth chống lượng tử màu; 8-bit cho Canvas 216x144)
+  sprHorizon.setColorDepth(16);
+  sprDepth.setColorDepth(16);
   sprCanvas.setColorDepth(8);
   sprHorizonCreated = (sprHorizon.createSprite(74, 54) != nullptr);
-  sprDepthCreated   = (sprDepth.createSprite(14, 76) != nullptr);
-  sprCanvasCreated  = (sprCanvas.createSprite(216, 146) != nullptr);
-  Serial.printf("[GCS-SPRITES] Horizon:%d Depth:%d Canvas:%d | Heap:%u\n",
-                sprHorizonCreated, sprDepthCreated, sprCanvasCreated, (unsigned int)ESP.getFreeHeap());
+  sprDepthCreated   = (sprDepth.createSprite(14, 54) != nullptr);
+  sprCanvasCreated  = (sprCanvas.createSprite(216, 144) != nullptr);
+  gcsCamRgb565      = (uint16_t*)malloc((size_t)CAM_TFT_W * (size_t)CAM_TFT_H * sizeof(uint16_t));
+  if (gcsCamRgb565) memset(gcsCamRgb565, 0, (size_t)CAM_TFT_W * (size_t)CAM_TFT_H * sizeof(uint16_t));
+  Serial.printf("[GCS-SPRITES] Horizon:%d Depth:%d Canvas:%d CamBuf:%d | Heap:%u\n",
+                sprHorizonCreated, sprDepthCreated, sprCanvasCreated, gcsCamRgb565 ? 1 : 0,
+                (unsigned int)ESP.getFreeHeap());
   drawCurrentStaticPage();
 
-  initGcsLoRa(false);
-
-  setupWebServer();
   // S-08: Khởi tạo Task Watchdog (30s) trước khi tạo task Core 0 để cả 2 nhân đều được giám sát chống treo
   esp_task_wdt_init(30, true);
   esp_task_wdt_add(NULL);
   lastWifiCheckMs = millis();
-  xTaskCreatePinnedToCore(googleSheetsWifiTask, "gsWifiTask", 24576, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(googleSheetsWifiTask, "gsWifiTask", 16384, nullptr, 1, &gsWifiTaskHandle, 0);
 
   lastEnergyCalcMs = millis();
   refreshScreenValues(0, 90, 0);
@@ -283,9 +311,9 @@ static bool processIncomingBinaryTelemetryV5(const UsvBinaryTelemetryV5 &binPkt,
   float tAlt       = binPkt.alt_x10 / 10.0f;
   float tHomeD     = binPkt.homed_x10 / 10.0f;
   float tTgtHdg    = binPkt.tgtHdg_x10 / 10.0f;
-  float tDistF     = (float)binPkt.dist_cm;
-  float tDistL     = (float)binPkt.distL_cm;
-  float tDistR     = (float)binPkt.distR_cm;
+  float tDistF     = (binPkt.dist_cm  == 0xFFFFU) ? -1.0f : (float)binPkt.dist_cm;
+  float tDistL     = (binPkt.distL_cm == 0xFFFFU) ? -1.0f : (float)binPkt.distL_cm;
+  float tDistR     = (binPkt.distR_cm == 0xFFFFU) ? -1.0f : (float)binPkt.distR_cm;
   float tSolarV    = binPkt.solv_x100 / 100.0f;
   float tBoostV    = binPkt.bstv_x100 / 100.0f;
   float tSolarW    = binPkt.solw_x10 / 10.0f;
@@ -422,21 +450,29 @@ static bool processIncomingBinaryTelemetryV5(const UsvBinaryTelemetryV5 &binPkt,
     hexBuf[i * 2 + 1] = HEX_LUT[rawBytes[i] & 0x0F];
   }
   hexBuf[sizeof(UsvBinaryTelemetryV5) * 2] = '\0';
-  Serial.printf("BIN:%s\n", hexBuf);
+  Serial.printf("[GCS-RAW-RX len=%d] LINK:LORA_RF RSSI:%d SNR:%.1f | BIN:%s\n",
+                (int)sizeof(UsvBinaryTelemetryV5), rxRssi, rxSnr, hexBuf);
 
-  char usvBody[320];
+  uint16_t snapPhMv = 0, snapTdsMv = 0, snapNtuMv = 0, snapAcsMv = 0;
+  portENTER_CRITICAL(&gcsDataMux);
+  snapPhMv = uPhMv; snapTdsMv = uTdsMv; snapNtuMv = uNtuMv; snapAcsMv = uAcsMv;
+  portEXIT_CRITICAL(&gcsDataMux);
+
+  char usvBody[340];
   int uLen = snprintf(
     usvBody, sizeof(usvBody),
     "USV:%.2f,%.0f,%.1f,%.1f,%.2f,%.2f,%.1f,%d,%d,%.1f,%.1f,%.5f,%.5f,%d,%u,%lu,"
     "%.2f,%u,%u,%.1f,%.0f,%.2f,%u,%.1f,%u,%.2f,%.1f,%.1f,%u,%.1f,"
-    "%.0f,%.2f,%.2f,%.1f,%.2f,%u,%.0f,%.0f,%u,%u,%u,%u,%u,%u,%u",
+    "%.0f,%.2f,%.2f,%.1f,%.2f,%u,%.0f,%.0f,%u,%u,%u,%u,%u,%u,%u,%u,%.1f,%u",
     tPH, tTDS, tNTU, tTemp, tAmp, tBat, tRoll, tCT1, tCT2, tPitch, tHeading, tLat, tLng,
     tStage, (unsigned int)binPkt.alerts, (unsigned long)binPkt.seq,
     tDO, (unsigned int)binPkt.hw_mask, (unsigned int)binPkt.wqi, tMpuTemp, tEC, tDepthM,
     (unsigned int)binPkt.adcFault, tS3ChipT, (unsigned int)binPkt.sats, tSpd, tAlt, tHomeD,
     (unsigned int)binPkt.flags2, tTgtHdg,
     tDistF, tSolarV, tBoostV, tSolarW, tSignedAmp, (unsigned int)uPowerState, tDistL, tDistR,
-    0U, 0U, 0U, 0U, (unsigned int)binPkt.bat_mv, (unsigned int)binPkt.s3_heap_kb, (unsigned int)binPkt.s3_bflags
+    (unsigned int)snapPhMv, (unsigned int)snapTdsMv, (unsigned int)snapNtuMv, (unsigned int)snapAcsMv,
+    (unsigned int)binPkt.bat_mv, (unsigned int)binPkt.s3_heap_kb, (unsigned int)binPkt.s3_bflags,
+    (unsigned int)binPkt.phSlopePct, tThMaxC, (unsigned int)binPkt.ct_bits
   );
   if (uLen > 0 && uLen < (int)sizeof(usvBody)) {
     uint8_t uCrc = calcKeyedCRC8(usvBody, (size_t)uLen);
@@ -641,13 +677,44 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
       if (!fromWifi || (gcsWifiRxCount % 20 == 1)) {
         char missStr[80];
         buildMissingHwString(tHwHealth, missStr, sizeof(missStr));
-        Serial.printf("[%s #%lu | S3#%lu | LK:%d/14(%s)%s] pH:%.2f TDS:%.0f NTU:%.0f Nuoc:%.1fC | Dist:%.0f/%.0f/%.0fcm Sol:%.1fW Pin:%.2fV\n",
+        Serial.printf("[%s #%lu | S3#%lu | LK:%d/%d(%s)%s] pH:%.2f TDS:%.0f NTU:%.0f Nuoc:%.1fC | Dist:%.0f/%.0f/%.0fcm Sol:%.1fW Pin:%.2fV\n",
                       fromWifi ? "GCS-WIFI-RX" : "GCS-LORA-RX",
                       (unsigned long)rxPacketCount, tS3SeqId,
-                      countConnectedHwBits(tHwHealth), missStr,
+                      countConnectedHwBits(tHwHealth), HW_TOTAL_COMPONENTS, missStr,
                       tAdcFault ? " VUOT_DAI_ADC!" : "",
                       tPH, tTDS, tNTU, tTemp, uDistFrontCm, uDistLeftCm, uDistRightCm, uSolarW, tBat);
       }
+    }
+  } else if (strncmp(recv, "ENV:", 4) == 0) {
+    float eAirT = 0.0f, eAirH = 0.0f, eDewP = 0.0f, eSr04 = 0.0f, eSonarF = 0.0f, eLidar = 0.0f, eLidarHz = 0.0f;
+    unsigned int eAdsMask = 0, eFlags = 0, eLidarPwm = 0;
+    float eA0 = 0.0f, eA1 = 0.0f, eA2 = 0.0f, eA3 = 0.0f;
+    int ne = sscanf(recv + 4, "%f,%f,%f,%f,%f,%f,%f,%u,%f,%f,%f,%f,%u,%u",
+                    &eAirT, &eAirH, &eDewP, &eSr04, &eSonarF, &eLidar, &eLidarHz,
+                    &eAdsMask, &eA0, &eA1, &eA2, &eA3, &eFlags, &eLidarPwm);
+    if (ne >= 8 && isfinite(eAirT) && isfinite(eAirH) && isfinite(eSr04) && isfinite(eLidar)) {
+      portENTER_CRITICAL(&gcsDataMux);
+      uAirTemp      = constrain(eAirT, -10.0f, 70.0f);
+      uAirHum       = constrain(eAirH, 0.0f, 100.0f);
+      uDewPoint     = constrain(eDewP, -20.0f, 70.0f);
+      uHcsr04Cm     = constrain(eSr04, 0.0f, 500.0f);
+      uSonarFrontCm = constrain(eSonarF, 0.0f, 600.0f);
+      uLidarCm      = constrain(eLidar, 0.0f, 1500.0f);
+      uLidarHz      = constrain(eLidarHz, 0.0f, 30.0f);
+      uAdsMask      = (uint8_t)(eAdsMask & 0x0FU);
+      uAdsMv[0]     = max(0.0f, eA0); uAdsMv[1] = max(0.0f, eA1);
+      uAdsMv[2]     = max(0.0f, eA2); uAdsMv[3] = max(0.0f, eA3);
+      uEnvFlags     = (uint8_t)(eFlags & 0xFFU);
+      uDhtOk        = ((uEnvFlags & ENV_FLAG_DHT_OK) != 0);
+      uHcsr04Ok     = ((uEnvFlags & ENV_FLAG_HCSR04_OK) != 0);
+      uHullCondWarn = ((uEnvFlags & ENV_FLAG_CONDENSATION) != 0);
+      if (ne >= 14) {
+        gcsLidarPwmReq = (uint8_t)constrain((int)eLidarPwm, 0, 255);
+      }
+      uEnvRxMs      = now;
+      lastRxFromBuoy = now;
+      portEXIT_CRITICAL(&gcsDataMux);
+      accepted = true;
     }
   } else if (strncmp(recv, "PRF:", 4) == 0) {
     float p1 = 0, d1 = 0, n1 = 0, t1 = 0, do1 = 0;
@@ -701,9 +768,9 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
   }
 
   if (accepted) {
-    if (strncmp(recv, "USV:", 4) == 0 || strncmp(recv, "PRF:", 4) == 0) {
+    if (strncmp(recv, "USV:", 4) == 0 || strncmp(recv, "PRF:", 4) == 0 || strncmp(recv, "ENV:", 4) == 0) {
       static unsigned long lastRawSerialPrintMs = 0;
-      if (!fromWifi || strncmp(recv, "PRF:", 4) == 0 || (now - lastRawSerialPrintMs >= 200UL)) {
+      if (!fromWifi || strncmp(recv, "PRF:", 4) == 0 || strncmp(recv, "ENV:", 4) == 0 || (now - lastRawSerialPrintMs >= 200UL)) {
         if (fromWifi && strncmp(recv, "USV:", 4) == 0) lastRawSerialPrintMs = now;
         Serial.printf("[GCS-RAW-RX len=%d] LINK:%s RSSI:%d SNR:%.1f | %s*%02X\n",
                       packetSize, fromWifi ? "WIFI_20HZ" : "LORA_RF",
@@ -726,12 +793,93 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
   return accepted;
 }
 
+void pollGcsLoRaRxTick() {
+  if (pollGcsLoRaTxDone()) return;
+  if (pendingDeferredLoraProfile >= 0 && loraHardwareOk && gcsLoraReady) {
+    uint8_t dp = (uint8_t)pendingDeferredLoraProfile;
+    pendingDeferredLoraProfile = -1;
+    setGcsLoraProfile(dp);
+    pendingGcsLoraProfileSwitch = -1;
+    if (gcsPrevLoraProfile != gcsLoraProfile) {
+      gcsLoraRevertActive = true;
+      gcsLoraSwitchAtMs   = millis();
+    } else {
+      gcsLoraRevertActive = false;
+    }
+  }
+  if (!loraHardwareOk || !gcsLoraReady) return;
+  unsigned long now = millis();
+  unsigned long loraPollStartUs = micros();
+  deselectTFT();
+  selectLoRa();
+  uint8_t irq = sx1278ReadRegGCS(0x12);
+  if (irq & 0x20) {
+    sx1278WriteRegGCS(0x12, 0x60);
+    loraHwCrcErrCnt++;
+    gcsPushLog("LoRa HW CRC ERR #%lu", (unsigned long)loraHwCrcErrCnt);
+    LoRa.receive();
+  } else if (irq & 0x40) {
+    int packetSize = LoRa.parsePacket();
+    if (packetSize > 0) {
+      justReceivedLoRaFlag = true;
+      pendingTdmaReply = true;
+      LoraProfileDef lpRx = getLoraProfileDef(gcsLoraProfile);
+      tdmaReplyAtMs    = now + ((lpRx.bwHz >= 250000UL) ? 8UL : 25UL);
+      if (packetSize == (int)sizeof(UsvBinaryTelemetryV5) && LoRa.peek() == BINARY_TELE_MAGIC) {
+        UsvBinaryTelemetryV5 binPkt;
+        uint8_t* rawPtr = (uint8_t*)&binPkt;
+        size_t bIdx = 0;
+        while (LoRa.available() && bIdx < sizeof(UsvBinaryTelemetryV5)) {
+          rawPtr[bIdx++] = (uint8_t)LoRa.read();
+        }
+        while (LoRa.available()) LoRa.read();
+        int   rxRssi = LoRa.packetRssi();
+        float rxSnr  = LoRa.packetSnr();
+        LoRa.receive();
+        if (bIdx == sizeof(UsvBinaryTelemetryV5)) {
+          processIncomingBinaryTelemetryV5(binPkt, rxRssi, rxSnr, now);
+        }
+      } else {
+        char recv[300];
+        size_t idx = 0;
+        while (LoRa.available() && idx < sizeof(recv) - 1) {
+          recv[idx++] = (char)LoRa.read();
+        }
+        recv[idx] = '\0';
+        while (LoRa.available()) LoRa.read();
+        int   rxRssi = LoRa.packetRssi();
+        float rxSnr  = LoRa.packetSnr();
+        LoRa.receive();
+        processIncomingBuoyPacket(recv, packetSize, rxRssi, rxSnr, false, now);
+      }
+    } else {
+      sx1278WriteRegGCS(0x12, 0x40);
+      LoRa.receive();
+    }
+  }
+  uint32_t loraPollDurUs = (uint32_t)(micros() - loraPollStartUs);
+  if (loraPollDurUs > gcsLoraPollMaxUs) gcsLoraPollMaxUs = loraPollDurUs;
+}
+
 void loop() {
   esp_task_wdt_reset();
   dnsServer.processNextRequest();
   webServer.handleClient();
   if (gcsArduinoOtaStarted) ArduinoOTA.handle();
   unsigned long now = millis();
+  static unsigned long wifiPauseSinceMs = 0;
+  if (gcsWifiTransitionPause) {
+    if (wifiPauseSinceMs == 0) wifiPauseSinceMs = now;
+    int scanRes = WiFi.scanComplete();
+    if ((now - wifiPauseSinceMs >= 8000UL) || (scanRes >= 0 && (now - wifiPauseSinceMs >= 1500UL))) {
+      if (scanRes >= 0) WiFi.scanDelete();
+      gcsWifiTransitionPause = false;
+      wifiPauseSinceMs = 0;
+      Serial.println(F("[GCS-WIFI] Auto-clear gcsWifiTransitionPause (scan done / 8s timeout)"));
+    }
+  } else {
+    wifiPauseSinceMs = 0;
+  }
   if (gcsOtaInProgress) {
     if (now - gcsOtaStartMs > 120000UL) {
       Update.abort();
@@ -829,12 +977,50 @@ void loop() {
           continue;
         }
         if (strncmp(gcsUsbBuf, "PAGE:", 5) == 0) {
-          currentPage = constrain(atoi(gcsUsbBuf + 5), 0, TOTAL_TFT_PAGES - 1);
+          int nextP = constrain(atoi(gcsUsbBuf + 5), 0, TOTAL_TFT_PAGES - 1);
+          portENTER_CRITICAL(&gcsDataMux);
+          currentPage = nextP;
+          portEXIT_CRITICAL(&gcsDataMux);
           drawCurrentStaticPage();
+          lastUiTick = 0;
+        } else if (strncmp(gcsUsbBuf, "TFT_RECOVER", 11) == 0) {
+          gcsTftRecoveryReq = true;
+          lastUiTick = 0;
         } else if (strncmp(gcsUsbBuf, "MENU_EXEC:", 10) == 0) {
           int mIdx = constrain(atoi(gcsUsbBuf + 10), 0, GCS_MENU_COUNT - 1);
           gcsMenuIdx = mIdx;
           executeGcsMenuItem(mIdx);
+          lastUiTick = 0;
+        } else if (strncmp(gcsUsbBuf, "GEAR:", 5) == 0) {
+          int nextGear = constrain(atoi(gcsUsbBuf + 5), 0, 2);
+          portENTER_CRITICAL(&gcsDataMux);
+          speedGear = (SpeedGearMode)nextGear;
+          portEXIT_CRITICAL(&gcsDataMux);
+          lastUiTick = 0;
+        } else if (strncmp(gcsUsbBuf, "CAM_FLASH:", 10) == 0) {
+          int duty = constrain(atoi(gcsUsbBuf + 10), 0, 255);
+          portENTER_CRITICAL(&gcsDataMux);
+          gcsCamFlashOn   = (duty > 0);
+          gcsCamAutoFlash = false;
+          reqCamCtrlVal = duty;
+          reqCamCtrlVar = 1;
+          portEXIT_CRITICAL(&gcsDataMux);
+          lastUiTick = 0;
+        } else if (strncmp(gcsUsbBuf, "CAM_AUTOFLASH:", 14) == 0) {
+          bool en = (atoi(gcsUsbBuf + 14) != 0);
+          portENTER_CRITICAL(&gcsDataMux);
+          gcsCamAutoFlash = en;
+          reqCamCtrlVal = en ? 1 : 0;
+          reqCamCtrlVar = 2;
+          portEXIT_CRITICAL(&gcsDataMux);
+          lastUiTick = 0;
+        } else if (strncmp(gcsUsbBuf, "CAM_WB:", 7) == 0) {
+          bool en = (atoi(gcsUsbBuf + 7) != 0);
+          portENTER_CRITICAL(&gcsDataMux);
+          gcsCamUnderwater = en;
+          reqCamCtrlVal = en ? 1 : 0;
+          reqCamCtrlVar = 3;
+          portEXIT_CRITICAL(&gcsDataMux);
           lastUiTick = 0;
         } else if (strncmp(gcsUsbBuf, "BTN_LONG:", 9) == 0) {
           int b = constrain(atoi(gcsUsbBuf + 9), 1, 4);
@@ -1024,6 +1210,84 @@ void loop() {
           }
           finishGcsWifiScan(pausedSta);
           Serial.println(F("---------------------------------------------\n"));
+        } else if (strncmp(gcsUsbBuf, "WIFI_INFO", 9) == 0) {
+          bool staOk = (WiFi.status() == WL_CONNECTED);
+          Serial.println(F("\n--- THONG TIN WI-FI TRAM BO GCS ---"));
+          Serial.printf("AP : '%s' | IP AP: %s\n", GCS_WIFI_SSID, WiFi.softAPIP().toString().c_str());
+          Serial.printf("STA: '%s' | Trang thai: %s | IP: %s | RSSI: %d dBm\n",
+                        staWifiSsid, staOk ? "OK" : "CHUA KET NOI",
+                        staOk ? WiFi.localIP().toString().c_str() : "0.0.0.0",
+                        staOk ? WiFi.RSSI() : 0);
+          Serial.printf("Cloud: push_ok=%lu | last_http=%d\n",
+                        (unsigned long)gsheetPushCount, gsheetLastStatus);
+          Serial.println(F("-------------------------------------\n"));
+        } else if (strncmp(gcsUsbBuf, "WIFI_SET:", 9) == 0 || strncmp(gcsUsbBuf, "WIFI_STA:", 9) == 0) {
+          const char* body = gcsUsbBuf + 9;
+          const char* comma = strchr(body, ',');
+          if (comma != nullptr) {
+            size_t sLen = (size_t)(comma - body);
+            if (sLen >= sizeof(staWifiSsid)) sLen = sizeof(staWifiSsid) - 1;
+            memcpy(staWifiSsid, body, sLen);
+            staWifiSsid[sLen] = '\0';
+            copyStringSafe(staWifiPass, sizeof(staWifiPass), comma + 1);
+          } else {
+            copyStringSafe(staWifiSsid, sizeof(staWifiSsid), body);
+            staWifiPass[0] = '\0';
+          }
+          saveGcsConfig();
+          gcsWifiTransitionPause = true;
+          unsigned long wStart = millis();
+          while (gcsWifiBusyWithTls && (millis() - wStart < 500UL)) { esp_task_wdt_reset(); delay(5); }
+          WiFi.disconnect(true);
+          delay(100);
+          if (strlen(staWifiSsid) > 0) {
+            WiFi.mode(WIFI_AP_STA);
+            WiFi.setAutoReconnect(true);
+            WiFi.begin(staWifiSsid, staWifiPass);
+            char wCmd[120];
+            snprintf(wCmd, sizeof(wCmd), "WIFI:%s|%s", staWifiSsid, staWifiPass);
+            queueSpecialCmd(wCmd);
+          } else {
+            WiFi.mode(WIFI_AP);
+          }
+          gcsWifiTransitionPause = false;
+          showGcsToast("WIFI STA DA LUU", C_MINT);
+          gcsPushLog("USB: WiFi STA=%s", staWifiSsid);
+          Serial.printf("[GCS-WIFI] Da luu STA='%s', dang ket noi & dong bo qua LoRa!\n", staWifiSsid);
+        } else if (strncmp(gcsUsbBuf, "SRV_URL:", 8) == 0) {
+          const char* su = gcsUsbBuf + 8;
+          bool suBad = false;
+          for (size_t i = 0; su[i] != '\0'; i++) {
+            unsigned char ch = (unsigned char)su[i];
+            if (ch <= 0x20 || ch >= 0x7F || ch == '"' || ch == '\'') { suBad = true; break; }
+          }
+          if (!suBad && (su[0] == '\0' || strncmp(su, "http://", 7) == 0 || strncmp(su, "https://", 8) == 0)) {
+            portENTER_CRITICAL(&gcsDataMux);
+            copyStringSafe(cloudServerUrl, sizeof(cloudServerUrl), su);
+            portEXIT_CRITICAL(&gcsDataMux);
+            saveGcsConfig();
+            showGcsToast("SRV URL DA LUU", C_AQUA);
+            gcsPushLog("USB: SRV_URL updated");
+            Serial.printf("[GCS-SRV] Da luu cloudServerUrl=%s\n", su);
+          } else {
+            Serial.println(F("[GCS-CFG] SRV_URL khong hop le!"));
+          }
+        } else if (strncmp(gcsUsbBuf, "SRV_KEY:", 8) == 0) {
+          const char* sk = gcsUsbBuf + 8;
+          bool skBad = false;
+          for (size_t i = 0; sk[i] != '\0'; i++) {
+            unsigned char ch = (unsigned char)sk[i];
+            if (ch < 0x20 || ch >= 0x7F || ch == '"' || ch == '\'') { skBad = true; break; }
+          }
+          if (!skBad) {
+            portENTER_CRITICAL(&gcsDataMux);
+            copyStringSafe(cloudApiKey, sizeof(cloudApiKey), sk);
+            portEXIT_CRITICAL(&gcsDataMux);
+            saveGcsConfig();
+            Serial.println(F("[GCS-SRV] Da cap nhat cloudApiKey!"));
+          } else {
+            Serial.println(F("[GCS-CFG] SRV_KEY chua ky tu khong hop le!"));
+          }
         } else if (strncmp(gcsUsbBuf, "WIFI:", 5) == 0) {
           char wCmd[104];
           snprintf(wCmd, sizeof(wCmd), "%s", gcsUsbBuf);
@@ -1064,25 +1328,37 @@ void loop() {
           Serial.println(F("[GCS-BRIDGE] Da khoi phuc AP ChemStation-AI-GCS & STA Mang Bao Tri!"));
         } else if (strncmp(gcsUsbBuf, "CMD:", 4) == 0) {
           int cm = 0, cr = 90, cw = 0;
+          bool handledEstop = false;
           if (sscanf(gcsUsbBuf + 4, "%d,%d,%d", &cm, &cr, &cw) == 3) {
-            if (cw == WINCH_CMD_AUTO_3LVL) {
+            if (cw == WINCH_CMD_EMERGENCY_STOP) {
+              queueEmergencyStopNow();
+              gcsPushLog("USB E-STOP KHAN CAP!");
+              handledEstop = true;
+            } else if (cw == WINCH_CMD_AUTO_3LVL) {
               autoModeRequested = true;
               webWinchOverride  = WINCH_CMD_AUTO_3LVL;
               webOverrideExpireMs = now + 2500UL;
-            } else if (cw == WINCH_CMD_HOME || cw == WINCH_CMD_EMERGENCY_STOP || cw == 11) {
+            } else if (cw == WINCH_CMD_HOME || cw == 11) {
               autoModeRequested = false;
               webMotorOverride  = 0;
               webRudderOverride = 90;
               webWinchOverride  = cw;
               webOverrideExpireMs = now + 2500UL;
-              if (cw == WINCH_CMD_EMERGENCY_STOP) gcsPushLog("USB E-STOP KHAN CAP!");
+            } else if (cw == WINCH_CMD_SIM4G_TURBO) {
+              gcsSim4gTurboRequested = (cm != 0);
+            } else if (cw == WINCH_CMD_WIFI_LINK_MODE) {
+              gcsTriLinkMode = (TriLinkMode)constrain(cm, 0, 2);
+            } else if (cw == WINCH_CMD_BINARY_TELE_MODE) {
+              gcsBinTeleModeReq = (uint8_t)constrain(cm, 0, 2);
+            } else if (cw == WINCH_CMD_LIDAR_PWM) {
+              gcsLidarPwmReq = (uint8_t)constrain(cm, 0, 255);
             } else if (cw == 0) {
               webMotorOverride  = constrain(cm, -255, 255);
               webRudderOverride = constrain(cr, 45, 135);
               webOverrideExpireMs = now + 2500UL;
             }
           }
-          queueSpecialCmd(gcsUsbBuf);
+          if (!handledEstop) queueSpecialCmd(gcsUsbBuf);
         } else if (strncmp(gcsUsbBuf, "VICTIM:", 7) == 0) {
           char vBuf[104];
           copyStringSafe(vBuf, sizeof(vBuf), gcsUsbBuf);
@@ -1121,66 +1397,13 @@ void loop() {
     }
   }
 
-  static bool pendingTdmaReply = false;
-  static unsigned long tdmaReplyAtMs = 0;
   justReceivedLoRaFlag = false;
-  if (loraHardwareOk && gcsLoraReady) {
-    unsigned long loraPollStartUs = micros();
-    deselectTFT();
-    selectLoRa();
-    uint8_t irq = sx1278ReadRegGCS(0x12);
-    if (irq & 0x20) {
-      sx1278WriteRegGCS(0x12, 0x60);
-      loraHwCrcErrCnt++;
-      gcsPushLog("LoRa HW CRC ERR #%lu", (unsigned long)loraHwCrcErrCnt);
-      LoRa.receive();
-    } else if (irq & 0x40) {
-      int packetSize = LoRa.parsePacket();
-      if (packetSize > 0) {
-        justReceivedLoRaFlag = true;
-        pendingTdmaReply = true;
-        LoraProfileDef lpRx = getLoraProfileDef(gcsLoraProfile);
-        tdmaReplyAtMs    = now + ((lpRx.bwHz >= 250000UL) ? 8UL : 25UL);
-        if (packetSize == (int)sizeof(UsvBinaryTelemetryV5) && LoRa.peek() == BINARY_TELE_MAGIC) {
-          UsvBinaryTelemetryV5 binPkt;
-          uint8_t* rawPtr = (uint8_t*)&binPkt;
-          size_t bIdx = 0;
-          while (LoRa.available() && bIdx < sizeof(UsvBinaryTelemetryV5)) {
-            rawPtr[bIdx++] = (uint8_t)LoRa.read();
-          }
-          while (LoRa.available()) LoRa.read();
-          int   rxRssi = LoRa.packetRssi();
-          float rxSnr  = LoRa.packetSnr();
-          LoRa.receive();
-          if (bIdx == sizeof(UsvBinaryTelemetryV5)) {
-            processIncomingBinaryTelemetryV5(binPkt, rxRssi, rxSnr, now);
-          }
-        } else {
-          char recv[300];
-          size_t idx = 0;
-          while (LoRa.available() && idx < sizeof(recv) - 1) {
-            recv[idx++] = (char)LoRa.read();
-          }
-          recv[idx] = '\0';
-          while (LoRa.available()) LoRa.read();
-          int   rxRssi = LoRa.packetRssi();
-          float rxSnr  = LoRa.packetSnr();
-          LoRa.receive();
-
-          processIncomingBuoyPacket(recv, packetSize, rxRssi, rxSnr, false, now);
-        }
-      } else {
-        sx1278WriteRegGCS(0x12, 0x40);
-        LoRa.receive();
-      }
-    }
-    uint32_t loraPollDurUs = (uint32_t)(micros() - loraPollStartUs);
-    if (loraPollDurUs > gcsLoraPollMaxUs) gcsLoraPollMaxUs = loraPollDurUs;
-  }
+  pollGcsLoRaRxTick();
+  now = millis();
 
   // Giam sat Tri-Link Auto-Handover: Wi-Fi mat/yeu >1.5s -> tu dong chuyen LoRa; mat LoRa >5s -> 4G LTE
   if (gcsActiveLinkTier == LINK_WIFI_DIRECT &&
-      (gcsTriLinkMode == TRILINK_LORA_ONLY || (now - lastWifiRxFromBuoyMs > TRI_LINK_WIFI_TIMEOUT_MS))) {
+      (gcsTriLinkMode == TRILINK_LORA_ONLY || ((long)(now - lastWifiRxFromBuoyMs) > (long)TRI_LINK_WIFI_TIMEOUT_MS))) {
     gcsActiveLinkTier = LINK_LORA_RF;
     gcsHandoverCount++;
     copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason),
@@ -1188,19 +1411,20 @@ void loop() {
     showGcsToast("LINK: CHUYEN SANG LORA!", C_AMBER);
     gcsPushLog("LINK: -> LoRa (%s)", gcsLastHandoverReason);
     Serial.printf("[GCS-TRILINK] HANDOVER WIFI_20HZ -> LORA_RF (%s)\n", gcsLastHandoverReason);
-  } else if (gcsActiveLinkTier == LINK_LORA_RF && rxPacketCount > 0 && (now - lastRxFromBuoy > LORA_FALLBACK_4G_MS)) {
+  } else if (gcsActiveLinkTier == LINK_LORA_RF && rxPacketCount > 0 && ((long)(now - lastRxFromBuoy) > (long)LORA_FALLBACK_4G_MS)) {
     gcsActiveLinkTier = LINK_SIM4G_LTE;
     gcsHandoverCount++;
     copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason), "LORA_TO_4G");
     gcsPushLog("LINK: -> SIM 4G Fallback");
     Serial.println(F("[GCS-TRILINK] HANDOVER LORA_RF -> SIM4G_LTE"));
-  } else if (gcsActiveLinkTier == LINK_SIM4G_LTE && (now - lastRxFromBuoy <= LORA_FALLBACK_4G_MS)) {
+  } else if (gcsActiveLinkTier == LINK_SIM4G_LTE && ((long)(now - lastRxFromBuoy) <= (long)LORA_FALLBACK_4G_MS)) {
     gcsActiveLinkTier = LINK_LORA_RF;
     gcsHandoverCount++;
     copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason), "4G_TO_LORA");
     gcsPushLog("LINK: 4G -> LoRa RF");
   }
 
+#if !GCS_COMPACT_4BTN_MODE
   // 2. Xử lý nút nhấn đa năng SW7 (GPIO 13, debounce >=40ms + chờ 280ms phân biệt Single/Double Click)
   static bool sw7RawPrev = false;
   static unsigned long sw7RawChangeMs = 0;
@@ -1224,6 +1448,7 @@ void loop() {
           sw7PendingSingleClick = false;
           sw7LastRelease = 0;
           speedGear = (speedGear == GEAR_ECO) ? GEAR_CRUISE : ((speedGear == GEAR_CRUISE) ? GEAR_TURBO : GEAR_ECO);
+          lastUiTick = 0;
           Serial.printf("[GCS-JOY] Nhan dup SW7: Doi cap toc do L298N -> %s (%d%%)\n",
                         getSpeedGearText(), (int)(getSpeedGearScale() * 100));
         } else {
@@ -1237,17 +1462,68 @@ void loop() {
     sw7LongHandled        = true;
     sw7PendingSingleClick = false;
     autoModeRequested     = !autoModeRequested;
+    lastUiTick            = 0;
     Serial.printf("[GCS-JOY] Nhan giu SW7 (>1.2s): Che do Auto do 3 tang: %s\n", autoModeRequested ? "BAT" : "TAT");
   }
   if (sw7PendingSingleClick && (now - sw7LastRelease >= 280UL)) {
     sw7PendingSingleClick = false;
+    portENTER_CRITICAL(&gcsDataMux);
     currentPage = (currentPage + 1) % TOTAL_TFT_PAGES;
+    int nextP = currentPage;
+    portEXIT_CRITICAL(&gcsDataMux);
     drawCurrentStaticPage();
-    Serial.printf("[GCS-JOY] Nhan 1 lan SW7: Chuyen sang Trang %d/%d\n", currentPage + 1, TOTAL_TFT_PAGES);
+    lastUiTick = 0;
+    Serial.printf("[GCS-JOY] Nhan 1 lan SW7: Chuyen sang Trang %d/%d\n", nextP + 1, TOTAL_TFT_PAGES);
   }
+#endif
 
-  // Đọc nút nhấn đỉnh Joystick 1 trên GPIO 39 (lọc chống nhiễu 50Hz thả nổi 35ms Analog + tự khóa khi trôi áp)
+  // Đọc nút nhấn đỉnh Joystick 1 (GPIO < 34 dùng digital INPUT_PULLUP nội; GPIO >= 34 dùng lọc Analog 50Hz)
+  auto handleJoySwClick = [&]() {
+    if (currentPage == 6) {
+      executeGcsMenuItem(gcsMenuIdx);
+      lastUiTick = 0;
+    } else if (currentPage == 7) {
+      bool nextFl = false;
+      portENTER_CRITICAL(&gcsDataMux);
+      gcsCamFlashOn   = !gcsCamFlashOn;
+      nextFl          = gcsCamFlashOn;
+      gcsCamAutoFlash = false;
+      reqCamCtrlVal   = nextFl ? 140 : 0;
+      reqCamCtrlVar   = 1;
+      portEXIT_CRITICAL(&gcsDataMux);
+      showGcsToast(nextFl ? "CAM: FLASH ON" : "CAM: FLASH OFF", nextFl ? C_AMBER : C_AQUA);
+      lastUiTick = 0;
+    } else {
+      speedGear = (speedGear == GEAR_ECO) ? GEAR_CRUISE : ((speedGear == GEAR_CRUISE) ? GEAR_TURBO : GEAR_ECO);
+      char gMsg[32];
+      snprintf(gMsg, sizeof(gMsg), "TOC DO: %s (%d%%)", getSpeedGearText(), (int)(getSpeedGearScale() * 100));
+      showGcsToast(gMsg, C_AQUA);
+      lastUiTick = 0;
+      Serial.printf("[GCS-JOY] Nhan JOY_SW (GPIO%d): Doi cap toc do L298N -> %s (%d%%)\n",
+                    JOY1_SW_PIN, getSpeedGearText(), (int)(getSpeedGearScale() * 100));
+    }
+  };
   if (joy1SwSafe) {
+#if JOY1_SW_PIN < 34
+    static bool joySwRawPrev = false;
+    static unsigned long joySwRawChangeMs = 0;
+    static bool joySwStableDown = false;
+    bool jRawDown = (digitalRead(JOY1_SW_PIN) == LOW);
+    if (jRawDown != joySwRawPrev) {
+      joySwRawPrev = jRawDown;
+      joySwRawChangeMs = now;
+    }
+    if ((now - joySwRawChangeMs >= 35UL) && (joySwRawPrev != joySwStableDown)) {
+      joySwStableDown = joySwRawPrev;
+      if (joySwStableDown && !joySwWasPressed && (now - lastJoySwMs >= 300UL)) {
+        joySwWasPressed = true;
+        lastJoySwMs = now;
+        handleJoySwClick();
+      } else if (!joySwStableDown) {
+        joySwWasPressed = false;
+      }
+    }
+#else
     static unsigned long swLowSinceMs = 0;
     static unsigned long swHighSinceMs = 0;
     static unsigned long swFloatSinceMs = 0;
@@ -1258,7 +1534,8 @@ void loop() {
       if (swFloatSinceMs == 0) swFloatSinceMs = now;
       else if (now - swFloatSinceMs >= 45UL) {
         joy1SwSafe = false;
-        Serial.printf("[GCS-JOY] GPIO39 (JOY_SW) troi ap lung chung (%dmV) -> Tu dong khoa JOY_SW!\n", jSwMv);
+        joySwWasPressed = false;
+        Serial.printf("[GCS-JOY] GPIO%d (JOY_SW) troi ap lung chung (%dmV) -> Tu dong khoa JOY_SW!\n", JOY1_SW_PIN, jSwMv);
       }
     } else {
       swFloatSinceMs = 0;
@@ -1274,68 +1551,100 @@ void loop() {
         swToggleCntWindow++;
         if (swToggleCntWindow >= 4) {
           joy1SwSafe = false;
-          Serial.println(F("[GCS-JOY] Phat hien nhieu xung 50Hz tren GPIO39 -> Tu dong khoa JOY_SW!"));
+          joySwWasPressed = false;
+          Serial.printf("[GCS-JOY] Phat hien nhieu xung 50Hz tren GPIO%d -> Tu dong khoa JOY_SW!\n", JOY1_SW_PIN);
         } else {
           joySwWasPressed = true;
           lastJoySwMs = now;
-          if (currentPage == 6) {
-            executeGcsMenuItem(gcsMenuIdx);
-            lastUiTick = 0;
-          } else {
-            speedGear = (speedGear == GEAR_ECO) ? GEAR_CRUISE : ((speedGear == GEAR_CRUISE) ? GEAR_TURBO : GEAR_ECO);
-            Serial.printf("[GCS-JOY] Nhan JOY_SW (GPIO39): Doi cap toc do L298N -> %s (%d%%)\n",
-                          getSpeedGearText(), (int)(getSpeedGearScale() * 100));
-          }
+          handleJoySwClick();
         }
       }
-    } else if (jSwMv > 2650) {
+    } else if (jSwMv >= 2000) {
       swLowSinceMs = 0;
       if (swHighSinceMs == 0) swHighSinceMs = now;
       if (joySwWasPressed && (now - swHighSinceMs >= 35UL)) {
         joySwWasPressed = false;
       }
     }
+#endif
+  } else {
+    static unsigned long swRecoverSinceMs = 0;
+#if JOY1_SW_PIN < 34
+    bool jIdleHigh = (digitalRead(JOY1_SW_PIN) == HIGH);
+#else
+    int jRecMv = analogReadMilliVolts(JOY1_SW_PIN);
+    bool jIdleHigh = (jRecMv >= 2650);
+#endif
+    if (jIdleHigh) {
+      if (swRecoverSinceMs == 0) swRecoverSinceMs = now;
+      else if (now - swRecoverSinceMs >= 1500UL) {
+        joy1SwSafe       = true;
+        joySwWasPressed  = false;
+        swRecoverSinceMs = 0;
+        Serial.printf("[GCS-JOY] GPIO%d (JOY_SW) on dinh >=1.5s -> Tu dong mo khoa!\n", JOY1_SW_PIN);
+      }
+    } else {
+      swRecoverSinceMs = 0;
+    }
   }
 
-  // 2b. Đọc 4 nút nhấn tính năng thông minh (BTN1..BTN4 trên GPIO 0, 12, 21, 22 - Active LOW, debounce 35ms)
+#if GCS_COMPACT_4BTN_MODE
+  // 2b. Đọc 4 nút nhấn duy nhất (BTN1..BTN4 trên GPIO 32, 33, 25, 26 - Active LOW, debounce 35ms)
   static unsigned long btnLastEventMs[4] = {0, 0, 0, 0};
   static bool btnRawPrev[4] = {false, false, false, false};
   static unsigned long btnRawChangeMs[4] = {0, 0, 0, 0};
   static bool btnStableDown[4] = {false, false, false, false};
   for (uint8_t i = 0; i < 4; i++) {
-    if (!btnHwSafe[i]) continue;
     bool rawDown = (digitalRead(GCS_FEAT_BTN_PINS[i]) == LOW);
     if (rawDown != btnRawPrev[i]) {
       btnRawPrev[i] = rawDown;
       btnRawChangeMs[i] = now;
     }
+    if (btnBootStuck[i]) {
+      if (!btnRawPrev[i] && (now - btnRawChangeMs[i] >= 35UL)) {
+        btnBootStuck[i]   = false;
+        btnHwSafe[i]      = true;
+        btnStableDown[i]  = false;
+        btnWasPressed[i]  = false;
+        btnLongHandled[i] = false;
+        Serial.printf("[GCS-BTN] BTN%u (G%d) da nha HIGH -> Tu dong mo khoa!\n",
+                      (unsigned int)(i + 1), GCS_FEAT_BTN_PINS[i]);
+      }
+      continue;
+    }
+    if (!btnHwSafe[i]) continue;
     if ((now - btnRawChangeMs[i] >= 35UL) && (btnRawPrev[i] != btnStableDown[i])) {
       btnStableDown[i] = btnRawPrev[i];
       if (btnStableDown[i]) {
         btnWasPressed[i]   = true;
-        btnLongHandled[i]  = false;
         btnPressStartMs[i] = now;
+        btnLongHandled[i]  = false;
+        if (i == 3) {
+          // BTN4 (E-STOP): kich hoat ngay tren canh NHAN (PRESS) de dung khan cap tuc thi; giu >=1s van bat/tat Ne can
+          if (now - btnLastEventMs[3] >= 50UL) {
+            btnLastEventMs[3] = now;
+            queueEmergencyStopNow();
+            Serial.printf("[GCS-BTN] BTN4 (G%d) PRESS -> E-STOP KHAN CAP TUC THI!\n", BTN4_ESTOP_OBS);
+          }
+        }
       } else if (btnWasPressed[i]) {
         btnWasPressed[i] = false;
-        if (!btnLongHandled[i] && (now - btnLastEventMs[i] >= 150UL)) {
+        if (i != 3 && !btnLongHandled[i] && (now - btnLastEventMs[i] >= 50UL)) {
           btnLastEventMs[i] = now;
-          if (i == 2 && currentPage == 6) {
-            executeGcsMenuItem(gcsMenuIdx);
-            lastUiTick = 0;
-          } else {
-            triggerGcsFeatureButton(i, false);
-          }
+          triggerGcsFeatureButton(i, false);
         }
       }
     }
-    if (btnStableDown[i] && btnWasPressed[i] && !btnLongHandled[i] && (now - btnPressStartMs[i] >= 1000UL)) {
+    unsigned long holdMs = (i == 0 && currentPage == 6) ? 800UL : 1000UL;
+    if (btnStableDown[i] && btnWasPressed[i] && !btnLongHandled[i] && (now - btnPressStartMs[i] >= holdMs)) {
       btnLongHandled[i] = true;
       btnLastEventMs[i] = now;
       triggerGcsFeatureButton(i, true);
     }
   }
+#endif
 
-  // 3. Hợp nhất điều khiển mạch L298N: Joystick Analog (GPIO34/35) + Công tắc (SW1..SW6) + Web Joystick 2D
+  // 3. Hợp nhất điều khiển mạch L298N: Joystick Analog (GPIO34/35) + Web Joystick 2D (và E-STOP từ BTN4)
   int motorPWM  = 0;
   int rudderAng = 90;
   int winchCmd  = WINCH_CMD_STOP;
@@ -1343,7 +1652,8 @@ void loop() {
 
   int joyM = 0, joyR = 90, joyW = WINCH_CMD_STOP;
   bool joyActive = readHardwareJoystick(joyM, joyR, joyW);
-  if (joyActive) {
+  bool joyDriveAllowed = (currentPage != 3 && currentPage != 6 && currentPage != 7);
+  if (joyActive && joyDriveAllowed) {
     motorPWM      = joyM;
     rudderAng     = joyR;
     winchCmd      = joyW;
@@ -1351,6 +1661,7 @@ void loop() {
   }
 
   bool hwSwitchActive = false;
+#if !GCS_COMPACT_4BTN_MODE
   float gearScale = getSpeedGearScale();
   static bool swRawPrev[6] = {false, false, false, false, false, false};
   static unsigned long swRawChangeMs[6] = {0, 0, 0, 0, 0, 0};
@@ -1395,6 +1706,11 @@ void loop() {
   } else if (autoModeRequested) {
     winchCmd = WINCH_CMD_AUTO_3LVL;
   }
+#else
+  if (autoModeRequested) {
+    winchCmd = WINCH_CMD_AUTO_3LVL;
+  }
+#endif
 
   if (webOverrideExpireMs != 0 && (long)(now - webOverrideExpireMs) >= 0) {
     webOverrideExpireMs = 0;
@@ -1411,9 +1727,15 @@ void loop() {
   }
   bool webOverrideActive = (webOverrideExpireMs != 0 && (long)(now - webOverrideExpireMs) < 0);
   bool webWinchOneShotActive = false;
-  if (hwSwitchActive) {
+  if (webOverrideActive && webWinchOverride == WINCH_CMD_EMERGENCY_STOP) {
+    motorPWM              = 0;
+    rudderAng             = 90;
+    winchCmd              = WINCH_CMD_EMERGENCY_STOP;
+    activeCtrlSrc         = "STOP";
+    webWinchOneShotActive = true;
+  } else if (hwSwitchActive) {
     activeCtrlSrc = "SW";
-  } else if (!joyActive && webOverrideActive) {
+  } else if (!(joyActive && joyDriveAllowed) && webOverrideActive) {
     motorPWM      = webMotorOverride;
     rudderAng     = webRudderOverride;
     activeCtrlSrc = "WEB";
@@ -1423,10 +1745,81 @@ void loop() {
     }
   }
 
-  // Khóa an toàn động cơ & điều hướng Menu nhanh trực tiếp bằng Joystick / SW1-SW2 / SW5 trên Trang 7
-  if (currentPage == 6) {
+  // Khóa an toàn động cơ trên Trang 4 (3D Map), Trang 7 (Menu), Trang 8 (Cam AI) & tránh surge khi chuyển trang
+  if (currentPage == 3) {
+    filteredMotorPWM = 0.0f;
+    if (!webOverrideActive) {
+      motorPWM      = 0;
+      rudderAng     = 90;
+      activeCtrlSrc = "3D";
+    }
+  } else if (currentPage == 7) {
+    filteredMotorPWM = 0.0f;
+    if (joy1HardwarePresent && fabsf(joyNormX) > 0.65f) {
+      static unsigned long lastCamJoyRadarMs = 0;
+      if (now - lastCamJoyRadarMs >= 450UL) {
+        lastCamJoyRadarMs = now;
+        static const uint8_t PWM_STEPS[5] = {0, 110, 180, 225, 255};
+        int curIdx = 2;
+        for (int s = 0; s < 5; s++) {
+          if (gcsLidarPwmReq <= PWM_STEPS[s]) { curIdx = s; break; }
+        }
+        if (joyNormX > 0.65f && curIdx < 4) curIdx++;
+        else if (joyNormX < -0.65f && curIdx > 0) curIdx--;
+        if (PWM_STEPS[curIdx] != gcsLidarPwmReq) {
+          gcsLidarPwmReq = PWM_STEPS[curIdx];
+          char c[28];
+          snprintf(c, sizeof(c), "CMD:%u,90,%d", (unsigned int)gcsLidarPwmReq, (int)WINCH_CMD_LIDAR_PWM);
+          queueSpecialCmd(c);
+          char rMsg[32];
+          snprintf(rMsg, sizeof(rMsg), "RADA PWM: %u (%d%%)", (unsigned int)gcsLidarPwmReq, (int)((gcsLidarPwmReq * 100) / 255));
+          showGcsToast(rMsg, gcsLidarPwmReq == 0 ? C_CORAL : C_AQUA);
+          lastUiTick = 0;
+        }
+      }
+    }
+    if (joy1HardwarePresent && fabsf(joyNormY) > 0.65f) {
+      static unsigned long lastCamJoyYMs = 0;
+      if (now - lastCamJoyYMs >= 650UL) {
+        lastCamJoyYMs = now;
+        if (joyNormY > 0.65f) {
+          bool nextUw = false;
+          portENTER_CRITICAL(&gcsDataMux);
+          gcsCamUnderwater = !gcsCamUnderwater;
+          nextUw           = gcsCamUnderwater;
+          reqCamCtrlVal    = nextUw ? 1 : 0;
+          reqCamCtrlVar    = 3;
+          portEXIT_CRITICAL(&gcsDataMux);
+          showGcsToast(nextUw ? "CAM: CHE DO DUOI NUOC" : "CAM: CHE DO MAT NUOC",
+                       nextUw ? C_AQUA : C_MINT);
+        } else {
+          bool nextAf = false;
+          portENTER_CRITICAL(&gcsDataMux);
+          gcsCamAutoFlash = !gcsCamAutoFlash;
+          nextAf          = gcsCamAutoFlash;
+          reqCamCtrlVal   = nextAf ? 1 : 0;
+          reqCamCtrlVar   = 2;
+          portEXIT_CRITICAL(&gcsDataMux);
+          showGcsToast(nextAf ? "CAM: AUTO FLASH ON" : "CAM: AUTO FLASH OFF",
+                       nextAf ? C_AMBER : C_SLATE);
+        }
+        lastUiTick = 0;
+      }
+    }
+    if (!webOverrideActive) {
+      motorPWM      = 0;
+      rudderAng     = 90;
+      activeCtrlSrc = "CAM";
+    }
+  } else if (currentPage == 6) {
+    filteredMotorPWM = 0.0f;
+#if !GCS_COMPACT_4BTN_MODE
     bool navUp   = (joy1HardwarePresent && joyNormY > 0.38f) || swFwd;
     bool navDown = (joy1HardwarePresent && joyNormY < -0.38f) || swRev;
+#else
+    bool navUp   = (joy1HardwarePresent && joyNormY > 0.38f);
+    bool navDown = (joy1HardwarePresent && joyNormY < -0.38f);
+#endif
     if ((navUp || navDown) && (now - lastMenuNavMs >= 220UL)) {
       lastMenuNavMs = now;
       if (navUp) gcsMenuIdx = (gcsMenuIdx + GCS_MENU_COUNT - 1) % GCS_MENU_COUNT;
@@ -1435,15 +1828,17 @@ void loop() {
       if (gcsMenuIdx >= gcsMenuScroll + 7) gcsMenuScroll = gcsMenuIdx - 6;
       lastUiTick = 0;
     }
+#if !GCS_COMPACT_4BTN_MODE
     if (swWinchDn && (now - lastMenuExecMs >= 350UL)) {
       lastMenuExecMs = now;
       executeGcsMenuItem(gcsMenuIdx);
       lastUiTick = 0;
     }
+#endif
     if (!webOverrideActive) {
       motorPWM      = 0;
       rudderAng     = 90;
-      winchCmd      = WINCH_CMD_STOP;
+      winchCmd      = autoModeRequested ? WINCH_CMD_AUTO_3LVL : WINCH_CMD_STOP;
       activeCtrlSrc = "MENU";
     }
   }
@@ -1470,14 +1865,18 @@ void loop() {
         spCmd[4 + nParsed] == '\0' && cmdW == WINCH_CMD_LORA_PROFILE) {
       uint8_t nextProf = (uint8_t)constrain(cmdM, 0, 4);
       if (!gcsLoraRevertActive) gcsPrevLoraProfile = gcsLoraProfile;
-      delay(15);
-      setGcsLoraProfile(nextProf);
-      pendingGcsLoraProfileSwitch = -1;
-      if (gcsPrevLoraProfile != gcsLoraProfile) {
-        gcsLoraRevertActive = true;
-        gcsLoraSwitchAtMs   = millis();
+      if (isGcsLoRaTxActive()) {
+        pendingDeferredLoraProfile = (int8_t)nextProf;
       } else {
-        gcsLoraRevertActive = false;
+        delay(15);
+        setGcsLoraProfile(nextProf);
+        pendingGcsLoraProfileSwitch = -1;
+        if (gcsPrevLoraProfile != gcsLoraProfile) {
+          gcsLoraRevertActive = true;
+          gcsLoraSwitchAtMs   = millis();
+        } else {
+          gcsLoraRevertActive = false;
+        }
       }
     }
   };
@@ -1507,11 +1906,12 @@ void loop() {
     } else if (controlChanged || webWinchOneShotActive || (now - lastWifiTxToBuoyMs >= 50UL)) {
       int thrPct = (motorPWM * 100) / 255;
       int strPct = ((rudderAng - 90) * 100) / 45;
-      char joyBuf[48];
-      int jLen = snprintf(joyBuf, sizeof(joyBuf), "JOY:%d,%d,%d", thrPct, strPct, winchCmd);
-      if (jLen > 0) {
+      char joyBuf[80];
+      int jLen = snprintf(joyBuf, sizeof(joyBuf) - 24, "JOY:%d,%d,%d", thrPct, strPct, winchCmd);
+      if (jLen > 0 && jLen < (int)sizeof(joyBuf) - 24 &&
+          chemSignRfPacket(joyBuf, sizeof(joyBuf), nextGcsWireSeq())) {
         gcsUdp.beginPacket(buoyWifiIp, buoyWifiPort);
-        gcsUdp.write((const uint8_t*)joyBuf, (size_t)jLen);
+        gcsUdp.write((const uint8_t*)joyBuf, strlen(joyBuf));
         if (gcsUdp.endPacket() == 1) {
           gcsWifiTxCount++;
           txCmdCount++;
@@ -1538,13 +1938,10 @@ void loop() {
   if ((!wifiPrimaryTx && pendingTdmaReply && (long)(now - tdmaReplyAtMs) >= 0) ||
       (hasUrgentTx && (now - lastTxTick >= urgentGapMs)) ||
       (now - lastTxTick >= idleGapMs)) {
-    if (loraHardwareOk && gcsLoraReady) {
+    if (loraHardwareOk && gcsLoraReady && !isGcsLoRaTxActive()) {
       deselectTFT();
       selectLoRa();
       if ((sx1278ReadRegGCS(0x12) & 0x40) == 0) {
-        pendingTdmaReply = false;
-        lastTxTick       = now;
-
         if (pendingSpecialCmd[0] != '\0') {
           char spCmd[104];
           copyStringSafe(spCmd, sizeof(spCmd), pendingSpecialCmd);
@@ -1553,12 +1950,14 @@ void loop() {
           bool signedOk = (spLen > 0 && spLen < (int)sizeof(spPkt) - 24 && chemSignRfPacket(spPkt, sizeof(spPkt), nextGcsWireSeq()));
           bool sentOk = signedOk && sendGcsLoRaPacketSafe(spPkt);
           if (sentOk) {
+            pendingTdmaReply = false;
+            lastTxTick       = now;
             txCmdCount++;
             lastSpecialCmdMs = now;
             spCmdRetryCnt = 0;
             Serial.printf("[GCS-TX-SPECIAL] %s\n", spPkt);
 
-            // Đồng bộ chuyển hồ sơ LoRa 2 chiều: khớp chính xác CMD:<p>,90,37 và chỉ đổi khi TX thành công
+            // Đồng bộ chuyển hồ sơ LoRa 2 chiều: khớp chính xác CMD:<p>,90,37 và chỉ đổi sau khi TX_DONE
             syncLocalLoraProfileIfCmd37(spCmd);
 
             pendingSpecialCmd[0] = '\0';
@@ -1566,7 +1965,9 @@ void loop() {
               copyStringSafe(pendingSpecialCmd, sizeof(pendingSpecialCmd), specialCmdQ[specialCmdHead]);
               specialCmdHead = (uint8_t)((specialCmdHead + 1) % SPECIAL_CMD_Q_LEN);
             }
-          } else {
+          } else if (!signedOk || !isGcsLoraLbtDeferring()) {
+            pendingTdmaReply = false;
+            lastTxTick       = now;
             spCmdRetryCnt++;
             if (!signedOk || spCmdRetryCnt >= 3) {
               Serial.printf("[GCS-TX-SPECIAL] Huy lenh sau %u lan thu TX: %s\n", (unsigned)spCmdRetryCnt, spCmd);
@@ -1590,12 +1991,18 @@ void loop() {
           bool signedOk = (cLen > 0 && cLen < (int)sizeof(cbatPkt) - 24 && chemSignRfPacket(cbatPkt, sizeof(cbatPkt), nextGcsWireSeq()));
           bool sentOk = signedOk && sendGcsLoRaPacketSafe(cbatPkt);
           if (sentOk) {
+            pendingTdmaReply = false;
+            lastTxTick       = now;
             txCmdCount++;
             pendingCalibBatToBuoy = false;
             cbatRetryCnt = 0;
-          } else if (!signedOk || ++cbatRetryCnt >= 3) {
-            pendingCalibBatToBuoy = false;
-            cbatRetryCnt = 0;
+          } else if (!signedOk || !isGcsLoraLbtDeferring()) {
+            pendingTdmaReply = false;
+            lastTxTick       = now;
+            if (!signedOk || ++cbatRetryCnt >= 3) {
+              pendingCalibBatToBuoy = false;
+              cbatRetryCnt = 0;
+            }
           }
         } else if (pendingSyncUrlToBuoy) {
           char gsUrlTmp[180];
@@ -1611,20 +2018,28 @@ void loop() {
           }
           bool sentOk = signedOk && sendGcsLoRaPacketSafe(gurlPkt);
           if (sentOk) {
+            pendingTdmaReply = false;
+            lastTxTick       = now;
             txCmdCount++;
             pendingSyncUrlToBuoy = false;
             gurlRetryCnt = 0;
-          } else if (!signedOk || ++gurlRetryCnt >= 3) {
-            pendingSyncUrlToBuoy = false;
-            gurlRetryCnt = 0;
+          } else if (!signedOk || !isGcsLoraLbtDeferring()) {
+            pendingTdmaReply = false;
+            lastTxTick       = now;
+            if (!signedOk || ++gurlRetryCnt >= 3) {
+              pendingSyncUrlToBuoy = false;
+              gurlRetryCnt = 0;
+            }
           }
         } else if (now - lastSpecialCmdMs >= specialGuardMs) {
           char cmdPkt[72];
           int len = snprintf(cmdPkt, sizeof(cmdPkt) - 24, "CMD:%d,%d,%d", motorPWM, rudderAng, winchCmd);
-          bool sentOk = (len > 0 && len < (int)sizeof(cmdPkt) - 24 &&
-                         chemSignRfPacket(cmdPkt, sizeof(cmdPkt), nextGcsWireSeq()) &&
-                         sendGcsLoRaPacketSafe(cmdPkt));
+          bool signedOk = (len > 0 && len < (int)sizeof(cmdPkt) - 24 &&
+                           chemSignRfPacket(cmdPkt, sizeof(cmdPkt), nextGcsWireSeq()));
+          bool sentOk = signedOk && sendGcsLoRaPacketSafe(cmdPkt);
           if (sentOk) {
+            pendingTdmaReply = false;
+            lastTxTick       = now;
             txCmdCount++;
             prevMotorPWM  = motorPWM;
             prevRudderAng = rudderAng;
@@ -1634,11 +2049,15 @@ void loop() {
               lastTrackedWebWinch = 0;
               webWinchRetryCnt    = 0;
             }
-          } else if (webWinchOneShotActive && winchCmd == webWinchOverride) {
-            if (++webWinchRetryCnt >= 3) {
-              webWinchOverride    = 0;
-              lastTrackedWebWinch = 0;
-              webWinchRetryCnt    = 0;
+          } else if (!signedOk || !isGcsLoraLbtDeferring()) {
+            pendingTdmaReply = false;
+            lastTxTick       = now;
+            if (webWinchOneShotActive && winchCmd == webWinchOverride) {
+              if (++webWinchRetryCnt >= 3) {
+                webWinchOverride    = 0;
+                lastTrackedWebWinch = 0;
+                webWinchRetryCnt    = 0;
+              }
             }
           }
         }
@@ -1668,6 +2087,57 @@ void loop() {
   if (now - lastVspiBenchMs >= 15000UL) {
     lastVspiBenchMs = now;
     printGcsVspiBench();
+  }
+
+  static unsigned long lastGcsDiagMs = 0;
+  if (now - lastGcsDiagMs >= 3000UL) {
+    lastGcsDiagMs = now;
+    const char* tierStr = getActiveLinkTierName((uint8_t)gcsActiveLinkTier);
+    Serial.printf("[GCS-DIAG] page=%d gear=%d auto=%d obs=%d rth=%d anc=%d fl=%d adr=%d prof=%u bin=%d trb=%d tft_ms=%lu tft_max=%lu lora_us=%lu rx=%lu drop=%lu rec=%lu lbt=%lu heap=%lu mheap=%lu maxblk=%lu temp=%.1f tri=%u tier=%s ho=%lu caf=%d cuw=%d midx=%d lpwm=%u eco=%d lrdy=%d brx=%lu\n",
+                  currentPage, (int)speedGear, autoModeRequested ? 1 : 0,
+                  gcsObsAvoidRequested ? 1 : 0, uReturnHomeActive ? 1 : 0,
+                  uVirtualAnchorActive ? 1 : 0, gcsCamFlashOn ? 1 : 0,
+                  gcsLoraAdrEnabled ? 1 : 0, (unsigned)gcsLoraProfile, (int)gcsBinTeleModeReq,
+                  gcsSim4gTurboRequested ? 1 : 0,
+                  (unsigned long)gcsTftDrawLastMs, (unsigned long)gcsTftDrawMaxMs,
+                  (unsigned long)gcsLoraPollMaxUs, (unsigned long)rxPacketCount,
+                  (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt,
+                  (unsigned long)loraLbtDeferCnt, (unsigned long)ESP.getFreeHeap(),
+                  (unsigned long)esp_get_minimum_free_heap_size(),
+                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                  uGcsChipTemp, (unsigned)gcsTriLinkMode, tierStr,
+                  (unsigned long)gcsHandoverCount, gcsCamAutoFlash ? 1 : 0,
+                  gcsCamUnderwater ? 1 : 0, gcsMenuIdx, (unsigned)gcsLidarPwmReq,
+                  gcsSolarEcoRequested ? 1 : 0, gcsLoraReady ? 1 : 0,
+                  (unsigned long)gcsBinRxCount);
+  }
+
+  // 4b. Day goi CAM_AI co CRC-8 ra cong USB Serial (<= 1Hz) cho may chu Python PC khi co khung hinh moi
+  {
+    static unsigned long lastCamAiEmitRxMs = 0;
+    static unsigned long lastCamAiEmitMs   = 0;
+    bool camValidSnap = false;
+    unsigned long camRxSnap = 0;
+    CamTftFrameHdr camHdrSnap;
+    portENTER_CRITICAL(&gcsDataMux);
+    camValidSnap = gcsCamFrameValid;
+    camRxSnap    = gcsCamLastRxMs;
+    camHdrSnap   = gcsCamHdr;
+    portEXIT_CRITICAL(&gcsDataMux);
+    if (camValidSnap && camRxSnap > 0 && camRxSnap != lastCamAiEmitRxMs && (now - lastCamAiEmitMs >= 1000UL)) {
+      lastCamAiEmitRxMs = camRxSnap;
+      lastCamAiEmitMs   = now;
+      char camLine[72];
+      int nLen = snprintf(camLine, sizeof(camLine) - 6, "CAM_AI:%u,%u,%u,%u,%u,%u,%u",
+                          (unsigned)camHdrSnap.aiClass, (unsigned)camHdrSnap.algaePct,
+                          (unsigned)camHdrSnap.mudPct, (unsigned)camHdrSnap.oilPct,
+                          (unsigned)camHdrSnap.debrisPct, (unsigned)camHdrSnap.brightPct,
+                          (unsigned)camHdrSnap.flags);
+      if (nLen > 0 && nLen < (int)sizeof(camLine) - 6) {
+        uint8_t c8 = calcKeyedCRC8(camLine, (size_t)nLen);
+        Serial.printf("%s*%02X\n", camLine, (unsigned)c8);
+      }
+    }
   }
 
   // 5. Cập nhật TFT theo ngưỡng nhiệt độ chip nội (350ms chuẩn / 600ms >=62°C / 1000ms >=70°C)

@@ -13,6 +13,7 @@ import math
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 if sys.platform == "win32":
@@ -52,7 +53,9 @@ FREE_MODELS = {
 def _find_installed_ollama_model():
     """Tìm mô hình Ollama đầu tiên đang có sẵn trên máy nếu model mặc định chưa tải."""
     try:
-        tags_url = _get_ollama_url().rsplit("/api/", 1)[0] + "/api/tags"
+        parts = urllib.parse.urlsplit(_get_ollama_url())
+        base_path = parts.path.rsplit("/api/", 1)[0] if "/api/" in parts.path else parts.path.rstrip("/")
+        tags_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, f"{base_path}/api/tags", "", ""))
         with urllib.request.urlopen(tags_url, timeout=4) as resp:
             info = json.loads(resp.read().decode("utf-8"))
             models = info.get("models") or []
@@ -123,7 +126,10 @@ def chat_openrouter(prompt: str, model: str = "google/gemma-4-31b-it:free", api_
             msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
             if not isinstance(msg, dict):
                 msg = {}
-            return (msg.get("content") or "").strip()
+            content = (msg.get("content") or "").strip()
+            if not content:
+                return "[Lỗi OpenRouter]: Phản hồi rỗng từ mô hình."
+            return content
     except Exception as e:
         return f"[Lỗi OpenRouter]: {e}"
 

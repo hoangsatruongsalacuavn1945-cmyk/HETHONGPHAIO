@@ -269,8 +269,23 @@
       <a href="/" class="glass-button text-xs px-2.5 py-1 rounded-lg text-cyan-300 font-bold border border-cyan-400/80 bg-cyan-950/60 flex items-center gap-1 shadow-sm hover:border-cyan-300 transition" title="Mở Dashboard Giám Sát">
         <span>📊</span><span>Dashboard</span>
       </a>
+      <a href="/cockpit" class="glass-button text-xs px-2.5 py-1 rounded-lg text-sky-200 font-bold border border-sky-400/70 bg-sky-950/60 flex items-center gap-1 shadow-sm hover:border-sky-300 transition" title="Mở Buồng Lái USV Cockpit">
+        <span>🛸</span><span>Cockpit</span>
+      </a>
       <a href="/map" class="glass-button text-xs px-2.5 py-1 rounded-lg text-emerald-300 font-bold border border-emerald-400/80 bg-emerald-950/60 flex items-center gap-1 shadow-sm hover:border-emerald-300 transition" title="Mở Bản Đồ Vệ Tinh Google Maps HD">
         <span>🛰️</span><span>Google Vệ Tinh HD</span>
+      </a>
+      <a href="/lidar3d" class="glass-button text-xs px-2.5 py-1 rounded-lg text-cyan-200 font-bold border border-cyan-400/70 bg-cyan-950/70 flex items-center gap-1 shadow-sm hover:border-cyan-300 transition" title="Mở Bản Đồ 3D LiDAR &amp; Ô Nhiễm Nước Khu Vực">
+        <span>📡</span><span>LiDAR &amp; Ô nhiễm 3D</span>
+      </a>
+      <a href="/model3d" class="glass-button text-xs px-2.5 py-1 rounded-lg text-teal-200 border border-teal-500/60 flex items-center gap-1 shadow-sm hover:border-teal-300 transition" title="Mở Mô Hình 3D USV &amp; Trạm Bờ">
+        <span>⛵</span><span>3D Model</span>
+      </a>
+      <a href="/lcd" class="glass-button text-xs px-2.5 py-1 rounded-lg text-amber-200 border border-amber-500/60 flex items-center gap-1 shadow-sm hover:border-amber-300 transition" title="Mở Trình Mô Phỏng &amp; So Sánh Màn Hình LCD 8 Trang">
+        <span>📺</span><span>LCD 8 Trang</span>
+      </a>
+      <a href="/diag" class="glass-button text-xs px-2.5 py-1 rounded-lg text-indigo-200 border border-indigo-500/60 flex items-center gap-1 shadow-sm hover:border-indigo-300 transition" title="Mở Trang Chẩn Đoán Kỹ Thuật Sâu (/diag)">
+        <span>🩺</span><span>Diag 16 LK</span>
       </a>
       <a href="/console" class="glass-button text-xs px-2.5 py-1 rounded-lg text-sky-300 border border-sky-500/50 flex items-center gap-1" title="Mở Telemetry Console">
         <span>🖥️</span><span>Console</span>
@@ -282,7 +297,7 @@
         <span>📑</span><span>Google Sheets</span>
       </a>
       <button onclick="openHardwareModal()" class="glass-button text-xs px-2.5 py-1 rounded-lg text-cyan-300 border border-cyan-600/50 flex items-center gap-1">
-        <span>🛠️</span><span>Chẩn đoán (14)</span>
+        <span>🛠️</span><span>Chẩn đoán (16)</span>
       </button>
       <button onclick="window.OmniVisionAI && window.OmniVisionAI.openModal()" class="glass-button text-xs px-2.5 py-1 rounded-lg text-rose-300 border border-rose-500/60 bg-rose-950/50 flex items-center gap-1 font-bold" title="Camera ESP32-CAM & AI 4 Miền / Cứu Hộ / Dưới Nước">
         <span>📷</span><span>CAM AI</span>
@@ -525,7 +540,7 @@
     <div class="grid grid-cols-2 gap-1.5 pt-1">
       <button onclick="triggerBuoyAction('auto')" class="glass-button text-xs py-1.5 rounded-lg font-semibold text-cyan-300">ĐO 3 TẦNG</button>
       <button onclick="triggerBuoyAction('winch_home')" class="glass-button text-xs py-1.5 rounded-lg font-semibold text-amber-300">THU TỜI 0m</button>
-      <button onclick="triggerBuoyAction('anchor_toggle')" id="btnAnchorAct" class="glass-button text-xs py-1.5 rounded-lg font-semibold text-sky-300">NEO ẢO: BẬT</button>
+      <button onclick="triggerBuoyAction('anchor_toggle')" id="btnAnchorAct" class="glass-button text-xs py-1.5 rounded-lg font-semibold text-sky-300">NEO ẢO: TẮT</button>
       <button onclick="triggerBuoyAction('goto_home')" class="glass-button text-xs py-1.5 rounded-lg font-semibold text-emerald-300">VỀ HOME GPS</button>
       <button onclick="triggerBuoyAction('clean')" class="glass-button text-xs py-1.5 rounded-lg font-semibold text-purple-300">SỤC RỬA ĐẦU DÒ</button>
       <button onclick="triggerBuoyAction('sample')" class="glass-button text-xs py-1.5 rounded-lg font-semibold text-emerald-300">LẤY MẪU NƯỚC</button>
@@ -553,7 +568,7 @@
     <!-- Breakthrough Features: Chẩn đoán linh kiện thực & AI Co-Pilot Advisor -->
     <div class="pt-2 border-t border-slate-700/60 space-y-2">
       <button onclick="openHardwareModal()" class="w-full glass-button text-xs py-1.5 rounded-lg font-semibold text-cyan-300 flex items-center justify-center gap-1.5">
-        🛠️ CHẨN ĐOÁN 14 LINH KIỆN &amp; CÔNG TẮC
+        🛠️ CHẨN ĐOÁN 16 LINH KIỆN &amp; CÔNG TẮC
       </button>
       <div class="p-2.5 rounded-xl bg-cyan-950/40 border border-cyan-500/40 text-xs">
         <div class="flex items-center justify-between mb-1">
@@ -638,9 +653,11 @@
       "DS18B20", "pH (PH-4502C)", "TDS", "Độ đục (NTU)",
       "Dòng điện (ACS712)", "Pin 1S-4S", "MPU6050", "La bàn (GY271)",
       "LoRa Ra-02", "SIM 4G (A7680C)", "GPS (NEO-6M)",
-      "Sonar (3x HC-SR04/ToF)", "Solar MPPT (INA219)", "Tăng áp Boost (INA219)"
+      "Sonar (3x HC-SR04/ToF)", "Solar MPPT (INA219)", "Tăng áp Boost (INA219)",
+      "DHT11", "LiDAR 360°"
     ];
 
+    let layoutResizeObserver = null;
     function syncLayoutOffsets() {
       const hdr = document.getElementById('mainHeader');
       const ftr = document.getElementById('mainFooter');
@@ -651,11 +668,11 @@
     window.addEventListener('DOMContentLoaded', () => {
       syncLayoutOffsets();
       if (typeof ResizeObserver !== 'undefined') {
-        const ro = new ResizeObserver(syncLayoutOffsets);
+        layoutResizeObserver = new ResizeObserver(syncLayoutOffsets);
         const hdr = document.getElementById('mainHeader');
         const ftr = document.getElementById('mainFooter');
-        if (hdr) ro.observe(hdr);
-        if (ftr) ro.observe(ftr);
+        if (hdr) layoutResizeObserver.observe(hdr);
+        if (ftr) layoutResizeObserver.observe(ftr);
       }
     });
 
@@ -681,13 +698,16 @@
 
     // Dữ liệu đo tức thời (Live Telemetry) — Khởi tạo hasTelemetry = false cho tới khi nhận gói thật
     let hasTelemetry = false;
-    let liveData = {
-      seq: 0, ph: 0.0, tds: 0, ec: 0, ntu: 0, temp: 0.0, do: 0.0, wqi: null,
-      bat: 0.0, batpct: 0, amp: 0.0, depth: 0.0, roll: 0.0, pitch: 0.0, hdg: 0,
-      mot_l: 0, mot_r: 0, rudder: 90, spd: 0.0, tgthdg: 0.0,
-      lat: 0.0, lng: 0.0, rssi: null, snr: null, hwm: 0, adf: 0, ct1: 0, ct2: 0,
-      port: 'AUTO', posX: 0.0, posZ: 0.0, gpsFix: false, online: false, stale: true, ts: ''
-    };
+    function createEmptyLiveData() {
+      return {
+        seq: 0, ph: 0.0, tds: 0, ec: 0, ntu: 0, temp: 0.0, do: 0.0, wqi: null,
+        bat: 0.0, batpct: 0, amp: 0.0, depth: 0.0, roll: 0.0, pitch: 0.0, hdg: 0,
+        mot_l: 0, mot_r: 0, rudder: 90, spd: 0.0, tgthdg: 0.0,
+        lat: 0.0, lng: 0.0, rssi: null, snr: null, hwm: 0, adf: 0, ct1: 0, ct2: 0,
+        port: 'AUTO', posX: 0.0, posZ: 0.0, gpsFix: false, online: false, stale: true, is_demo: false, ts: ''
+      };
+    }
+    let liveData = createEmptyLiveData();
 
     // --- BƯỚC A: THUẬT TOÁN QUY ĐỔI GPS THỰC TẾ SANG METERS 3D ---
     let homeAnchorGps = null;
@@ -709,7 +729,7 @@
     // Mảng lưu vết lộ trình khảo sát đo 3 tầng thực tế
     let realSurveyTrail = [];
     function recordCurrentWaterColumn() {
-      if (!liveData.gpsFix || liveData.seq === 0) return;
+      if (!isLiveMode || liveData.is_demo || !liveData.gpsFix || liveData.seq === 0) return;
       if (realSurveyTrail.length > 0) {
         const last = realSurveyTrail[realSurveyTrail.length - 1];
         if (Math.hypot(liveData.posX - last.x, liveData.posZ - last.z) < 0.8) return;
@@ -1258,15 +1278,47 @@
       lastTimeMs: 0
     };
 
-    function buildBuoyMesh(depth) {
-      let buoyVertices = [], buoyNormals = [], buoyColors = [], buoyIndices = [];
+    let lastBuoyBuildState = null;
 
+    function buildBuoyMesh(depth) {
       const bx = liveData.posX || 0.0;
       const bz = liveData.posZ || 0.0;
       const clampedDepth = Math.max(0.0, Math.min(2.4, Number(depth) || 0.0));
-      const rollRad  = (buoyAnim.roll  || 0.0) * Math.PI / 180.0;
-      const pitchRad = (buoyAnim.pitch || 0.0) * Math.PI / 180.0;
-      const yawRad   = ((liveData.hdg  || 0.0) - 90.0) * Math.PI / 180.0;
+      const rollVal  = buoyAnim.roll  || 0.0;
+      const pitchVal = buoyAnim.pitch || 0.0;
+      const hdgVal   = liveData.hdg   || 0.0;
+      const propL = buoyAnim.propAngleL || 0.0;
+      const propR = buoyAnim.propAngleR || 0.0;
+      const rudVal = buoyAnim.rudderDeg || 0.0;
+      const drumVal = buoyAnim.winchDrumAngle || 0.0;
+      const rawParamVal = (!hasTelemetry && isLiveMode) ? 0 : (liveData[currentParam] ?? 0);
+      const paramVal = Number.isFinite(Number(rawParamVal)) ? Number(rawParamVal) : 0;
+      if (buoyMesh && lastBuoyBuildState &&
+          lastBuoyBuildState.param === currentParam &&
+          Math.abs(lastBuoyBuildState.paramVal - paramVal) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.bx - bx) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.bz - bz) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.depth - clampedDepth) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.roll - rollVal) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.pitch - pitchVal) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.hdg - hdgVal) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.propL - propL) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.propR - propR) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.rud - rudVal) < 1e-4 &&
+          Math.abs(lastBuoyBuildState.drum - drumVal) < 1e-4) {
+        return;
+      }
+      lastBuoyBuildState = {
+        param: currentParam, paramVal, bx, bz, depth: clampedDepth,
+        roll: rollVal, pitch: pitchVal, hdg: hdgVal,
+        propL, propR, rud: rudVal, drum: drumVal
+      };
+
+      let buoyVertices = [], buoyNormals = [], buoyColors = [], buoyIndices = [];
+
+      const rollRad  = rollVal  * Math.PI / 180.0;
+      const pitchRad = pitchVal * Math.PI / 180.0;
+      const yawRad   = (hdgVal - 90.0) * Math.PI / 180.0;
 
       const cR = Math.cos(rollRad),  sR = Math.sin(rollRad);
       const cP = Math.cos(pitchRad), sP = Math.sin(pitchRad);
@@ -1369,7 +1421,7 @@
       addBox(spoolWorld[0], probeDepthZ / 2, spoolWorld[2], 0.035, Math.abs(probeDepthZ), 0.035, 1.0, 0.92, 0.2, false);
 
       // 3. Lồng cảm biến đa tầng (Sensor Cage phát sáng theo chất lượng nước)
-      let cageCol = getColorForValue(currentParam, liveData[currentParam] || 86);
+      let cageCol = getColorForValue(currentParam, (!hasTelemetry && isLiveMode) ? 0 : (liveData[currentParam] ?? 0));
       addBox(spoolWorld[0], probeDepthZ - 0.16, spoolWorld[2], 0.42, 0.32, 0.42, cageCol[0], cageCol[1], cageCol[2], false);
       addBox(spoolWorld[0], probeDepthZ - 0.16, spoolWorld[2], 0.50, 0.05, 0.50, 0.92, 0.96, 1.0, false);
 
@@ -1479,9 +1531,18 @@
     }
 
     let lastRenderMs = 0;
-    let isTabHidden = false;
+    let isTabHidden = Boolean(document.hidden);
     document.addEventListener('visibilitychange', () => {
-      isTabHidden = document.hidden;
+      isTabHidden = Boolean(document.hidden);
+      if (isTabHidden) {
+        if (webglRafId) {
+          cancelAnimationFrame(webglRafId);
+          webglRafId = 0;
+        }
+      } else if (webglReady && gl && !gl.isContextLost() && !webglRafId) {
+        buoyAnim.lastTimeMs = performance.now();
+        webglRafId = requestAnimationFrame(render);
+      }
     });
 
     function renderFrame(nowMs) {
@@ -1573,12 +1634,8 @@
     }
 
     function render(nowMs) {
-      if (!webglReady || !gl || gl.isContextLost()) {
+      if (!webglReady || !gl || gl.isContextLost() || isTabHidden) {
         webglRafId = 0;
-        return;
-      }
-      if (isTabHidden && (nowMs - lastRenderMs < 200)) {
-        webglRafId = requestAnimationFrame(render);
         return;
       }
       try {
@@ -1586,7 +1643,11 @@
       } catch (err) {
         console.warn("WebGL render error:", err);
       }
-      webglRafId = requestAnimationFrame(render);
+      if (!isTabHidden) {
+        webglRafId = requestAnimationFrame(render);
+      } else {
+        webglRafId = 0;
+      }
     }
 
     canvas.addEventListener('webglcontextlost', (e) => {
@@ -1598,17 +1659,36 @@
       }
     }, false);
 
-    canvas.addEventListener('webglcontextrestored', () => {
+    function disposeWebGlResources() {
+      const meshes = [bedMesh, surfMesh, sliceMesh, columnsMesh, buoyMesh, gridMesh];
+      if (gl && !gl.isContextLost()) {
+        meshes.forEach(m => {
+          if (!m) return;
+          if (m.vbo) gl.deleteBuffer(m.vbo);
+          if (m.nbo) gl.deleteBuffer(m.nbo);
+          if (m.cbo) gl.deleteBuffer(m.cbo);
+          if (m.ibo) gl.deleteBuffer(m.ibo);
+        });
+        if (program) gl.deleteProgram(program);
+      }
       bedMesh = null; surfMesh = null; sliceMesh = null; columnsMesh = null; buoyMesh = null; gridMesh = null;
+      program = null;
+      lastBuoyBuildState = null;
+    }
+
+    canvas.addEventListener('webglcontextrestored', () => {
+      disposeWebGlResources();
       webglReady = initWebGlPipeline();
       if (webglReady) {
         buildBedMesh();
         rebuildAllDynamicMeshes();
-        webglRafId = requestAnimationFrame(render);
+        if (!isTabHidden && !webglRafId) {
+          webglRafId = requestAnimationFrame(render);
+        }
       }
     }, false);
 
-    if (webglReady) {
+    if (webglReady && !isTabHidden) {
       webglRafId = requestAnimationFrame(render);
     }
 
@@ -1627,14 +1707,15 @@
       pointerDownY = e.clientY;
     });
 
-    window.addEventListener('mouseup', () => {
+    const onWindowMouseUp = () => {
       isDragging = false;
       isPanning = false;
-    });
+    };
+    window.addEventListener('mouseup', onWindowMouseUp);
 
     canvas.addEventListener('contextmenu', e => e.preventDefault());
 
-    window.addEventListener('mousemove', (e) => {
+    const onWindowMouseMove = (e) => {
       let dx = e.clientX - lastMouseX;
       let dy = e.clientY - lastMouseY;
       lastMouseX = e.clientX;
@@ -1648,7 +1729,8 @@
         camera.target[0] -= dx * 0.03;
         camera.target[2] -= dy * 0.03;
       }
-    });
+    };
+    window.addEventListener('mousemove', onWindowMouseMove);
 
     canvas.addEventListener('wheel', (e) => {
       camera.radius = Math.max(4.5, Math.min(65.0, camera.radius + e.deltaY * 0.025));
@@ -1680,7 +1762,8 @@
         touchDist = dist;
       }
     }, { passive: false });
-    window.addEventListener('touchend', () => isDragging = false);
+    const onWindowTouchEnd = () => { isDragging = false; };
+    window.addEventListener('touchend', onWindowTouchEnd);
 
     // --- 7. TƯƠNG TÁC GIAO DIỆN & CHỌN THÔNG SỐ (UI CONTROLS) ---
     function rebuildAllDynamicMeshes() {
@@ -1802,12 +1885,16 @@
 
     function toggleSource() {
       isLiveMode = !isLiveMode;
+      hasTelemetry = false;
+      initialEmptyBuilt = false;
+      liveData = createEmptyLiveData();
+      lastBuoyBuildState = null;
       const badge = document.getElementById('connBadge');
       const btn = document.getElementById('btnSource');
       const demoBanner = document.getElementById('demoBanner');
       if (isLiveMode) {
         badge.className = "text-xs px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-700/60 font-mono";
-        badge.innerText = hasTelemetry ? "LIVE LoRa GCS" : "CHỜ DỮ LIỆU...";
+        badge.innerText = "CHỜ DỮ LIỆU...";
         btn.innerText = "Nguồn: Phao Thật";
         if (demoBanner) demoBanner.classList.add('hidden');
       } else {
@@ -1816,6 +1903,8 @@
         btn.innerText = "Nguồn: Mô Phỏng";
         if (demoBanner) demoBanner.classList.remove('hidden');
       }
+      resetHudDisplay();
+      updateHUD();
       rebuildAllDynamicMeshes();
     }
 
@@ -1939,14 +2028,27 @@
           : (raw && window.UsvCore && typeof window.UsvCore.normalizeTelemetry === 'function' && raw.stale === undefined)
             ? window.UsvCore.normalizeTelemetry(raw)
             : raw;
-        if (d && (numOr(d.seq, 0) > 0 || numOr(d.bat, 0) > 0.5 || numOr(d.temp, 0) > 0.5)) {
+        if (d && (numOr(d.seq, 0) > 0 || numOr(d.bat, 0) > 0.5 || numOr(d.temp, 0) > 0.5 || Boolean(d.is_demo))) {
           hasTelemetry = true;
           liveData.online = Boolean(d.online);
           liveData.stale = Boolean(d.stale);
+          liveData.is_demo = Boolean(d.is_demo);
           liveData.ts = d.ts || '';
+          const demoBanner = document.getElementById('demoBanner');
+          if (demoBanner && isLiveMode) {
+            if (liveData.is_demo) {
+              demoBanner.classList.remove('hidden');
+              if (d.demo_banner) demoBanner.innerText = String(d.demo_banner);
+            } else {
+              demoBanner.classList.add('hidden');
+            }
+          }
           const badge = document.getElementById('connBadge');
           if (badge && isLiveMode) {
-            if (d.port === '4G-CLOUD') {
+            if (liveData.is_demo) {
+              badge.innerText = `DEMO: ${String(d.demo_scenario || 'SIM').toUpperCase()}`;
+              badge.className = "text-xs px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-700/60 font-mono";
+            } else if (d.port === '4G-CLOUD') {
               if (d.stale || !d.online) {
                 badge.innerText = "DỮ LIỆU CŨ (CLOUD)";
                 badge.className = "text-xs px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-700/60 font-mono";
@@ -2056,6 +2158,11 @@
               updateCard('l3', profileData.bottom);
             }
           }
+          const btnAnc = document.getElementById('btnAnchorAct');
+          if (btnAnc) {
+            const ancOn = Boolean(d.anchor ?? d.neo ?? ((Number(d.flags2 || 0) & 0x0100) !== 0));
+            btnAnc.innerText = ancOn ? 'NEO ẢO: BẬT' : 'NEO ẢO: TẮT';
+          }
           if ((d.flags2 & 0x2000) && window.OmniVisionAI) {
             window.OmniVisionAI.notifyObstacleEvent(d.dist_f ?? d.dist ?? d.distf ?? liveData.distf, liveData.hdg);
           }
@@ -2078,19 +2185,63 @@
     window.addEventListener('pagehide', () => {
       if (teleSyncTimer) { clearTimeout(teleSyncTimer); teleSyncTimer = null; }
       if (webglRafId) { cancelAnimationFrame(webglRafId); webglRafId = 0; }
+      if (layoutResizeObserver) { layoutResizeObserver.disconnect(); layoutResizeObserver = null; }
+      window.removeEventListener('resize', syncLayoutOffsets);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('touchend', onWindowTouchEnd);
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      disposeWebGlResources();
     });
 
     // U-01: surveyPoints đã được khai báo ở đầu script
+
+    function hasSensorBit(bit) {
+      if (!isLiveMode) return true;
+      if (!hasTelemetry) return false;
+      const hwm = Number(liveData.hwm || 0);
+      return hwm === 0 || (hwm & (1 << bit)) !== 0;
+    }
+
+    function resetHudDisplay() {
+      const setT = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+      setT('mainParamVal', '--');
+      setT('hudSeq', '#---');
+      setT('hudPH', '--');
+      setT('hudTDS', '--');
+      setT('hudEC', '--');
+      setT('hudNTU', '--');
+      setT('hudTemp', '--');
+      setT('hudDO', '--');
+      setT('hudBat', '--.-V (--%)');
+      setT('hudAmp', '--.-A • --.-W');
+      setT('hudDepth', '--.--m');
+      setT('hudImu', 'R: --° • P: --° • H: --°');
+      setT('hudGps', 'Chờ Fix GPS');
+      setT('hudLora', '-- dBm (SNR --dB)');
+      const phStatus = document.getElementById('hudPhStatus');
+      if (phStatus) {
+        phStatus.innerText = 'Chờ dữ liệu phao';
+        phStatus.className = 'text-[10px] text-slate-400';
+      }
+      const wqiBadge = document.getElementById('wqiStatusBadge');
+      const wqiDesc = document.getElementById('wqiDesc');
+      if (wqiBadge) {
+        wqiBadge.innerText = 'CHỜ CẢM BIẾN';
+        wqiBadge.className = 'text-xs font-bold px-2 py-0.5 rounded bg-slate-900/60 text-slate-400 border border-slate-700';
+      }
+      if (wqiDesc) wqiDesc.innerText = 'Chưa đủ thông số tính WQI';
+    }
 
     function mainValueText(param) {
       if (!hasTelemetry && isLiveMode) return '--';
       switch (param) {
         case 'wqi':  return (liveData.wqi !== null && liveData.wqi > 0) ? String(liveData.wqi) : '--';
-        case 'ph':   return (liveData.ph > 0.1) ? liveData.ph.toFixed(2) : '0.00';
-        case 'do':   return (liveData.do > 0) ? liveData.do.toFixed(2) + ' mg/L' : '--';
-        case 'tds':  return Math.round(liveData.tds) + ' ppm';
-        case 'ntu':  return Math.round(liveData.ntu) + ' NTU';
-        case 'temp': return (liveData.temp > 0) ? liveData.temp.toFixed(1) + ' °C' : '--';
+        case 'ph':   return (hasSensorBit(1) && liveData.ph > 0.1) ? liveData.ph.toFixed(2) : '--';
+        case 'do':   return (hasSensorBit(1) && liveData.do > 0) ? liveData.do.toFixed(2) + ' mg/L' : '--';
+        case 'tds':  return hasSensorBit(2) ? Math.round(liveData.tds) + ' ppm' : '--';
+        case 'ntu':  return hasSensorBit(3) ? Math.round(liveData.ntu) + ' NTU' : '--';
+        case 'temp': return (hasSensorBit(0) && liveData.temp > 0) ? liveData.temp.toFixed(1) + ' °C' : '--';
       }
       return '--';
     }
@@ -2098,7 +2249,7 @@
     let initialEmptyBuilt = false;
     function updateHUD() {
       if (!hasTelemetry && isLiveMode) {
-        document.getElementById('mainParamVal').innerText = '--';
+        resetHudDisplay();
         if (!initialEmptyBuilt) {
           initialEmptyBuilt = true;
           rebuildAllDynamicMeshes();
@@ -2106,7 +2257,15 @@
         return;
       }
       initialEmptyBuilt = false;
-      const phConnected = liveData.ph > 0.1;
+      const okTemp = hasSensorBit(0);
+      const okPh   = hasSensorBit(1);
+      const okTds  = hasSensorBit(2);
+      const okNtu  = hasSensorBit(3);
+      const okAmp  = hasSensorBit(4);
+      const okBat  = hasSensorBit(5);
+      const okImu  = hasSensorBit(6);
+      const okGps  = hasSensorBit(10);
+      const phConnected = okPh && liveData.ph > 0.1;
       const clampedBat  = Math.max(0.0, Number(liveData.bat) || 0.0);
       const batPct      = (typeof liveData.batpct === 'number' && liveData.batpct > 0)
         ? Math.round(liveData.batpct)
@@ -2115,19 +2274,19 @@
             : Math.min(100, Math.max(0, Math.round((clampedBat - 9.0) / 3.6 * 100))));
 
       document.getElementById('hudSeq').innerText   = '#' + (liveData.seq || 0);
-      document.getElementById('hudPH').innerText    = phConnected ? fmtNumSafe(liveData.ph, 2) : '0.00 (Chưa cắm)';
-      document.getElementById('hudTDS').innerText   = fmtNumSafe(liveData.tds, 0, '0');
-      document.getElementById('hudEC').innerText    = fmtNumSafe(liveData.ec > 0 ? liveData.ec : (Number(liveData.tds) || 0) * 2.0, 0, '0');
-      document.getElementById('hudNTU').innerText   = fmtNumSafe(liveData.ntu, 0, '0');
-      document.getElementById('hudTemp').innerText  = fmtNumSafe(liveData.temp, 1, '0.0');
-      document.getElementById('hudDO').innerText    = fmtNumSafe(liveData.do, 2, '0.00');
-      document.getElementById('hudBat').innerText   = clampedBat.toFixed(2) + 'V (' + batPct + '%)';
+      document.getElementById('hudPH').innerText    = phConnected ? fmtNumSafe(liveData.ph, 2) : '-- (Chưa cắm)';
+      document.getElementById('hudTDS').innerText   = okTds ? fmtNumSafe(liveData.tds, 0, '0') : '--';
+      document.getElementById('hudEC').innerText    = okTds ? fmtNumSafe(liveData.ec > 0 ? liveData.ec : (Number(liveData.tds) || 0) * 2.0, 0, '0') : '--';
+      document.getElementById('hudNTU').innerText   = okNtu ? fmtNumSafe(liveData.ntu, 0, '0') : '--';
+      document.getElementById('hudTemp').innerText  = okTemp ? fmtNumSafe(liveData.temp, 1, '0.0') : '--';
+      document.getElementById('hudDO').innerText    = okPh ? fmtNumSafe(liveData.do, 2, '0.00') : '--';
+      document.getElementById('hudBat').innerText   = okBat ? (clampedBat.toFixed(2) + 'V (' + batPct + '%)') : '--.-V (--%)';
       const ampN = Number(liveData.amp) || 0;
-      document.getElementById('hudAmp').innerText   = ampN.toFixed(2) + 'A • ' + (clampedBat * ampN).toFixed(1) + 'W';
+      document.getElementById('hudAmp').innerText   = okAmp ? (ampN.toFixed(2) + 'A • ' + (clampedBat * ampN).toFixed(1) + 'W') : '--.-A • --.-W';
       const depthN = Number(liveData.depth) || 0;
       document.getElementById('hudDepth').innerText = depthN.toFixed(2) + 'm' + (depthN < 0.05 ? ' (Home)' : '');
-      document.getElementById('hudImu').innerText   = `R: ${fmtNumSafe(liveData.roll, 1, '0.0')}° • P: ${fmtNumSafe(liveData.pitch, 1, '0.0')}° • H: ${fmtNumSafe(liveData.hdg, 0, '0')}°`;
-      document.getElementById('hudGps').innerText   = (Math.abs(liveData.lat) > 0.001) ? `${fmtNumSafe(liveData.lat, 5)}°N, ${fmtNumSafe(liveData.lng, 5)}°E` : `0.00000°N, 0.00000°E (Chờ Fix)`;
+      document.getElementById('hudImu').innerText   = okImu ? `R: ${fmtNumSafe(liveData.roll, 1, '0.0')}° • P: ${fmtNumSafe(liveData.pitch, 1, '0.0')}° • H: ${fmtNumSafe(liveData.hdg, 0, '0')}°` : 'R: --° • P: --° • H: --°';
+      document.getElementById('hudGps').innerText   = (okGps && Math.abs(liveData.lat) > 0.001) ? `${fmtNumSafe(liveData.lat, 5)}°N, ${fmtNumSafe(liveData.lng, 5)}°E` : `0.00000°N, 0.00000°E (Chờ Fix)`;
       const rssiTxt = (liveData.rssi !== null && liveData.rssi !== undefined && Number.isFinite(Number(liveData.rssi))) ? `${Math.round(Number(liveData.rssi))} dBm` : '-- dBm';
       const snrTxt = (liveData.snr !== null && liveData.snr !== undefined && Number.isFinite(Number(liveData.snr))) ? `${Number(liveData.snr).toFixed(1)}dB` : '--dB';
       document.getElementById('hudLora').innerText  = `${rssiTxt} (SNR ${snrTxt})`;
@@ -2215,8 +2374,8 @@
 
       document.getElementById('mainParamVal').innerText = mainValueText(currentParam);
 
-      // U-02: Chỉ ghi nhận điểm khảo sát vào CSV khi đang ở chế độ Phao Thật (isLiveMode) và có mã gói thật
-      if (isLiveMode && hasTelemetry && liveData.seq > 0 && (!surveyPoints.length || surveyPoints[surveyPoints.length - 1].seq !== liveData.seq)) {
+      // U-02: Chỉ ghi nhận điểm khảo sát vào CSV khi đang ở chế độ Phao Thật (isLiveMode), không phải Demo và có mã gói thật
+      if (isLiveMode && !liveData.is_demo && hasTelemetry && liveData.seq > 0 && (!surveyPoints.length || surveyPoints[surveyPoints.length - 1].seq !== liveData.seq)) {
         surveyPoints.push({
           time: new Date().toLocaleTimeString(),
           isoTime: new Date().toISOString(),
@@ -2316,9 +2475,10 @@
     }
 
     function exportSurveyCsv() {
+      const safeCsv = (v) => (window.UsvCore && window.UsvCore.sanitizeCsvCell) ? window.UsvCore.sanitizeCsvCell(v) : String(v ?? '');
       let csv = "ThoiGian,MaGoiSeq,ViDoLat,KinhDoLng,DoSauMet,VN_WQI,DoPH,TongKhoangTDS_ppm,DoDucNTU,NhietDoNuocC,OxyHoaTanDO_mgL\n";
       surveyPoints.forEach(p => {
-        csv += `${p.time},${p.seq},${p.lat},${p.lng},${p.depth},${p.wqi},${p.ph},${p.tds},${p.ntu},${p.temp},${p.do}\n`;
+        csv += `${safeCsv(p.time)},${p.seq},${p.lat},${p.lng},${p.depth},${p.wqi},${p.ph},${p.tds},${p.ntu},${p.temp},${p.do}\n`;
       });
       const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
       const link = document.createElement("a");
@@ -2612,6 +2772,9 @@
     function showToast(message, type = 'info', duration = 3500) {
       const container = document.getElementById('toastContainer');
       if (!container) return;
+      while (container.children.length >= 4) {
+        container.removeChild(container.firstElementChild);
+      }
       const toast = document.createElement('div');
       let borderCol = 'rgba(56,189,248,0.7)';
       let icon = 'ℹ️';
@@ -2760,8 +2923,8 @@
     // --- RAY-PLANE INTERSECTION FOR EXACT WAYPOINT PLACEMENT ---
     function screenToWaterPlane(clientX, clientY) {
       const rect = canvas.getBoundingClientRect();
-      const x = ((clientX - rect.left) / canvas.width) * 2 - 1;
-      const y = -(((clientY - rect.top) / canvas.height) * 2 - 1);
+      const x = ((clientX - rect.left) / (rect.width || 1)) * 2 - 1;
+      const y = -(((clientY - rect.top) / (rect.height || 1)) * 2 - 1);
 
       const eyeX = camera.target[0] + camera.radius * Math.sin(camera.phi) * Math.sin(camera.theta);
       const eyeY = camera.target[1] + camera.radius * Math.cos(camera.phi);
@@ -2916,12 +3079,12 @@
     </div>
   </div>
 
-  <!-- Hardware 14-Component Self-Diagnosis Modal -->
+  <!-- Hardware 16-Component Self-Diagnosis Modal -->
   <div id="hwModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
     <div class="glass-card max-w-2xl w-full p-5 rounded-2xl border border-emerald-400/50 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
       <div class="flex justify-between items-center border-b border-slate-700/80 pb-2.5">
         <h3 class="text-sm font-bold text-emerald-300 flex items-center gap-2">
-          <span>🛠️ CHẨN ĐOÁN 14 LINH KIỆN PHẦN CỨNG &amp; CÔNG TẮC HÀNH TRÌNH (REAL-TIME)</span>
+          <span>🛠️ CHẨN ĐOÁN 16 LINH KIỆN PHẦN CỨNG &amp; CÔNG TẮC HÀNH TRÌNH (REAL-TIME)</span>
         </h3>
         <button onclick="closeHardwareModal()" class="text-slate-400 hover:text-white text-lg font-bold">✕</button>
       </div>
@@ -2951,8 +3114,9 @@
   </div>
 
   <!-- Toast Notification Container -->
-  <div id="toastContainer" class="fixed top-20 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"></div>
+  <div id="toastContainer" style="position:fixed;bottom:76px;left:50%;transform:translateX(-50%);z-index:50;display:flex;flex-direction:column;gap:8px;max-width:380px;pointer-events:none;"></div>
 
   <script src="/omni_vision_ai.js"></script>
+  <script src="/analytics_replay_panel.js"></script>
 </body>
 </html>

@@ -1,18 +1,28 @@
 // USV Aqua-Sentinel PWA Service Worker v5.0
-const CACHE_NAME = 'aqua-sentinel-v7';
+const CACHE_NAME = 'aqua-sentinel-v12';
 const ASSETS_TO_CACHE = [
   '/',
   '/map',
   '/3d',
+  '/model3d',
+  '/lidar3d',
+  '/lidar_3d.html',
   '/cockpit',
   '/diag',
+  '/lcd',
+  '/lcd_screen.html',
+  '/lcd_code_bundle.json',
+  '/ai_studio',
+  '/ai_studio.html',
   '/cloud',
   '/console',
   '/usv_core.js',
   '/omni_vision_ai.js',
+  '/analytics_replay_panel.js',
   '/manifest.json',
   '/icons/icon-192.png',
-  '/icons/icon-512.png'
+  '/icons/icon-512.png',
+  '/icons/icon-512-maskable.png'
 ];
 
 self.addEventListener('install', (event) => {

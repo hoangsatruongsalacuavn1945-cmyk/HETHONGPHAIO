@@ -98,10 +98,13 @@
       </div>
       <nav class="nav-rail">
         <a class="nav-btn act" href="/diag">🔬 X-Ray &amp; Sync</a>
+        <a class="nav-btn" href="/ai_studio">🧠 AI Studio</a>
+        <a class="nav-btn" href="/lcd">📟 LCD Trạm Bờ</a>
         <a class="nav-btn" href="/cockpit">🕹️ Buồng Lái 2 Motor</a>
         <a class="nav-btn" href="/model3d">🧩 3D Mạch</a>
         <a class="nav-btn" href="/">📊 Dashboard</a>
         <a class="nav-btn" href="/3d">🌐 3D Lòng Hồ</a>
+        <a class="nav-btn" href="/lidar3d">📡 3D LiDAR &amp; Ô nhiễm</a>
         <a class="nav-btn" href="/map">🛰️ Bản Đồ</a>
         <a class="nav-btn" href="/console">🖥️ Console</a>
       </nav>
@@ -143,19 +146,27 @@
 
     <div class="grid-2">
       <section class="card">
-        <h2><span>2. Thông Số Kỹ Thuật Chuyên Sâu &amp; 14 Linh Kiện</span><span class="mono" id="hwSummary">0/14 OK</span></h2>
+        <h2><span>2. Thông Số Kỹ Thuật Chuyên Sâu &amp; 16 Linh Kiện</span><span class="mono" id="hwSummary">0/16 OK</span></h2>
         <div class="kv-grid">
           <div class="kv"><div class="k">Động cơ L298N (L / R)</div><div class="v mono" id="kMot">-</div></div>
           <div class="kv"><div class="k">LiDAR / JSN (F / L / R)</div><div class="v mono" id="kDist">-</div></div>
           <div class="kv"><div class="k">Pin / Solar / Boost</div><div class="v mono" id="kPwr">-</div></div>
           <div class="kv"><div class="k">pH / DO / WQI (QCVN)</div><div class="v mono" id="kWat">-</div></div>
           <div class="kv"><div class="k">ADC Phao (mV)</div><div class="v mono" id="kAdc">-</div></div>
+          <div class="kv"><div class="k">GY-ADS1115 16-bit (0x48)</div><div class="v mono" id="kAds1115">-</div></div>
+          <div class="kv"><div class="k">Siêu âm JSN / LiDAR 360°</div><div class="v mono" id="kSonarLidar">-</div></div>
+          <div class="kv"><div class="k">DHT11 Không khí / Khoang</div><div class="v mono" id="kDht11">-</div></div>
+          <div class="kv"><div class="k">Siêu âm HC-SR04 #2 (2.5–400cm)</div><div class="v mono" id="kHcsr04">-</div></div>
           <div class="kv"><div class="k">CRC OK / Err / Queue</div><div class="v mono" id="kCrc">-</div></div>
           <div class="kv"><div class="k">Wi-Fi AP Phao (UDP)</div><div class="v mono" id="kWifi">-</div></div>
           <div class="kv"><div class="k">Heap S3 / Flags Bo Mạch</div><div class="v mono" id="kS3">-</div></div>
           <div class="kv"><div class="k">Hot-Plug LoRa / Bin 86B RX</div><div class="v mono" id="kBin">-</div></div>
           <div class="kv"><div class="k">Điện cực pH / Nhiệt IR / DR</div><div class="v mono" id="kPro">-</div></div>
           <div class="kv"><div class="k">Hàng rào ảo (Geofence)</div><div class="v mono" id="kGeo">-</div></div>
+          <div class="kv"><div class="k">Cloud Server / SQLite DB</div><div class="v mono" id="kCloudSrv">-</div></div>
+          <div class="kv"><div class="k">ESP32-CAM Push (/api/cam_upload)</div><div class="v mono" id="kCamPush">-</div></div>
+          <div class="kv"><div class="k">Edge Vision AI &amp; LiDAR PWM</div><div class="v mono" id="kCamAiLidar">-</div></div>
+          <div class="kv"><div class="k">GCS VSPI / TFT LCD Health</div><div class="v mono" id="kGcsVspi">--</div></div>
         </div>
         <div class="chips" id="hwChips"></div>
       </section>
@@ -185,9 +196,15 @@
           <button class="btn-amb" onclick="sendCmd('cal_ph=918')">🧪 pH 9.18</button>
           <button class="btn-cor" onclick="sendCmd('estop=1')">🛑 E-STOP</button>
           <button onclick="sendCmd('debris=1')">🪵 Đảo Chiều Gỡ Rác</button>
-          <button onclick="sendCmd('bin_mode=1')">📦 Binary 80B Dual</button>
+          <button onclick="sendCmd('bin_mode=2')">📦 Binary 86B Full</button>
+          <button onclick="sendCmd('bin_mode=1')">📦 Binary 86B Dual</button>
+          <button onclick="sendCmd('bin_mode=0')">📄 CSV ASCII</button>
+          <button onclick="sendCmd('lora_prof=0')">🚀 LoRa P0 Turbo</button>
+          <button onclick="sendCmd('lora_prof=4')">🛰️ LoRa P4 Xa 3km</button>
+          <button class="btn-aqua" onclick="sendCmd('tft_recover=1')">🖥️ Reset LCD TFT</button>
           <button class="btn-aqua" onclick="window.UsvCore && window.UsvCore.openPdfReportBrief()">📄 Báo Cáo KHKT (PDF)</button>
           <button class="btn-mint" onclick="window.UsvCore && window.UsvCore.downloadStratifiedCsv()">📊 Xuất CSV Phân Tầng</button>
+          <button class="btn-mint" onclick="downloadCloudCsv()">🗄️ Xuất SQLite CSV</button>
         </div>
         <div id="statusMsg" class="mono"></div>
       </section>
@@ -195,7 +212,7 @@
   </div>
 
   <script>
-    const HW_LIST = ['DS18B20','pH','TDS','NTU','ACS712','Pin 3S','MPU6050','GY-271','LoRa','SIM 4G','GPS','LiDAR/JSN','Solar','Boost'];
+    const HW_LIST = ['DS18B20','pH','TDS','NTU','ACS712','Pin 3S','MPU6050','GY-271','LoRa','SIM 4G','GPS','Sonar','Solar','Boost','DHT11','LiDAR 360°'];
     const msgEl = document.getElementById('statusMsg');
 
     function showMsg(txt, col = 'var(--aqua)') {
@@ -210,10 +227,15 @@
       b.style.color = ok ? 'var(--mint)' : 'var(--amb)';
       if (ok) {
         try {
-          const cfg = await window.UsvCore.safeFetchJson('/api/config', { credentials: 'same-origin' });
-          if (cfg && cfg.config) {
-            if (!document.getElementById('inpGs').value && cfg.config.url) document.getElementById('inpGs').value = cfg.config.url;
-            if (!document.getElementById('inpDc').value && cfg.config.discord) document.getElementById('inpDc').value = cfg.config.discord;
+          const tok = window.UsvCore.getGcsToken ? window.UsvCore.getGcsToken() : '';
+          const cfg = await window.UsvCore.safeFetchJson('/api/config', {
+            credentials: 'same-origin',
+            headers: tok ? { 'X-GCS-Token': tok } : {}
+          });
+          const cObj = (cfg && cfg.config) ? cfg.config : cfg;
+          if (cObj) {
+            if (!document.getElementById('inpGs').value && cObj.url) document.getElementById('inpGs').value = cObj.url;
+            if (!document.getElementById('inpDc').value && cObj.discord) document.getElementById('inpDc').value = cObj.discord;
           }
         } catch (_) {}
       }
@@ -240,12 +262,17 @@
       const hdrs = Object.assign({ 'Content-Type': 'application/json' }, tok ? { 'X-GCS-Token': tok } : {});
       try {
         const res = await fetch('/api/config', { method: 'POST', credentials: 'same-origin', headers: hdrs, body: JSON.stringify(payload) });
-        const d = await res.json();
-        if (res.ok && d.ok) {
+        if (res.status === 401 || res.status === 403) {
+          showMsg('❌ Cần đăng nhập X-GCS-Token hợp lệ (HTTP ' + res.status + ')', 'var(--cor)');
+          return;
+        }
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        const d = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+        if (res.ok && d.ok !== false) {
           showMsg('✅ Đã lưu & gửi SYNC_URL + DC_URL xuống Trạm bờ GCS!', 'var(--mint)');
           pollDiag();
         } else {
-          showMsg('❌ Lỗi lưu cấu hình: ' + (d.err || res.status), 'var(--cor)');
+          showMsg('❌ Lỗi lưu cấu hình: ' + (d.err || ('HTTP ' + res.status)), 'var(--cor)');
         }
       } catch (e) {
         showMsg('❌ Không kết nối được Server: ' + e.message, 'var(--cor)');
@@ -259,12 +286,17 @@
       showMsg('⏳ Đang gửi thông báo kiểm thử tới Discord Webhook...', 'var(--amb)');
       try {
         const res = await fetch('/api/discord_test', { method: 'POST', credentials: 'same-origin', headers: hdrs, body: JSON.stringify({ url: dcUrl }) });
-        const d = await res.json();
+        if (res.status === 401 || res.status === 403) {
+          showMsg('❌ Cần đăng nhập X-GCS-Token hợp lệ (HTTP ' + res.status + ')', 'var(--cor)');
+          return;
+        }
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        const d = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
         if (res.ok && d.ok) {
-          showMsg('✅ Đã gửi Discord Webhook thành công (HTTP ' + d.status + ')!', 'var(--mint)');
+          showMsg('✅ Đã gửi Discord Webhook thành công (HTTP ' + (d.status || res.status) + ')!', 'var(--mint)');
           pollDiag();
         } else {
-          showMsg('❌ Discord từ chối: ' + (d.err || ('HTTP ' + d.status)), 'var(--cor)');
+          showMsg('❌ Discord từ chối: ' + (d.err || ('HTTP ' + (d.status || res.status))), 'var(--cor)');
         }
       } catch (e) {
         showMsg('❌ Lỗi gửi Discord: ' + e.message, 'var(--cor)');
@@ -277,6 +309,30 @@
       setTimeout(pollDiag, 350);
     }
 
+    async function downloadCloudCsv() {
+      const tok = window.UsvCore.getGcsToken();
+      const hdrs = tok ? { 'X-GCS-Token': tok } : {};
+      try {
+        const res = await fetch('/api/cloud_export_csv', { credentials: 'same-origin', headers: hdrs });
+        if (!res.ok) {
+          showMsg('❌ Cần đăng nhập X-GCS-Token để xuất SQLite CSV (HTTP ' + res.status + ')', 'var(--cor)');
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'usv_cloud_telemetry.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showMsg('✅ Đã xuất tệp SQLite telemetry CSV thành công!', 'var(--mint)');
+      } catch (e) {
+        showMsg('❌ Lỗi tải SQLite CSV: ' + e.message, 'var(--cor)');
+      }
+    }
+
     function setNode(id, cls, st, sub) {
       const el = document.getElementById(id);
       el.className = 'node ' + cls;
@@ -285,8 +341,15 @@
     }
 
     async function pollDiag() {
+      if (document.hidden) return;
       try {
-        const d = await window.UsvCore.safeFetchJson('/api/diag', { credentials: 'same-origin' });
+        const [diagSettled, geoSettled] = await Promise.allSettled([
+          window.UsvCore.safeFetchJson('/api/diag', { credentials: 'same-origin' }),
+          window.UsvCore.safeFetchJson('/api/geofence', { credentials: 'same-origin' })
+        ]);
+        if (diagSettled.status !== 'fulfilled' || !diagSettled.value) return;
+        const d = diagSettled.value;
+        const gRes = geoSettled.status === 'fulfilled' ? geoSettled.value : null;
         const t = d.telemetry || {};
         document.getElementById('pillTier').textContent = 'LINK: ' + (d.link_tier || '--') + ' | HO#' + (d.ho_cnt || 0);
 
@@ -296,14 +359,87 @@
         setNode('ndDc', d.discord_configured ? (d.discord_ok > 0 ? 'ok' : 'warn') : 'err', d.discord_configured ? ('SẴN SÀNG (' + d.discord_ok + ')') : 'CHƯA CẤU HÌNH', 'HTTP: ' + (d.discord_last_status || '--'));
         setNode('ndCloud', d.gsheets_configured ? 'ok' : 'err', d.gsheets_configured ? 'ĐÃ KẾT NỐI' : 'CHƯA CẤU HÌNH', 'QCVN: ' + (t.qcvn || '--') + ' | WQI ' + (t.wqi || 0));
 
-        document.getElementById('kMot').textContent = (d.mot_l || 0) + '% / ' + (d.mot_r || 0) + '%';
-        document.getElementById('kDist').textContent = (t.dist_f ?? -1).toFixed(0) + ' / ' + (t.dist_l ?? -1).toFixed(0) + ' / ' + (t.dist_r ?? -1).toFixed(0) + ' cm';
-        document.getElementById('kPwr').textContent = (t.bat || 0).toFixed(2) + 'V | Sol ' + (t.solw || 0).toFixed(1) + 'W | Bst ' + (t.bstv || 0).toFixed(1) + 'V';
-        document.getElementById('kWat').textContent = (t.ph || 0).toFixed(2) + ' | ' + (t.do || 0).toFixed(2) + ' | WQI ' + (t.wqi || 0) + ' (' + (t.qcvn || '--') + ')';
-        document.getElementById('kAdc').textContent = (d.adc_mv || []).join('/') + ' (F:0x' + (d.adf || 0).toString(16) + ')';
-        document.getElementById('kCrc').textContent = (d.crc_ok || 0) + ' / ' + (d.crc_err || 0) + ' / Q:' + (d.queue_len || 0);
-        document.getElementById('kWifi').textContent = (d.wifi_buoy_online ? 'ONLINE ' : 'STANDBY ') + d.wifi_buoy_ip + ':' + d.wifi_udp_port;
-        document.getElementById('kS3').textContent = Math.round((d.s3_heap || 0) / 1024) + 'KB | 0x' + (d.s3_bflags || 0).toString(16);
+        const buoyConnected = Boolean(d.online || d.wifi_buoy_online);
+        document.getElementById('kMot').textContent = buoyConnected ? ((d.mot_l || 0) + '% / ' + (d.mot_r || 0) + '%') : 'CHỜ PHAO (--/--)';
+        document.getElementById('kDist').textContent = buoyConnected
+          ? ((t.dist_f ?? -1).toFixed(0) + ' / ' + (t.dist_l ?? -1).toFixed(0) + ' / ' + (t.dist_r ?? -1).toFixed(0) + ' cm')
+          : '-- / -- / -- cm';
+        document.getElementById('kPwr').textContent = buoyConnected
+          ? ((t.bat || 0).toFixed(2) + 'V | Sol ' + (t.solw || 0).toFixed(1) + 'W | Bst ' + (t.bstv || 0).toFixed(1) + 'V')
+          : 'CHỜ PHAO (--.-V)';
+        document.getElementById('kWat').textContent = buoyConnected
+          ? ((t.ph || 0).toFixed(2) + ' | ' + (t.do || 0).toFixed(2) + ' | WQI ' + (t.wqi || 0) + ' (' + (t.qcvn || '--') + ')')
+          : '-- | -- | WQI --';
+        document.getElementById('kAdc').textContent = buoyConnected
+          ? ((d.adc_mv || []).join('/') + ' (F:0x' + (d.adf || 0).toString(16) + ')')
+          : 'CHỜ PHAO';
+        const kAdsEl = document.getElementById('kAds1115');
+        if (kAdsEl) {
+          const ainArr = Array.isArray(d.ads_mv) ? d.ads_mv : [];
+          if (!d.online && !d.wifi_buoy_online) {
+            kAdsEl.textContent = 'CHỜ PHAO';
+            kAdsEl.style.color = 'var(--dim)';
+          } else if (d.ads1115) {
+            const ainTxt = ainArr.length >= 4
+              ? ainArr.slice(0, 4).map((v) => Math.round(Number(v || 0))).join('/') + ' mV'
+              : '0x48 READY';
+            kAdsEl.textContent = 'ONLINE 16-bit | ' + ainTxt;
+            kAdsEl.style.color = 'var(--mint)';
+          } else {
+            kAdsEl.textContent = 'CHƯA CẮM (Dùng ADC 12-bit)';
+            kAdsEl.style.color = 'var(--amb)';
+          }
+        }
+        const kSlEl = document.getElementById('kSonarLidar');
+        if (kSlEl) {
+          const sTxt = d.sonar_ok ? (Number(d.sonar_f_cm || 0).toFixed(0) + 'cm') : '--';
+          const h4Txt = d.hcsr04_ok ? (Number(d.hcsr04_cm || 0).toFixed(0) + 'cm') : '--';
+          const lTxt = d.lidar_ok ? (Number(d.lidar_cm || 0).toFixed(0) + 'cm/' + Number(d.lidar_hz || 0).toFixed(1) + 'Hz') : '--';
+          const pwmTxt = (d.lidar_pwm != null) ? ('PWM:' + d.lidar_pwm) : 'PWM:--';
+          kSlEl.textContent = `JSN:${sTxt} | SR04:${h4Txt} | LD:${lTxt} | ${pwmTxt} (${d.dist_src || 'NONE'})`;
+          kSlEl.style.color = (d.sonar_ok || d.lidar_ok || d.hcsr04_ok) ? 'var(--aqua)' : 'var(--dim)';
+        }
+        const kDhtEl = document.getElementById('kDht11');
+        if (kDhtEl) {
+          if (!d.online && !d.wifi_buoy_online) {
+            kDhtEl.textContent = 'CHỜ PHAO';
+            kDhtEl.style.color = 'var(--dim)';
+          } else if (d.dht_ok) {
+            kDhtEl.textContent = `${Number(d.air_temp || 0).toFixed(1)}°C | ${Number(d.air_hum || 0).toFixed(0)}% | DP:${Number(d.dew_point || 0).toFixed(1)}°C` + (d.hull_cond_warn ? ' ⚠️NGƯNG TỤ' : '');
+            kDhtEl.style.color = d.hull_cond_warn ? 'var(--cor)' : 'var(--mint)';
+          } else {
+            kDhtEl.textContent = 'CHƯA CẮM (GPIO 48)';
+            kDhtEl.style.color = 'var(--amb)';
+          }
+        }
+        const kH4El = document.getElementById('kHcsr04');
+        if (kH4El) {
+          if (!d.online && !d.wifi_buoy_online) {
+            kH4El.textContent = 'CHỜ PHAO';
+            kH4El.style.color = 'var(--dim)';
+          } else if (d.hcsr04_ok) {
+            kH4El.textContent = `${Number(d.hcsr04_cm || 0).toFixed(1)} cm` + (d.rear_obs_stop ? ' | CHẶN LÙI!' : ` | Âm ${Number(d.sound_spd_ms || 348).toFixed(0)}m/s`);
+            kH4El.style.color = d.rear_obs_stop ? 'var(--cor)' : 'var(--aqua)';
+          } else {
+            kH4El.textContent = 'CHƯA CẮM (G35/G44)';
+            kH4El.style.color = 'var(--dim)';
+          }
+        }
+        const kCrcEl = document.getElementById('kCrc');
+        if (kCrcEl) {
+          const pdrStr = d.pdr_pct != null ? ` | PDR:${Number(d.pdr_pct).toFixed(1)}% (${d.rf_health || 'OK'})` : ' | PDR:--';
+          kCrcEl.textContent = (d.crc_ok || 0) + '/' + (d.crc_err || 0) + ' | Q:' + (d.queue_len || 0) + pdrStr;
+          if (d.pdr_pct != null) {
+            const pdrV = Number(d.pdr_pct);
+            kCrcEl.style.color = pdrV >= 95 ? 'var(--mint)' : (pdrV >= 85 ? 'var(--aqua)' : (pdrV >= 65 ? 'var(--amb)' : 'var(--cor)'));
+          } else {
+            kCrcEl.style.color = 'var(--dim)';
+          }
+        }
+        document.getElementById('kWifi').textContent = (d.wifi_buoy_online ? 'ONLINE ' : 'STANDBY ') + (d.wifi_buoy_ip || '--') + ':' + (d.wifi_udp_port ?? '--');
+        document.getElementById('kS3').textContent = buoyConnected
+          ? (Math.round((d.s3_heap || 0) / 1024) + 'KB | 0x' + (d.s3_bflags || 0).toString(16))
+          : 'CHỜ PHAO (-- KB)';
 
         const loraReady = Boolean(d.lora_ready ?? t.lora_ready);
         const binRx = Number(d.bin_rx ?? t.bin_rx ?? 0);
@@ -313,30 +449,88 @@
           kBinEl.style.color = loraReady ? 'var(--mint)' : 'var(--amb)';
         }
 
-        const phSlope = d.ph_slope_pct ?? t.ph_slope_pct ?? 100;
+        const phSlopeRaw = d.ph_slope_pct ?? t.ph_slope_pct;
+        const hasPhSlope = (phSlopeRaw != null && Number.isFinite(Number(phSlopeRaw)));
+        const phSlopeTxt = hasPhSlope ? (Math.round(Number(phSlopeRaw)) + '%') : '--%';
         const thMax = Number(d.thermal_max_c ?? t.thermal_max_c ?? 0);
         const drAct = Boolean(d.dr_active ?? t.dr_active);
         const kProEl = document.getElementById('kPro');
         if (kProEl) {
-          kProEl.textContent = 'pH-Slp ' + phSlope + '% | IR ' + thMax.toFixed(1) + '°C | DR:' + (drAct ? 'ON' : 'OF');
-          kProEl.style.color = (phSlope < 80 || thMax >= 50) ? 'var(--cor)' : 'var(--aqua)';
+          if (!buoyConnected) {
+            kProEl.textContent = 'CHỜ PHAO';
+            kProEl.style.color = 'var(--dim)';
+          } else {
+            kProEl.textContent = 'pH-Slp ' + phSlopeTxt + ' | IR ' + thMax.toFixed(1) + '°C | DR:' + (drAct ? 'ON' : 'OF');
+            kProEl.style.color = ((hasPhSlope && Number(phSlopeRaw) < 80) || thMax >= 50) ? 'var(--cor)' : 'var(--aqua)';
+          }
         }
 
         const kGeoEl = document.getElementById('kGeo');
         if (kGeoEl) {
-          try {
-            const gRes = await window.UsvCore.safeFetchJson('/api/geofence', { credentials: 'same-origin' });
-            const gf = (gRes && gRes.geofence) ? gRes.geofence : {};
+          if (gRes && typeof gRes === 'object') {
+            const gf = gRes.geofence || {};
             const modeTxt = String(gf.mode || 'off').toUpperCase();
             const radTxt = Math.round(Number(gf.radius_m ?? 200)) + 'm';
-            const violated = Boolean(gRes && gRes.violated);
+            const violated = Boolean(gRes.violated);
             kGeoEl.textContent = modeTxt + ' | ' + radTxt + ' | ' + (violated ? 'VƯỢT RÀO!' : 'AN TOÀN');
             kGeoEl.style.color = violated ? 'var(--cor)' : (modeTxt === 'OFF' ? 'var(--dim)' : 'var(--mint)');
-          } catch (_) {
+          } else {
             const gfViol = Boolean(d.geofence_violated ?? t.geofence_violated);
             kGeoEl.textContent = gfViol ? 'VƯỢT RÀO!' : 'STANDBY';
             kGeoEl.style.color = gfViol ? 'var(--cor)' : 'var(--dim)';
           }
+        }
+
+        const kCloudEl = document.getElementById('kCloudSrv');
+        if (kCloudEl) {
+          const rows = Number(d.cloud_db_rows || 0);
+          const kb = Number(d.cloud_db_kb || 0).toFixed(1);
+          const ing = Number(d.ingest_rx_count || 0);
+          kCloudEl.textContent = `${rows} dòng (${kb} KB) | Ingest RX: ${ing}`;
+          kCloudEl.style.color = ing > 0 ? 'var(--mint)' : (rows > 0 ? 'var(--aqua)' : 'var(--dim)');
+        }
+        const kCamEl = document.getElementById('kCamPush');
+        const camAi = (d.cam_ai && typeof d.cam_ai === 'object') ? d.cam_ai : {};
+        if (kCamEl) {
+          const cFrames = Number(d.cam_frames_rx || 0);
+          const aiTag = camAi.ok ? ` • AI: ${camAi.label || 'OK'}` : '';
+          if (d.cam_online) {
+            kCamEl.textContent = `ONLINE (${cFrames} frames)${aiTag}`;
+            kCamEl.style.color = camAi.anomaly ? 'var(--cor)' : 'var(--mint)';
+          } else {
+            kCamEl.textContent = (cFrames > 0 ? `IDLE (${cFrames} frames cũ)` : 'CHỜ CAM ĐẨY ẢNH') + aiTag;
+            kCamEl.style.color = camAi.ok ? 'var(--amb)' : 'var(--dim)';
+          }
+        }
+        const kCamAiLidarEl = document.getElementById('kCamAiLidar');
+        if (kCamAiLidarEl) {
+          const personTag = camAi.person_detected
+            ? `SAR NGUOI ${camAi.person_pct ?? 0}% (${camAi.infer_ms ?? 0}ms)`
+            : `P:${camAi.person_pct ?? 0}%/${camAi.infer_ms ?? 0}ms`;
+          const aiSummary = camAi.ok
+            ? `${camAi.label || 'OK'} | ${personTag} (T${camAi.algae_pct ?? 0}%/B${camAi.mud_pct ?? 0}%/D${camAi.oil_pct ?? 0}%/R${camAi.debris_pct ?? 0}%)`
+            : (d.cam_online ? 'CAM ONLINE (Chờ AI)' : 'AI:--');
+          const pwmVal = d.lidar_pwm != null ? `${d.lidar_pwm}/255` : '--/255';
+          const rpmVal = (d.lidar_rpm != null && Number(d.lidar_rpm) > 0) ? ` (${d.lidar_rpm} RPM)` : '';
+          kCamAiLidarEl.textContent = `AI: ${aiSummary} | LiDAR PWM: ${pwmVal}${rpmVal}`;
+          kCamAiLidarEl.style.color = (camAi.anomaly || camAi.person_detected) ? 'var(--cor)' : (camAi.ok ? 'var(--mint)' : 'var(--aqua)');
+        }
+        const kGcsVspiEl = document.getElementById('kGcsVspi');
+        if (kGcsVspiEl) {
+          const tftMs = d.tft_ms ?? t.tft_ms;
+          const tftMax = d.tft_max_ms ?? t.tft_max_ms;
+          const gcsHeap = d.gcs_heap ?? d.heap ?? t.heap;
+          const gcsTemp = d.gcs_temp ?? d.gcst ?? t.gcst;
+          const dropCnt = d.pkt_drop ?? t.pkt_drop;
+          const loraUs = d.lora_poll_us ?? t.lora_poll_us;
+          const parts = [];
+          if (tftMs != null) parts.push(`TFT:${tftMs}${tftMax != null ? '/' + tftMax : ''}ms`);
+          if (loraUs != null) parts.push(`LoRa:${(Number(loraUs) / 1000).toFixed(1)}ms`);
+          if (gcsHeap != null) parts.push(`Heap:${Math.round(Number(gcsHeap) / 1024)}KB`);
+          if (gcsTemp != null) parts.push(`${Number(gcsTemp).toFixed(1)}°C`);
+          if (dropCnt != null) parts.push(`Drop:${dropCnt}`);
+          kGcsVspiEl.textContent = parts.length ? parts.join(' | ') : '--';
+          kGcsVspiEl.style.color = (tftMax != null && Number(tftMax) > 120) ? 'var(--amb)' : (parts.length ? 'var(--aqua)' : 'var(--dim)');
         }
 
         const hwm = Number(d.hwm || 0);
@@ -346,13 +540,28 @@
           if (ok) okCnt++;
           return '<span class="chip mono ' + (ok ? 'ok' : 'bad') + '">' + name + '</span>';
         }).join('');
-        document.getElementById('hwSummary').textContent = okCnt + '/14 OK';
+        document.getElementById('hwSummary').textContent = okCnt + '/' + HW_LIST.length + ' OK';
       } catch (_) {}
     }
 
+    let diagPollTimer = null;
+    function startDiagPolling() {
+      if (!diagPollTimer) diagPollTimer = setInterval(pollDiag, 1500);
+    }
+    function stopDiagPolling() {
+      if (diagPollTimer) { clearInterval(diagPollTimer); diagPollTimer = null; }
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopDiagPolling();
+      else { pollDiag(); startDiagPolling(); }
+    });
+    window.addEventListener('pagehide', stopDiagPolling);
+
     refreshAuthBadge();
-    pollDiag();
-    setInterval(pollDiag, 1500);
+    if (!document.hidden) {
+      pollDiag();
+      startDiagPolling();
+    }
   </script>
 </body>
 </html>

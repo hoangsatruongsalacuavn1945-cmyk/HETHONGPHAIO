@@ -1,5 +1,7 @@
 #include "config_pins.h"
 
+static bool winchEverLowered = false;
+
 // =========================================================================
 // 3. NGẮT PHẦN CỨNG 2 CÔNG TẮC HÀNH TRÌNH T125 (GPIO 38 & GPIO 39 - ACTIVE LOW)
 // =========================================================================
@@ -26,7 +28,7 @@ void IRAM_ATTR isrTopHome() {
 
 void driveWinchVariable(int action, int speedDelta) {
   // 1. Tier 3: Cắt tải tời khẩn cấp khi pin kiệt
-  if (batValid && valVolt3S > 1.0f && (calcBatteryCellVolt(valVolt3S, forcedBatteryCells) < BAT_CELL_TIER3_CUTOFF_V || batTier3CutoffActive)) {
+  if (batTier3CutoffActive || (batValid && valVolt3S > 1.0f && calcBatteryCellVolt(valVolt3S, forcedBatteryCells) < BAT_CELL_TIER3_CUTOFF_V)) {
     winchServo.write(90);
     winchMode = 0;
     return;
@@ -60,6 +62,7 @@ void driveWinchVariable(int action, int speedDelta) {
     }
     if (winchMode != 1) winchStartTick = millis();
     winchMode = 1;
+    winchEverLowered = true;
     winchServo.write(90 + speedDelta); // Nhả cáp hạ lồng
   } else if (action == 2) {
     mudBottomLatched = false;
@@ -69,14 +72,16 @@ void driveWinchVariable(int action, int speedDelta) {
       winchMode        = 0;
       winchDepthM      = 0.00f;
       winchFaultActive = false;
+      winchEverLowered = false;
       return;
     }
     if (winchMode != 2) {
       winchStartTick = now;
       winchMode = 2;
     }
-    // 4. Giới hạn thu tời kép (Dual-Redundancy Home Stop): chỉ kích khi ĐANG thu (winchMode == 2) >= 1500ms
-    if (winchMode == 2 && winchDepthM <= 0.02f && (now - winchStartTick >= 1500UL)) {
+    // 4. Giới hạn thu tời kép (Dual-Redundancy Home Stop): chỉ kích khi ĐANG thu (winchMode == 2) >= 1500ms và có độ sâu thật hoặc đã từng hạ tời
+    bool hasRealDepth = (hasMS5837 && ms5837Tared) || hasAS5600;
+    if (winchMode == 2 && (hasRealDepth || winchEverLowered) && winchDepthM <= 0.02f && (now - winchStartTick >= 1500UL)) {
       winchServo.write(90);
       winchMode   = 0;
       winchDepthM = 0.00f;
@@ -150,6 +155,7 @@ void updateWinchAndAutoProfile() {
       if (digitalRead(PIN_CT2_TOP_HOME) == LOW) {
         winchDepthM      = 0.00f;
         winchFaultActive = false;
+        winchEverLowered = false;
       }
     }
   }
@@ -160,6 +166,7 @@ void updateWinchAndAutoProfile() {
     trigTopHome = false;
     winchHomingLatched = false;
     winchFaultActive   = false;
+    winchEverLowered   = false;
     winchServo.write(90);
     winchMode   = 0;
     winchDepthM = 0.00f;

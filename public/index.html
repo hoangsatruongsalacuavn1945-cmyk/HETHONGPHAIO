@@ -162,7 +162,7 @@
       <div class="flex items-center gap-3">
         <div class="relative flex items-center justify-center w-11 h-11 rounded-xl bg-cyan-500/10 border border-cyan-400/40 shadow-[0_0_15px_rgba(6,182,212,0.25)]">
           <i data-lucide="radar" class="w-6 h-6 text-cyan-400 animate-spin" style="animation-duration: 8s;"></i>
-          <span id="connDot" class="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 ring-4 ring-[#0b0f19]"></span>
+          <span id="connDot" class="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-rose-500 ring-4 ring-[#0b0f19]"></span>
         </div>
         <div>
           <div class="flex items-center gap-2">
@@ -188,7 +188,7 @@
           <select id="quickSourceSelect" onchange="switchSourceMode(this.value)" class="bg-slate-900 border border-cyan-500/50 text-cyan-300 text-xs font-mono font-semibold rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-cyan-300 cursor-pointer shadow-[0_0_10px_rgba(6,182,212,0.2)]">
             <option value="auto">⚡ Tự động (Auto-Failover)</option>
             <option value="local">📡 LoRa GCS (USB/Local)</option>
-            <option value="cloud">🛰️ 4G Viettel (Google Sheets)</option>
+            <option value="cloud">📶 Cloud (Wi-Fi S3 / Trạm Bờ / 4G)</option>
             <option value="sim">🧪 Giả Lập (Digital Twin)</option>
           </select>
         </div>
@@ -209,6 +209,16 @@
           <span>X-Ray Sync</span>
         </a>
 
+        <a href="/lcd" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-500/15 hover:bg-teal-500/30 border border-teal-400/50 text-teal-200 text-xs font-mono font-semibold transition" title="Xem Trực Tiếp Màn Hình LCD TFT 240x320 Trạm Bờ &amp; Code">
+          <span>📟</span>
+          <span>Màn Hình LCD</span>
+        </a>
+
+        <a href="/ai_studio" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 text-xs font-mono font-semibold transition" title="TinyML SAR Vision Studio: Gán nhãn &amp; Huấn luyện AI ESP32-CAM">
+          <span>🧠</span>
+          <span>AI SAR Studio</span>
+        </a>
+
         <a href="/map" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 text-xs font-mono font-semibold transition shadow-[0_0_12px_rgba(16,185,129,0.25)]" title="Mở Bản Đồ Vệ Tinh Google Maps Trực Tuyến Toàn Màn Hình">
           <i data-lucide="map-pin" class="w-4 h-4 text-emerald-400"></i>
           <span>Bản đồ Vệ tinh HD</span>
@@ -218,6 +228,12 @@
         <a href="/3d" class="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-300 text-xs font-mono font-semibold transition" title="Mở Không Gian 3D WebGL">
           <i data-lucide="box" class="w-3.5 h-3.5"></i>
           <span>3D</span>
+        </a>
+
+        <!-- LiDAR 3D SLAM + Regional Water Pollution Direct Link Button -->
+        <a href="/lidar3d" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 text-xs font-mono font-semibold transition" title="Mở Bản Đồ 3D LiDAR SLAM &amp; Ô Nhiễm Nguồn Nước (YDS2MD-3-1)">
+          <span>📡</span>
+          <span>LiDAR &amp; Ô nhiễm 3D</span>
         </a>
 
         <!-- Telemetry Console Direct Link Button -->
@@ -249,6 +265,9 @@
           <i data-lucide="volume-2" class="w-4 h-4 text-emerald-400"></i>
         </button>
 
+        <!-- Vietnamese Voice SAR/QCVN Toggle Button -->
+        <button id="voiceAlertBtn" type="button" onclick="toggleVoiceAlerts()" class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-400 text-slate-300 text-xs font-mono font-semibold transition" title="Bật/Tắt Cảnh Báo Giọng Nói Tiếng Việt (SAR & QCVN)">🔇 Giọng nói</button>
+
         <!-- Mode Indicator (Live API vs Digital Twin) -->
         <div id="dataSourceBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900/90 border border-cyan-500/30 text-xs font-mono">
           <span id="sourcePulse" class="w-2 h-2 rounded-full bg-slate-400"></span>
@@ -268,8 +287,8 @@
           <span id="pollCountdown" class="text-slate-300">4.0s</span>
         </div>
 
-        <!-- Simulation Scenario Trigger Dropdown -->
-        <div class="relative">
+        <!-- Simulation Scenario Trigger Dropdown (Only visible in 'sim' mode) -->
+        <div id="scenarioWrapper" class="relative hidden">
           <select id="scenarioSelect" onchange="applyScenario(this.value)" class="bg-slate-900/90 border border-cyan-500/40 text-cyan-200 text-xs font-mono rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-cyan-400 cursor-pointer">
             <option value="normal">Kịch bản: Nước Tốt (Mức A)</option>
             <option value="polluted">Kịch bản: Ô Nhiễm Đột Ngột (C)</option>
@@ -301,6 +320,92 @@
   <!-- MAIN DASHBOARD CONTAINER -->
   <main class="max-w-[1600px] mx-auto px-3 sm:px-6 py-5 space-y-5">
 
+    <!-- ALL-IN-ONE FEATURE HUB + QUICK DISCORD & MODULE SYNC -->
+    <section id="featureHubCard" class="glass-card rounded-2xl p-3.5 border border-teal-500/40 font-mono text-xs space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="text-sm font-bold text-teal-300">🚀 TRUNG TÂM TÍNH NĂNG TOÀN HỆ THỐNG (ĐẦY ĐỦ 11 PHÂN HỆ)</span>
+        </div>
+        <span id="hubDiscordBadge" class="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[11px] font-bold">
+          🔔 Discord: Chưa nhập Webhook
+        </span>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2">
+        <a href="/lcd" class="flex flex-col justify-between p-2.5 rounded-xl bg-teal-950/60 hover:bg-teal-900/70 border border-teal-500/40 text-teal-200 transition">
+          <span class="text-base">📟</span>
+          <span class="font-bold mt-1">LCD 240×320</span>
+          <span class="text-[10px] text-slate-400">8 trang + Code C++</span>
+        </a>
+        <a href="/cockpit" class="flex flex-col justify-between p-2.5 rounded-xl bg-cyan-950/60 hover:bg-cyan-900/70 border border-cyan-500/40 text-cyan-200 transition">
+          <span class="text-base">🕹️</span>
+          <span class="font-bold mt-1">Buồng Lái 2 Motor</span>
+          <span class="text-[10px] text-slate-400">Vi sai L298N + 20Hz</span>
+        </a>
+        <button type="button" onclick="window.OmniVisionAI && window.OmniVisionAI.openModal()" class="text-left flex flex-col justify-between p-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-200 transition cursor-pointer">
+          <span class="text-base">📷</span>
+          <span class="font-bold mt-1">ESP32-CAM &amp; AI</span>
+          <span class="text-[10px] text-slate-400">Nhận diện + Đèn Flash</span>
+        </button>
+        <button type="button" onclick="openAiReplayDrawer()" class="text-left flex flex-col justify-between p-2.5 rounded-xl bg-sky-950/60 hover:bg-sky-900/70 border border-sky-500/40 text-sky-200 transition cursor-pointer">
+          <span class="text-base">🤖</span>
+          <span class="font-bold mt-1">AI &amp; Replay 3D</span>
+          <span class="text-[10px] text-slate-400">VN-WQI + Xuất Excel</span>
+        </button>
+        <a href="/3d" class="flex flex-col justify-between p-2.5 rounded-xl bg-indigo-950/60 hover:bg-indigo-900/70 border border-indigo-500/40 text-indigo-200 transition">
+          <span class="text-base">🌐</span>
+          <span class="font-bold mt-1">3D Lòng Hồ</span>
+          <span class="text-[10px] text-slate-400">WebGL + Nhiệt Shader</span>
+        </a>
+        <a href="/model3d" class="flex flex-col justify-between p-2.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-500/40 text-emerald-200 transition">
+          <span class="text-base">🧩</span>
+          <span class="font-bold mt-1">3D Phần Cứng</span>
+          <span class="text-[10px] text-slate-400">LiDAR + 3x Siêu âm</span>
+        </a>
+        <a href="/map" class="flex flex-col justify-between p-2.5 rounded-xl bg-lime-950/60 hover:bg-lime-900/70 border border-lime-500/40 text-lime-200 transition">
+          <span class="text-base">🛰️</span>
+          <span class="font-bold mt-1">Bản Đồ Vệ Tinh</span>
+          <span class="text-[10px] text-slate-400">Lưới tự hành 40×40m</span>
+        </a>
+        <a href="/diag" class="flex flex-col justify-between p-2.5 rounded-xl bg-amber-950/60 hover:bg-amber-900/70 border border-amber-500/40 text-amber-200 transition">
+          <span class="text-base">🔬</span>
+          <span class="font-bold mt-1">X-Ray &amp; Discord</span>
+          <span class="text-[10px] text-slate-400">Đồng bộ toàn mạch</span>
+        </a>
+        <a href="/ai_studio" class="flex flex-col justify-between p-2.5 rounded-xl bg-fuchsia-950/60 hover:bg-fuchsia-900/70 border border-fuchsia-500/40 text-fuchsia-200 transition">
+          <span class="text-base">🧠</span>
+          <span class="font-bold mt-1">AI SAR Studio</span>
+          <span class="text-[10px] text-slate-400">Gán nhãn &amp; Train INT8</span>
+        </a>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+        <input id="hubDiscordInput" type="url" class="flex-1 min-w-[240px] bg-slate-950/90 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 text-xs focus:outline-none focus:border-teal-400" placeholder="Dán link Discord Webhook (https://discord.com/api/webhooks/...) để bật cảnh báo tức thì" />
+        <button type="button" onclick="saveQuickDiscordAndTest()" class="px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 font-bold transition cursor-pointer">
+          🔔 Lưu &amp; Test Discord
+        </button>
+        <button type="button" onclick="triggerOneClickModuleSync()" class="px-3 py-1.5 rounded-lg bg-teal-500/20 hover:bg-teal-500/35 border border-teal-400/50 text-teal-200 font-bold transition cursor-pointer">
+          🔄 Đồng Bộ Trạm Bờ + Phao
+        </button>
+        <span id="hubActionMsg" class="text-[11px] text-cyan-300"></span>
+      </div>
+    </section>
+
+    <!-- REAL HARDWARE TRUTH MATRIX (CÓ BÁO CÓ • KHÔNG BÁO KHÔNG + CẢNH BÁO) -->
+    <section id="realHardwareTruthCard" class="glass-card rounded-2xl p-3.5 border border-amber-500/40 font-mono text-xs space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 font-bold">KIỂM TRA THẬT 100%</span>
+          <span class="text-slate-200 font-semibold">16 Cảm Biến &amp; Linh Kiện (Có báo CÓ • Không báo KHÔNG)</span>
+        </div>
+        <span id="hwTruthSummary" class="px-2.5 py-0.5 rounded-full bg-rose-950/80 border border-rose-500/50 text-rose-300 font-bold">⛔ CHƯA KẾT NỐI PHAO (0/16)</span>
+      </div>
+      <div id="hwTruthAlertBar" class="p-2.5 rounded-xl bg-rose-950/60 border border-rose-500/50 text-rose-200 text-[11px] font-semibold">
+        ⛔ CHƯA NHẬN ĐƯỢC TÍN HIỆU TỪ PHAO USV / TRẠM BỜ — MỌI THÔNG SỐ ĐANG ĐỂ TRỐNG (--).
+      </div>
+      <div id="hwTruthGrid" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2"></div>
+    </section>
+
     <!-- TACTICAL MISSION, SIREN, COMPASS VERTICAL, LORA & GRID BAR -->
     <section class="glass-card rounded-2xl p-3.5 border border-cyan-500/35 font-mono text-xs space-y-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -316,6 +421,24 @@
           </span>
           <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300" id="tacSafetyPill">
             🛡️ RTCA/IP67: BÌNH THƯỜNG
+          </span>
+          <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-emerald-300" id="tacAdsPill">
+            ⚡ ADS1115 16-bit: --
+          </span>
+          <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-cyan-300" id="tacSonarLidarPill">
+            🌊 Siêu âm + LiDAR: --
+          </span>
+          <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400" id="tacDhtPill">
+            🌡️ DHT11: --
+          </span>
+          <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400" id="tacHcsr04Pill">
+            📏 HC-SR04 #2: --
+          </span>
+          <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400" id="tacCamAiPill">
+            📷 Edge AI: --
+          </span>
+          <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400" id="tacLidarPwmPill">
+            🌀 LiDAR PWM: --
           </span>
         </div>
         <span id="tacCmdStatus" class="text-[11px] text-slate-400">Điều khiển Trạm Bờ LoRa TURBO SF7/500kHz +20dBm sẵn sàng</span>
@@ -540,19 +663,19 @@
             <div class="text-[11px] text-slate-400 mb-1 font-sans font-medium">Phân mức QCVN 08:2023 (Theo chỉ số xấu nhất):</div>
             <div class="flex items-center justify-between px-2 py-1 rounded bg-slate-900/70 border-l-4 border-cyan-400">
               <span class="text-cyan-300 font-semibold">Mức A (Tốt)</span>
-              <span class="text-slate-400 text-[11px]">DO &ge;6 · pH 6.5-8.5</span>
+              <span class="text-slate-400 text-[11px]">DO &ge;6 | pH 6.5-8.5</span>
             </div>
             <div class="flex items-center justify-between px-2 py-1 rounded bg-slate-900/70 border-l-4 border-emerald-500">
               <span class="text-emerald-400 font-semibold">Mức B (Trung bình)</span>
-              <span class="text-slate-400 text-[11px]">DO &ge;5 · Thủy sản/NN</span>
+              <span class="text-slate-400 text-[11px]">DO &ge;5 | Thủy sản/NN</span>
             </div>
             <div class="flex items-center justify-between px-2 py-1 rounded bg-slate-900/70 border-l-4 border-yellow-400">
               <span class="text-yellow-300 font-semibold">Mức C (Xấu)</span>
-              <span class="text-slate-400 text-[11px]">DO &ge;4 · Giao thông thủy</span>
+              <span class="text-slate-400 text-[11px]">DO &ge;4 | Giao thông thủy</span>
             </div>
             <div class="flex items-center justify-between px-2 py-1 rounded bg-slate-900/70 border-l-4 border-red-500">
               <span class="text-red-400 font-semibold">Mức D (Ô nhiễm)</span>
-              <span class="text-slate-400 text-[11px]">DO &lt;4 · Vượt ngưỡng!</span>
+              <span class="text-slate-400 text-[11px]">DO &lt;4 | Vượt ngưỡng!</span>
             </div>
           </div>
         </div>
@@ -1036,20 +1159,20 @@
             <div class="absolute bottom-2 left-2 z-20 bg-slate-950/90 backdrop-blur-md border border-cyan-500/40 rounded-lg p-2 font-mono text-[11px] text-slate-200 space-y-1 shadow-lg pointer-events-auto">
               <div class="flex items-center gap-1.5 text-cyan-300 font-bold">
                 <i data-lucide="map-pin" class="w-3.5 h-3.5 text-rose-400"></i>
-                <span id="valLat">21.054820° N</span>, <span id="valLng">105.821450° E</span>
+                <span id="valLat">CHƯA FIX GPS</span><span id="valLng"></span>
               </div>
               <div class="text-[10px] text-slate-400 flex items-center justify-between gap-3">
-                <span>Cách Home: <strong id="valHomeDist" class="text-white">0.0 m</strong></span>
-                <span id="geofencePill" class="px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-400 font-bold">VÙNG AN TOÀN (200m)</span>
+                <span>Cách Home: <strong id="valHomeDist" class="text-slate-400">--</strong></span>
+                <span id="geofencePill" class="px-1.5 py-0.2 rounded text-[9px] bg-slate-800 text-slate-400 font-bold">CHỜ FIX GPS</span>
               </div>
             </div>
 
             <!-- Floating Speed, Sats & Heading Overlay -->
             <div class="absolute top-2 right-2 z-20 bg-slate-950/90 backdrop-blur-md border border-slate-700/80 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-emerald-400 font-semibold shadow-lg space-y-0.5">
               <div class="flex items-center gap-2">
-                <span class="flex items-center gap-1 text-slate-300"><i data-lucide="satellite" class="w-3 h-3 text-cyan-400"></i> <strong id="valSatsBadge" class="text-cyan-300">11</strong> Sats</span>
+                <span class="flex items-center gap-1 text-slate-300"><i data-lucide="satellite" class="w-3 h-3 text-cyan-400"></i> <strong id="valSatsBadge" class="text-cyan-300">--</strong> Sats</span>
                 <span>•</span>
-                <span id="valSpeed">3.4</span> km/h
+                <span id="valSpeed">--</span> km/h
               </div>
               <div class="text-[10px] text-slate-400">
                 Mũi: <span id="valHeading" class="text-white font-bold">068°</span> NE
@@ -1330,7 +1453,7 @@
 
     const _savedUsvMode = localStorage.getItem('usv_mode') || 'auto';
     let APP_CONFIG = {
-      mode: (_savedUsvMode === 'api') ? 'auto' : _savedUsvMode, // 'auto' | 'local' | 'cloud' | 'sim'
+      mode: (_savedUsvMode === 'api' || _savedUsvMode === 'sim') ? 'auto' : _savedUsvMode, // 'auto' | 'local' | 'cloud' | 'sim'
       apiUrl: localStorage.getItem('usv_api_url') || (window.UsvCore && window.UsvCore.GAS_DEFAULT_URL) || 'https://script.google.com/macros/s/AKfycbzcdsFjdE1jkOlEQcafJ4BhnYB4wLumgYNlLkmcj7EeUUatMWIqFr6OJZfGpW2uuB1hZg/exec',
       pollIntervalMs: 4000
     };
@@ -1369,15 +1492,15 @@
       tier1_wqi: null,
       tier2_wqi: null,
       tier3_wqi: null,
-      lat: window.UsvCore ? window.UsvCore.DEFAULT_HOME.lat : 21.054820,
-      lng: window.UsvCore ? window.UsvCore.DEFAULT_HOME.lng : 105.821450,
+      lat: null,
+      lng: null,
       gps_fix: false,
-      heading: 0,
-      speed: 0.0,
-      gps_sats: 0,
-      hdop: 0.0,
-      roll: 0.0,
-      pitch: 0.0,
+      heading: null,
+      speed: null,
+      gps_sats: null,
+      hdop: null,
+      roll: null,
+      pitch: null,
       batt_v: null,
       batt_pct: null,
       load_a: null,
@@ -1390,11 +1513,27 @@
       net_status: 'CHỜ KẾT NỐI',
       latency_ms: null,
       seq: 0,
+      hwm: 0,
+      alr: 0,
       flags2: 0,
       bflags: 0,
       s3_bflags: 0,
       dist_f: 0,
       distf: 0,
+      dht_ok: false,
+      air_temp: null,
+      air_hum: null,
+      hull_cond_warn: false,
+      hcsr04_ok: false,
+      hcsr04_cm: null,
+      rear_obs_stop: false,
+      ads1115: false,
+      lidar_ok: false,
+      lidar_cm: null,
+      lidar_hz: null,
+      lidar_pwm: null,
+      cam_online: false,
+      cam_ai: null,
       online: false,
       hasRealProfile: false
     };
@@ -1460,8 +1599,10 @@
         if (mEl) mEl.innerHTML = '<div style="padding:24px;text-align:center;color:#94a3b8;font-family:monospace;font-size:12px;">Bản đồ Leaflet tạm thời không khả dụng (Offline AP Mode)</div>';
         return;
       }
+      const initLat = telemetry.lat ?? homeLocation.lat;
+      const initLng = telemetry.lng ?? homeLocation.lng;
       map = L.map('usvMap', {
-        center: [telemetry.lat, telemetry.lng],
+        center: [initLat, initLng],
         zoom: 17,
         zoomControl: true,
         attributionControl: false
@@ -1531,7 +1672,9 @@
       homeMarker = L.marker([homeLocation.lat, homeLocation.lng], { icon: homeIcon }).addTo(map).bindPopup('<b>Trạm Bờ / Vị Trí Home Neo Đậu</b>');
 
       // Distance Line from Home to Buoy
-      homeDistanceLine = L.polyline([[homeLocation.lat, homeLocation.lng], [telemetry.lat, telemetry.lng]], {
+      const markerLat = telemetry.lat ?? homeLocation.lat;
+      const markerLng = telemetry.lng ?? homeLocation.lng;
+      homeDistanceLine = L.polyline([[homeLocation.lat, homeLocation.lng], [markerLat, markerLng]], {
         color: '#f59e0b',
         weight: 2,
         opacity: 0.75,
@@ -1539,15 +1682,15 @@
       }).addTo(map);
 
       // Custom Rotatable USV Buoy Marker
-      const buoyIcon = createBuoyIcon(telemetry.heading);
-      buoyMarker = L.marker([telemetry.lat, telemetry.lng], { icon: buoyIcon }).addTo(map);
+      const buoyIcon = createBuoyIcon(telemetry.heading ?? 0);
+      buoyMarker = L.marker([markerLat, markerLng], { icon: buoyIcon }).addTo(map);
       buoyMarker.bindPopup(buildBuoyPopupHtml());
     }
 
     function buildBuoyPopupHtml() {
       const esc = (s) => window.UsvCore ? window.UsvCore.escapeHtml(s) : String(s == null ? '' : s);
-      const latStr = (telemetry.lat ?? 0).toFixed(6);
-      const lngStr = (telemetry.lng ?? 0).toFixed(6);
+      const latStr = telemetry.gps_fix && telemetry.lat !== null ? telemetry.lat.toFixed(6) : 'CHƯA FIX';
+      const lngStr = telemetry.gps_fix && telemetry.lng !== null ? telemetry.lng.toFixed(6) : 'CHƯA FIX';
       const wqiStr = telemetry.wqi !== null ? `${telemetry.wqi} (${esc(telemetry.wqi_grade)})` : '--';
       const phStr = telemetry.ph !== null ? telemetry.ph.toFixed(2) : '--';
       return `
@@ -1604,10 +1747,18 @@
     }
 
     function centerMapOnBuoy() {
+      if (!telemetry.gps_fix || telemetry.lat === null || telemetry.lng === null) {
+        alert('Chưa có tín hiệu GPS thực từ phao USV!');
+        return;
+      }
       if (map) map.panTo([telemetry.lat, telemetry.lng], { animate: true, duration: 0.6 });
     }
 
     function setHomeToCurrentPosition() {
+      if (!telemetry.gps_fix || telemetry.lat === null || telemetry.lng === null) {
+        alert('Chưa có tín hiệu GPS thực để đặt Home!');
+        return;
+      }
       homeLocation = { lat: telemetry.lat, lng: telemetry.lng };
       if (homeMarker) homeMarker.setLatLng([homeLocation.lat, homeLocation.lng]);
       if (geofenceCircle) geofenceCircle.setLatLng([homeLocation.lat, homeLocation.lng]);
@@ -1616,6 +1767,10 @@
     }
 
     function openExternalGoogleMaps() {
+      if (!telemetry.gps_fix || telemetry.lat === null || telemetry.lng === null) {
+        alert('Chưa có tọa độ GPS thực từ phao!');
+        return;
+      }
       const url = `https://www.google.com/maps/dir/?api=1&destination=${telemetry.lat},${telemetry.lng}`;
       window.open(url, '_blank', 'noopener,noreferrer');
     }
@@ -1845,6 +2000,44 @@
     // -------------------------------------------------------------------------
     // 5. POLLING ENGINE (EVERY 4 SECONDS ?mode=status) & SIMULATION GENERATOR
     // -------------------------------------------------------------------------
+    let voiceAlertsEnabled = false;
+    let lastVoiceAlertMs = 0;
+
+    function toggleVoiceAlerts() {
+      voiceAlertsEnabled = !voiceAlertsEnabled;
+      const vb = document.getElementById('voiceAlertBtn');
+      if (vb) {
+        vb.textContent = voiceAlertsEnabled ? '🔊 Giọng nói: BẬT' : '🔇 Giọng nói';
+        vb.className = voiceAlertsEnabled
+          ? 'px-2 py-1.5 rounded-lg bg-rose-950/70 border border-rose-400/70 text-rose-200 text-xs font-mono font-semibold transition'
+          : 'px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-400 text-slate-300 text-xs font-mono font-semibold transition';
+      }
+      if (!voiceAlertsEnabled && 'speechSynthesis' in window) {
+        try { window.speechSynthesis.cancel(); } catch (_) {}
+      }
+    }
+
+    function maybeSpeakPortalAlert(tel, cai) {
+      if (!voiceAlertsEnabled || !('speechSynthesis' in window)) return;
+      const nowMs = Date.now();
+      if (nowMs - lastVoiceAlertMs < 15000) return;
+      let msg = '';
+      if (cai && cai.person_detected) {
+        msg = `Cảnh báo cứu nạn! Phát hiện người trên mặt nước, độ tin cậy ${Math.round(Number(cai.person_pct || 0))} phần trăm.`;
+      } else if (tel && tel.wqi !== null && tel.wqi > 0 && tel.wqi <= 25) {
+        msg = `Cảnh báo ô nhiễm nặng QCVN mức D, chỉ số W Q I là ${Math.round(tel.wqi)}.`;
+      }
+      if (!msg) return;
+      lastVoiceAlertMs = nowMs;
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(msg);
+        u.lang = 'vi-VN';
+        u.rate = 1.04;
+        window.speechSynthesis.speak(u);
+      } catch (_) {}
+    }
+
     function toggleSound() {
       soundEnabled = !soundEnabled;
       const btn = document.getElementById('soundBtn');
@@ -1920,12 +2113,41 @@
       // Mode: AUTO or LOCAL (skip relative /api/* on non-local hosts)
       if (localGcs && (APP_CONFIG.mode === 'auto' || APP_CONFIG.mode === 'local')) {
         try {
-          const json = window.UsvCore
-            ? await window.UsvCore.safeFetchJson(GCS_LOCAL_URL, { signal: activePollController.signal }, 1200)
-            : await (await fetch(GCS_LOCAL_URL, { signal: activePollController.signal, cache: 'no-store' })).json();
+          const [json, diagJson] = await Promise.all([
+            window.UsvCore
+              ? window.UsvCore.safeFetchJson(GCS_LOCAL_URL, { signal: activePollController.signal }, 1200)
+              : fetch(GCS_LOCAL_URL, { signal: activePollController.signal, cache: 'no-store' }).then(r => r.json()),
+            (window.UsvCore
+              ? window.UsvCore.safeFetchJson('/api/diag', { signal: activePollController.signal }, 1200)
+              : fetch('/api/diag', { signal: activePollController.signal, cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+            ).catch(() => null)
+          ]);
           telemetry.latency_ms = Math.round(performance.now() - startTime);
           mergeIncomingApiJson(json);
-          setConnectionBadge('📡 LORA TRẠM BỜ (LOCAL)', true);
+          if (diagJson && typeof diagJson === 'object') {
+            telemetry.cam_online = Boolean(diagJson.cam_online);
+            telemetry.cam_ai = (diagJson.cam_ai && typeof diagJson.cam_ai === 'object') ? diagJson.cam_ai : null;
+            if (diagJson.pdr_pct != null && Number.isFinite(Number(diagJson.pdr_pct))) {
+              telemetry.pdr_pct = Number(diagJson.pdr_pct);
+            }
+            if (diagJson.rf_health) telemetry.rf_health = String(diagJson.rf_health);
+            if (diagJson.lidar_pwm != null && Number.isFinite(Number(diagJson.lidar_pwm))) {
+              telemetry.lidar_pwm = Number(diagJson.lidar_pwm);
+            }
+            if (diagJson.lidar_ok !== undefined) telemetry.lidar_ok = Boolean(diagJson.lidar_ok);
+            if (diagJson.lidar_hz != null) telemetry.lidar_hz = Number(diagJson.lidar_hz);
+            if (diagJson.hull_cond_warn !== undefined) telemetry.hull_cond_warn = Boolean(diagJson.hull_cond_warn);
+            if (diagJson.rear_obs_stop !== undefined) telemetry.rear_obs_stop = Boolean(diagJson.rear_obs_stop);
+          }
+          maybeSpeakPortalAlert(telemetry, telemetry.cam_ai);
+          if (telemetry.is_demo) {
+            setConnectionBadge(`🧪 DEMO: ${String(json.demo_scenario || 'SIM').toUpperCase()}`, false);
+          } else if (telemetry.online && !telemetry.stale) {
+            const pdrSuffix = telemetry.pdr_pct != null ? ` (PDR ${telemetry.pdr_pct}%)` : ' (ĐÃ KẾT NỐI)';
+            setConnectionBadge(`📡 LORA TRẠM BỜ${pdrSuffix}`, true);
+          } else {
+            setConnectionBadge('⛔ CHƯA KẾT NỐI PHAO (TRẠM BỜ CHỜ)', false);
+          }
           success = true;
         } catch (err) {
           // If local failed and mode is auto, fall through to cloud
@@ -1942,7 +2164,15 @@
             : await (await fetch(targetUrl, { method: 'GET', signal: activePollController.signal, cache: 'no-store' })).json();
           telemetry.latency_ms = Math.round(performance.now() - startTime);
           mergeIncomingApiJson(json);
-          setConnectionBadge('🛰️ 4G VIETTEL CLOUD', true);
+          if (telemetry.online && !telemetry.stale) {
+            const srcTag = String(telemetry.src || '').toUpperCase();
+            const badge = srcTag.includes('USV_S3_WIFI')
+              ? '📶 ESP32-S3 WI-FI CLOUD (ONLINE)'
+              : (srcTag.includes('ESP32_WIFI') ? '📶 TRẠM BỜ WI-FI CLOUD (ONLINE)' : '🛰️ CLOUD 4G / WI-FI (ONLINE)');
+            setConnectionBadge(badge, true);
+          } else {
+            setConnectionBadge(telemetry.ts ? `⛔ CHƯA KẾT NỐI PHAO (CŨ: ${telemetry.ts})` : '⛔ CHƯA KẾT NỐI PHAO', false);
+          }
           success = true;
         } catch (err) {
           console.warn('Cloud poll error:', err.message);
@@ -1956,17 +2186,20 @@
           telemetry.latency_ms = Math.floor(28 + Math.random() * 15);
           setConnectionBadge('🧪 DIGITAL TWIN (GIẢ LẬP)', false);
         } else {
-          setConnectionBadge('⏳ CHỜ DỮ LIỆU PHẦN CỨNG', false);
+          telemetry.online = false;
+          telemetry.stale = true;
+          hasLiveTelemetry = false;
+          setConnectionBadge('⛔ CHƯA KẾT NỐI PHAO', false);
         }
       }
 
-      if (success || APP_CONFIG.mode === 'sim') {
+      if ((success && hasLiveTelemetry && !telemetry.is_demo) || APP_CONFIG.mode === 'sim') {
         recordHistorySample();
       }
       updateDashboardDOM();
 
-      // Sound Alarm trigger only when live/sim telemetry is active
-      if (hasLiveTelemetry) {
+      // Sound Alarm trigger only when fresh live or sim telemetry is active (skip for demo preview)
+      if ((hasLiveTelemetry && telemetry.online && !telemetry.stale && !telemetry.is_demo) || APP_CONFIG.mode === 'sim') {
         const isWaterCritical = (telemetry.ph !== null && telemetry.ph > 0.1 && (telemetry.ph < 6.0 || telemetry.ph > 8.8)) || (telemetry.do_mgl !== null && telemetry.do_mgl > 0.1 && telemetry.do_mgl < 3.5);
         const isLeakOrTilt = ((telemetry.s3_bflags || 0) & 0x08) || (Math.abs(telemetry.roll || 0) > 15) || (Math.abs(telemetry.pitch || 0) > 15);
         const isLinkLost = (telemetry.online === false) && (APP_CONFIG.mode === 'local');
@@ -1991,21 +2224,72 @@
       const norm = window.UsvCore ? window.UsvCore.normalizeTelemetry(data) : null;
       if (!norm) return;
 
-      hasLiveTelemetry = Boolean(
-        norm.online ||
-        (norm.seq !== null && norm.seq > 0) ||
-        (norm.ph !== null && norm.ph > 0.1) ||
-        (norm.temp !== null && norm.temp > 0.1) ||
-        (norm.ntu !== null && norm.ntu > 0.1)
-      );
+      const isFreshLive = Boolean(norm.online && !norm.stale);
+      hasLiveTelemetry = isFreshLive;
+      telemetry.is_demo = Boolean(data.is_demo || norm.is_demo);
       telemetry.ts = norm.ts || '';
-      telemetry.online = norm.online;
+      telemetry.online = Boolean(norm.online);
       telemetry.stale = Boolean(norm.stale);
       telemetry.port = norm.port || '';
+      telemetry.src = norm.src || '';
       if (norm.seq !== null) {
         telemetry.seq = norm.seq;
         packetCounter = norm.seq;
-      } else {
+      }
+
+      if (!isFreshLive) {
+        // Khi chưa kết nối phao hoặc dữ liệu Cloud đã cũ (>120s), xóa chỉ số sống để tránh hiển thị số cũ/cảnh báo giả
+        telemetry.is_demo = false;
+        telemetry.seq = null;
+        telemetry.ph = null;
+        telemetry.do_mgl = null;
+        telemetry.tds = null;
+        telemetry.ec = null;
+        telemetry.ntu = null;
+        telemetry.water_temp = null;
+        telemetry.winch_depth = 0.0;
+        telemetry.wqi = null;
+        telemetry.wqi_grade = 'CHƯA KẾT NỐI';
+        telemetry.batt_v = null;
+        telemetry.batt_pct = null;
+        telemetry.load_a = null;
+        telemetry.power_w = null;
+        telemetry.rssi_dbm = null;
+        telemetry.csq = null;
+        telemetry.roll = null;
+        telemetry.pitch = null;
+        telemetry.heading = null;
+        telemetry.speed = null;
+        telemetry.gps_sats = null;
+        telemetry.gcst = null;
+        telemetry.ct1_bottom = 0;
+        telemetry.ct2_home = 0;
+        telemetry.lat = null;
+        telemetry.lng = null;
+        telemetry.hdop = null;
+        telemetry.hwm = 0;
+        telemetry.alr = 0;
+        telemetry.dht_ok = false;
+        telemetry.air_temp = null;
+        telemetry.air_hum = null;
+        telemetry.hull_cond_warn = false;
+        telemetry.hcsr04_ok = false;
+        telemetry.hcsr04_cm = null;
+        telemetry.rear_obs_stop = false;
+        telemetry.ads1115 = false;
+        telemetry.lidar_ok = false;
+        telemetry.lidar_cm = null;
+        telemetry.lidar_hz = null;
+        telemetry.lidar_pwm = null;
+        telemetry.cam_online = false;
+        telemetry.cam_ai = null;
+        telemetry.gps_fix = false;
+        telemetry.hasRealProfile = false;
+        telemetry.winch_state = 'CHƯA KẾT NỐI';
+        return;
+      }
+
+      if (norm.seq === null) {
         packetCounter++;
         telemetry.seq = packetCounter;
       }
@@ -2022,6 +2306,8 @@
       telemetry.flags2 = norm.flags2;
       telemetry.bflags = norm.s3_bflags;
       telemetry.s3_bflags = norm.s3_bflags;
+      telemetry.hwm = norm.hwm ?? 0;
+      telemetry.alr = norm.alr ?? 0;
       telemetry.dist_f = norm.dist_f;
       telemetry.distf = norm.dist_f;
       telemetry.adf = norm.adf;
@@ -2030,12 +2316,28 @@
       telemetry.rmin = norm.rmin;
       telemetry.lora_prof = norm.lora_prof;
       telemetry.snr = norm.snr;
+      telemetry.dht_ok = Boolean(norm.dht_ok);
+      telemetry.air_temp = norm.air_temp;
+      telemetry.air_hum = norm.air_hum;
+      telemetry.hull_cond_warn = Boolean(norm.hull_cond_warn);
+      telemetry.hcsr04_ok = Boolean(norm.hcsr04_ok);
+      telemetry.hcsr04_cm = norm.hcsr04_cm;
+      telemetry.rear_obs_stop = Boolean(norm.rear_obs_stop);
+      telemetry.ads1115 = Boolean(norm.ads1115);
+      telemetry.lidar_ok = Boolean(norm.lidar_ok);
+      telemetry.lidar_cm = norm.lidar_cm;
+      telemetry.lidar_hz = norm.lidar_hz;
+      telemetry.lidar_pwm = norm.lidar_pwm;
+      telemetry.cam_online = Boolean(norm.cam_online);
+      telemetry.cam_ai = norm.cam_ai;
 
       if (norm.lat !== null && norm.lng !== null && (Math.abs(norm.lat) > 0.001 || Math.abs(norm.lng) > 0.001)) {
         telemetry.lat = norm.lat;
         telemetry.lng = norm.lng;
         telemetry.gps_fix = true;
       } else {
+        telemetry.lat = null;
+        telemetry.lng = null;
         telemetry.gps_fix = false;
       }
       if (norm.hdg !== null) telemetry.heading = norm.hdg;
@@ -2124,10 +2426,16 @@
       }
 
       // Slight autonomous USV GPS movement along trajectory
-      telemetry.heading = (telemetry.heading + Math.round(jitter(8)) + 360) % 360;
+      const baseHdg = telemetry.heading ?? 68;
+      const baseLat = telemetry.lat ?? homeLocation.lat;
+      const baseLng = telemetry.lng ?? homeLocation.lng;
+      telemetry.heading = (baseHdg + Math.round(jitter(8)) + 360) % 360;
       const rad = (telemetry.heading * Math.PI) / 180;
-      telemetry.lat = +(telemetry.lat + Math.cos(rad) * 0.000045).toFixed(6);
-      telemetry.lng = +(telemetry.lng + Math.sin(rad) * 0.000045).toFixed(6);
+      telemetry.lat = +(baseLat + Math.cos(rad) * 0.000045).toFixed(6);
+      telemetry.lng = +(baseLng + Math.sin(rad) * 0.000045).toFixed(6);
+      telemetry.gps_fix = true;
+      telemetry.hwm = 16383;
+      telemetry.alr = 0;
       telemetry.speed = activeScenario === 'storm_tilt' ? telemetry.speed : +(3.2 + Math.abs(jitter(0.8))).toFixed(1);
       telemetry.gps_sats = Math.min(14, Math.max(8, Math.round(11 + jitter(2))));
 
@@ -2224,6 +2532,9 @@
     function updateDashboardDOM() {
       const now = new Date();
       const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      const hwMaskNow = Number(telemetry.hwm || 0);
+      const hasHwm = hwMaskNow > 0;
+      const hasHwBit = (bit) => (!hasHwm || (hwMaskNow & (1 << bit)) !== 0);
       setEl('headerTimestamp', now.toLocaleString('vi-VN', { hour12: false }));
 
       // Update Real-Time Hardware Sync Pipeline
@@ -2286,21 +2597,27 @@
       }
       setEl('wqiAdvice', wqiInfo.advice);
 
-      // 2. Hydrological Sensors
+      // 2. Hydrological Sensors (gated by hwMaskNow)
+      const phSensorOk = hasHwBit(1);
+      const tdsSensorOk = hasHwBit(2);
+      const ntuSensorOk = hasHwBit(3);
+      const tempSensorOk = hasHwBit(0);
+
       // pH (Alert if outside 6.5 - 8.5)
-      setEl('valPh', telemetry.ph !== null ? telemetry.ph.toFixed(2) : '--');
-      setEl('valPhMv', telemetry.ph_mv !== null ? `${telemetry.ph_mv > 0 ? '+' : ''}${telemetry.ph_mv} mV` : '-- mV');
-      document.getElementById('phBar').style.width = telemetry.ph !== null ? `${Math.min(100, (telemetry.ph / 14) * 100)}%` : '0%';
+      const phShow = phSensorOk ? telemetry.ph : null;
+      setEl('valPh', phShow !== null ? phShow.toFixed(2) : '--');
+      setEl('valPhMv', (phSensorOk && telemetry.ph_mv !== null) ? `${telemetry.ph_mv > 0 ? '+' : ''}${telemetry.ph_mv} mV` : '-- mV');
+      document.getElementById('phBar').style.width = phShow !== null ? `${Math.min(100, (phShow / 14) * 100)}%` : '0%';
       const phCard = document.getElementById('phCard');
       const phBadge = document.getElementById('phStatusBadge');
-      const isPhAlert = telemetry.ph !== null && telemetry.ph > 0.1 && (telemetry.ph < 6.5 || telemetry.ph > 8.5);
-      if (telemetry.ph === null || telemetry.ph <= 0.1) {
+      const isPhAlert = phShow !== null && phShow > 0.1 && (phShow < 6.5 || phShow > 8.5);
+      if (!phSensorOk || phShow === null || phShow <= 0.1) {
         phCard.classList.remove('glass-card-danger');
-        phBadge.textContent = telemetry.ph === null ? 'CHỜ DỮ LIỆU' : 'CHƯA CẮM';
+        phBadge.textContent = !phSensorOk ? 'CHƯA CẮM' : (phShow === null ? 'CHỜ DỮ LIỆU' : 'CHƯA CẮM');
         phBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300 border border-slate-700';
       } else if (isPhAlert) {
         phCard.classList.add('glass-card-danger');
-        phBadge.textContent = telemetry.ph < 6.5 ? 'CẢNH BÁO AXIT' : 'CẢNH BÁO KIỀM';
+        phBadge.textContent = phShow < 6.5 ? 'CẢNH BÁO AXIT' : 'CẢNH BÁO KIỀM';
         phBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/20 text-red-300 border border-red-500/50';
       } else {
         phCard.classList.remove('glass-card-danger');
@@ -2309,15 +2626,16 @@
       }
 
       // DO (Henry's Law)
-      setEl('valDo', telemetry.do_mgl !== null ? telemetry.do_mgl.toFixed(2) : '--');
-      setEl('valDoSat', telemetry.do_sat !== null ? `${telemetry.do_sat}%` : '--%');
-      setEl('valDoTheo', telemetry.do_theo !== null ? `${telemetry.do_theo} mg/L` : '-- mg/L');
-      document.getElementById('doBar').style.width = telemetry.do_mgl !== null ? `${Math.min(100, (telemetry.do_mgl / 14) * 100)}%` : '0%';
+      const doShow = phSensorOk ? telemetry.do_mgl : null;
+      setEl('valDo', doShow !== null ? doShow.toFixed(2) : '--');
+      setEl('valDoSat', (phSensorOk && telemetry.do_sat !== null) ? `${telemetry.do_sat}%` : '--%');
+      setEl('valDoTheo', (phSensorOk && telemetry.do_theo !== null) ? `${telemetry.do_theo} mg/L` : '-- mg/L');
+      document.getElementById('doBar').style.width = doShow !== null ? `${Math.min(100, (doShow / 14) * 100)}%` : '0%';
       const doBadge = document.getElementById('doStatusBadge');
-      if (telemetry.do_mgl === null || telemetry.do_mgl <= 0.1) {
-        doBadge.textContent = 'CHỜ DỮ LIỆU';
+      if (!phSensorOk || doShow === null || doShow <= 0.1) {
+        doBadge.textContent = !phSensorOk ? 'CHƯA CẮM' : 'CHỜ DỮ LIỆU';
         doBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300 border border-slate-700';
-      } else if (telemetry.do_mgl < 4.0) {
+      } else if (doShow < 4.0) {
         doBadge.textContent = 'THIẾU OXY!';
         doBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/20 text-red-300 border border-red-500/50';
       } else {
@@ -2326,15 +2644,16 @@
       }
 
       // TDS & EC
-      setEl('valTds', telemetry.tds !== null ? telemetry.tds : '--');
-      setEl('valEc', telemetry.ec !== null ? telemetry.ec : '--');
-      setEl('valSalinity', telemetry.salinity !== null ? `${telemetry.salinity} PSU (ppt)` : '-- PSU');
+      const tdsShow = tdsSensorOk ? telemetry.tds : null;
+      setEl('valTds', tdsShow !== null ? tdsShow : '--');
+      setEl('valEc', (tdsSensorOk && telemetry.ec !== null) ? telemetry.ec : '--');
+      setEl('valSalinity', (tdsSensorOk && telemetry.salinity !== null) ? `${telemetry.salinity} PSU (ppt)` : '-- PSU');
       const tdsBadge = document.getElementById('tdsStatusBadge');
       if (tdsBadge) {
-        if (telemetry.tds === null) {
-          tdsBadge.textContent = 'CHỜ DỮ LIỆU';
+        if (!tdsSensorOk || tdsShow === null) {
+          tdsBadge.textContent = !tdsSensorOk ? 'CHƯA CẮM' : 'CHỜ DỮ LIỆU';
           tdsBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300 border border-slate-700';
-        } else if (telemetry.tds > 500) {
+        } else if (tdsShow > 500) {
           tdsBadge.textContent = 'KHOÁNG CAO!';
           tdsBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50';
         } else {
@@ -2344,14 +2663,15 @@
       }
 
       // NTU
-      setEl('valNtu', telemetry.ntu !== null ? telemetry.ntu.toFixed(1) : '--');
-      setEl('valTss', telemetry.tss !== null ? `${telemetry.tss} mg/L` : '-- mg/L');
-      document.getElementById('ntuBar').style.width = telemetry.ntu !== null ? `${Math.min(100, (telemetry.ntu / 1000) * 100)}%` : '0%';
+      const ntuShow = ntuSensorOk ? telemetry.ntu : null;
+      setEl('valNtu', ntuShow !== null ? ntuShow.toFixed(1) : '--');
+      setEl('valTss', (ntuSensorOk && telemetry.tss !== null) ? `${telemetry.tss} mg/L` : '-- mg/L');
+      document.getElementById('ntuBar').style.width = ntuShow !== null ? `${Math.min(100, (ntuShow / 1000) * 100)}%` : '0%';
       const ntuBadge = document.getElementById('ntuStatusBadge');
-      if (telemetry.ntu === null) {
-        ntuBadge.textContent = 'CHỜ DỮ LIỆU';
+      if (!ntuSensorOk || ntuShow === null) {
+        ntuBadge.textContent = !ntuSensorOk ? 'CHƯA CẮM' : 'CHỜ DỮ LIỆU';
         ntuBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-300 border border-slate-700';
-      } else if (telemetry.ntu > 100) {
+      } else if (ntuShow > 100) {
         ntuBadge.textContent = 'ĐỘ ĐỤC CAO!';
         ntuBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50';
       } else {
@@ -2360,8 +2680,9 @@
       }
 
       // DS18B20 Water Temp
-      setEl('valTemp', telemetry.water_temp !== null ? telemetry.water_temp.toFixed(1) : '--');
-      document.getElementById('tempBar').style.width = telemetry.water_temp !== null ? `${Math.min(100, (telemetry.water_temp / 50) * 100)}%` : '0%';
+      const tempShow = tempSensorOk ? telemetry.water_temp : null;
+      setEl('valTemp', tempShow !== null ? tempShow.toFixed(1) : '--');
+      document.getElementById('tempBar').style.width = tempShow !== null ? `${Math.min(100, (tempShow / 50) * 100)}%` : '0%';
       if (tiers.t1.temp !== null && tiers.t3.temp !== null) {
         setEl('valTempDelta', `${(tiers.t3.temp - tiers.t1.temp).toFixed(1)} °C`);
       } else {
@@ -2458,33 +2779,49 @@
         setEl(`${k}_wqi`, l.wqi !== null ? l.wqi : '--');
       });
 
-      // 4. GPS Map & Kinematics
-      const hdgNorm = ((Math.round(telemetry.heading || 0) % 360) + 360) % 360;
-      setEl('valLat', `${telemetry.lat.toFixed(6)}° N`);
-      setEl('valLng', `${telemetry.lng.toFixed(6)}° E`);
-      setEl('valSpeed', (telemetry.speed ?? 0).toFixed(1));
-      setEl('valHeading', `${String(hdgNorm).padStart(3, '0')}°`);
-      setEl('valSatsBadge', telemetry.gps_sats ?? 0);
-      setEl('hudHeadingText', `${String(hdgNorm).padStart(3, '0')}°`);
-      setEl('kinHeading', `${hdgNorm}° (${getCompassDirection(hdgNorm)})`);
-      setEl('kinSpeed', `${(telemetry.speed ?? 0).toFixed(1)} km/h`);
-      setEl('valHdop', `${(telemetry.hdop ?? 0).toFixed(2)} m`);
+      // 4. GPS Map & Kinematics (gated by hwMaskNow)
+      const isSim = (APP_CONFIG.mode === 'sim');
+      const liveOrSim = hasLiveTelemetry || isSim;
+      const hasGpsFix = liveOrSim && hasHwBit(10) && telemetry.gps_fix && telemetry.lat !== null && telemetry.lng !== null;
+      const hasHeading = liveOrSim && hasHwBit(7) && telemetry.heading !== null && Number.isFinite(Number(telemetry.heading));
+      const hdgNorm = hasHeading ? (((Math.round(telemetry.heading) % 360) + 360) % 360) : 0;
+
+      if (hasGpsFix) {
+        setEl('valLat', `${telemetry.lat.toFixed(6)}° N`);
+        setEl('valLng', `, ${telemetry.lng.toFixed(6)}° E`);
+      } else {
+        setEl('valLat', liveOrSim ? 'CHỜ FIX GPS VỆ TINH' : 'CHƯA FIX GPS');
+        setEl('valLng', '');
+      }
+      setEl('valSpeed', (liveOrSim && telemetry.speed !== null) ? telemetry.speed.toFixed(1) : '--');
+      setEl('valHeading', hasHeading ? `${String(hdgNorm).padStart(3, '0')}°` : '--');
+      setEl('valSatsBadge', (liveOrSim && telemetry.gps_sats !== null) ? telemetry.gps_sats : '--');
+      setEl('hudHeadingText', hasHeading ? `${String(hdgNorm).padStart(3, '0')}°` : '--');
+      setEl('kinHeading', hasHeading ? `${hdgNorm}° (${getCompassDirection(hdgNorm)})` : '--');
+      setEl('kinSpeed', (liveOrSim && telemetry.speed !== null) ? `${telemetry.speed.toFixed(1)} km/h` : '-- km/h');
+      setEl('valHdop', (liveOrSim && telemetry.hdop !== null) ? `${telemetry.hdop.toFixed(2)} m` : '--');
 
       // Artificial Horizon & Tilt Indicator
-      const rollV = telemetry.roll ?? 0;
-      const pitchV = telemetry.pitch ?? 0;
-      setEl('valRoll', `${rollV > 0 ? '+' : ''}${rollV.toFixed(1)}°`);
-      setEl('valPitch', `${pitchV > 0 ? '+' : ''}${pitchV.toFixed(1)}°`);
+      const hasImu = liveOrSim && hasHwBit(6) && telemetry.roll !== null && telemetry.pitch !== null;
+      const rollV = hasImu ? telemetry.roll : 0;
+      const pitchV = hasImu ? telemetry.pitch : 0;
+      setEl('valRoll', hasImu ? `${rollV > 0 ? '+' : ''}${rollV.toFixed(1)}°` : '--');
+      setEl('valPitch', hasImu ? `${pitchV > 0 ? '+' : ''}${pitchV.toFixed(1)}°` : '--');
       const hudHorizon = document.getElementById('hudHorizon');
       if (hudHorizon) {
         hudHorizon.style.transform = `rotate(${-rollV}deg) translateY(${pitchV * 2.2}px)`;
       }
 
       // Tilt Anti-Capsize Alarm
-      const isTiltAlarm = Math.abs(rollV) > 15 || Math.abs(pitchV) > 15;
+      const isTiltAlarm = hasImu && (Math.abs(rollV) > 15 || Math.abs(pitchV) > 15);
       const tiltAlarmText = document.getElementById('tiltAlarmText');
       const imuBadge = document.getElementById('imuSafetyBadge');
-      if (isTiltAlarm) {
+      if (!hasImu) {
+        tiltAlarmText.textContent = 'CHƯA CÓ IMU';
+        tiltAlarmText.className = 'text-slate-400 font-semibold';
+        imuBadge.textContent = 'OFFLINE';
+        imuBadge.className = 'text-slate-400 font-bold';
+      } else if (isTiltAlarm) {
         tiltAlarmText.textContent = 'NGUY CƠ LẬT!';
         tiltAlarmText.className = 'text-red-400 font-bold animate-pulse';
         imuBadge.textContent = 'NGHIÊNG NGUY HIỂM';
@@ -2496,8 +2833,8 @@
         imuBadge.className = 'text-emerald-400 font-bold';
       }
 
-      // Update Leaflet Map Marker & Trajectory (Rotate existing arrow via CSS transform)
-      if (buoyMarker) {
+      // Update Leaflet Map Marker & Trajectory (only move buoy when real GPS fix exists)
+      if (buoyMarker && hasGpsFix) {
         buoyMarker.setLatLng([telemetry.lat, telemetry.lng]);
         const markerEl = buoyMarker.getElement();
         const arrowEl = markerEl ? markerEl.querySelector('.usv-arrow') : null;
@@ -2507,50 +2844,58 @@
           buoyMarker.setIcon(createBuoyIcon(hdgNorm));
         }
         buoyMarker.setPopupContent(buildBuoyPopupHtml());
+      } else if (buoyMarker) {
+        buoyMarker.setPopupContent(buildBuoyPopupHtml());
       }
-      if (trajectoryLine && telemetry.gps_fix) {
+      if (trajectoryLine && hasGpsFix && !telemetry.is_demo) {
         gpsPathCoords.push([telemetry.lat, telemetry.lng]);
         if (gpsPathCoords.length > 80) gpsPathCoords.shift();
         trajectoryLine.setLatLngs(gpsPathCoords);
       }
 
       // Update Home Distance Line & Geofence
-      const distToHome = calcDistanceMeters(homeLocation.lat, homeLocation.lng, telemetry.lat, telemetry.lng);
       const valHomeDistEl = document.getElementById('valHomeDist');
-      if (valHomeDistEl) valHomeDistEl.textContent = `${distToHome} m`;
-
-      if (homeDistanceLine) {
-        homeDistanceLine.setLatLngs([[homeLocation.lat, homeLocation.lng], [telemetry.lat, telemetry.lng]]);
-      }
-
       const geofencePill = document.getElementById('geofencePill');
-      const isBreach = distToHome > GEOFENCE_RADIUS_METERS;
-      if (geofencePill) {
-        if (isBreach) {
-          geofencePill.textContent = `VƯỢT VÙNG AN TOÀN (${distToHome}m)!`;
-          geofencePill.className = 'px-1.5 py-0.2 rounded text-[9px] bg-red-500/25 text-red-300 border border-red-500/60 font-bold animate-pulse';
-          if (geofenceCircle) geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444', fillOpacity: 0.15 });
-        } else {
-          geofencePill.textContent = `VÙNG AN TOÀN (${distToHome}m / ${GEOFENCE_RADIUS_METERS}m)`;
-          geofencePill.className = 'px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-400 font-bold';
-          if (geofenceCircle) geofenceCircle.setStyle({ color: '#06b6d4', fillColor: '#06b6d4', fillOpacity: 0.08 });
+      if (hasGpsFix) {
+        const distToHome = calcDistanceMeters(homeLocation.lat, homeLocation.lng, telemetry.lat, telemetry.lng);
+        if (valHomeDistEl) valHomeDistEl.textContent = `${distToHome} m`;
+        if (homeDistanceLine) {
+          homeDistanceLine.setLatLngs([[homeLocation.lat, homeLocation.lng], [telemetry.lat, telemetry.lng]]);
+        }
+        const isBreach = distToHome > GEOFENCE_RADIUS_METERS;
+        if (geofencePill) {
+          if (isBreach) {
+            geofencePill.textContent = `VƯỢT VÙNG AN TOÀN (${distToHome}m)!`;
+            geofencePill.className = 'px-1.5 py-0.2 rounded text-[9px] bg-red-500/25 text-red-300 border border-red-500/60 font-bold animate-pulse';
+            if (geofenceCircle) geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444', fillOpacity: 0.15 });
+          } else {
+            geofencePill.textContent = `VÙNG AN TOÀN (${distToHome}m / ${GEOFENCE_RADIUS_METERS}m)`;
+            geofencePill.className = 'px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-400 font-bold';
+            if (geofenceCircle) geofenceCircle.setStyle({ color: '#06b6d4', fillColor: '#06b6d4', fillOpacity: 0.08 });
+          }
+        }
+        if (autoFollowBuoy && map) {
+          map.panTo([telemetry.lat, telemetry.lng], { animate: true, duration: 0.5 });
+        }
+      } else {
+        if (valHomeDistEl) valHomeDistEl.textContent = '--';
+        if (geofencePill) {
+          geofencePill.textContent = liveOrSim ? 'CHƯA FIX GPS' : 'CHỜ TÍN HIỆU';
+          geofencePill.className = 'px-1.5 py-0.2 rounded text-[9px] bg-slate-800 text-slate-400 font-bold';
         }
       }
 
-      // Auto-Follow Buoy on Map
-      if (autoFollowBuoy && map) {
-        map.panTo([telemetry.lat, telemetry.lng], { animate: true, duration: 0.5 });
-      }
-
-      // 5. Battery BMS 1S-4S
-      setEl('valBattPct', telemetry.batt_pct !== null ? `${telemetry.batt_pct}%` : '--%');
-      document.getElementById('battBar').style.width = telemetry.batt_pct !== null ? `${telemetry.batt_pct}%` : '0%';
-      setEl('valBattV', telemetry.batt_v !== null ? `${telemetry.batt_v.toFixed(2)} V` : '-- V');
-      setEl('valLoadA', telemetry.load_a !== null ? `${telemetry.load_a.toFixed(2)} A` : '-- A');
-      setEl('valPowerW', telemetry.power_w !== null ? `${telemetry.power_w.toFixed(2)} W` : '-- W');
+      // 5. Battery BMS 1S-4S (gated by hwMaskNow)
+      const batOk = hasHwBit(5);
+      const ampOk = hasHwBit(4);
+      setEl('valBattPct', (batOk && telemetry.batt_pct !== null) ? `${telemetry.batt_pct}%` : '--%');
+      document.getElementById('battBar').style.width = (batOk && telemetry.batt_pct !== null) ? `${telemetry.batt_pct}%` : '0%';
+      setEl('valBattV', (batOk && telemetry.batt_v !== null) ? `${telemetry.batt_v.toFixed(2)} V` : '-- V');
+      setEl('valLoadA', (ampOk && telemetry.load_a !== null) ? `${telemetry.load_a.toFixed(2)} A` : '-- A');
+      setEl('valPowerW', (batOk && ampOk && telemetry.power_w !== null) ? `${telemetry.power_w.toFixed(2)} W` : '-- W');
       const bmsBadge = document.getElementById('bmsStatusBadge');
-      if (telemetry.batt_v === null) {
-        bmsBadge.textContent = 'CHỜ PIN';
+      if (!batOk || telemetry.batt_v === null) {
+        bmsBadge.textContent = !batOk ? 'CHƯA CẮM' : 'CHỜ PIN';
         bmsBadge.className = 'px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700';
       } else if (telemetry.batt_v > 0.5 && telemetry.batt_v < 10.5) {
         bmsBadge.textContent = 'PIN YẾU (LOW BATT)';
@@ -2567,16 +2912,30 @@
       setEl('valPackets', packetCounter.toLocaleString());
       setEl('valLatency', telemetry.latency_ms !== null ? `${telemetry.latency_ms} ms` : '-- ms');
 
-      // 6. Global Alert Banner
+      // 6. Global Alert Banner (Strict truth: warn on offline & missing sensors too)
       const globalAlert = document.getElementById('globalAlertBanner');
       const globalAlertText = document.getElementById('globalAlertText');
+      const HW_LABELS_16 = [
+        'DS18B20', 'pH ADC', 'TDS ADC', 'NTU ADC',
+        'ACS712', 'Pin 3S', 'MPU6050', 'GY-271',
+        'LoRa 433MHz', 'SIM 4G', 'GPS M8N', 'Sonar JSN',
+        'Solar INA', 'Boost 12V', 'DHT11 KK', 'LiDAR 360°'
+      ];
+      const missingHwNames = HW_LABELS_16.filter((_, idx) => (hwMaskNow & (1 << idx)) === 0);
       const alerts = [];
-      if (isPhAlert) alerts.push(`Độ pH bất thường (${telemetry.ph})`);
-      if (telemetry.do_mgl !== null && telemetry.do_mgl > 0.1 && telemetry.do_mgl < 4.0) alerts.push(`Thiếu hụt oxy DO (${telemetry.do_mgl} mg/L)`);
-      if (telemetry.ntu !== null && telemetry.ntu > 100) alerts.push(`Độ đục vượt chuẩn (${telemetry.ntu} NTU)`);
-      if (telemetry.ct1_bottom === 1) alerts.push(`CẢNH BÁO TỜI CHẠM BÙN ĐÁY (CT1 TRIGGERED)`);
-      if (isTiltAlarm) alerts.push(`Góc nghiêng phao nguy hiểm (Roll: ${rollV}°, Pitch: ${pitchV}°)`);
-      if (hasLiveTelemetry && telemetry.batt_v !== null && telemetry.batt_v > 0.5 && telemetry.batt_pct !== null && telemetry.batt_pct < 20) alerts.push(`Pin thấp (${telemetry.batt_v}V / ${telemetry.batt_pct}%)`);
+      if (!liveOrSim) {
+        alerts.push('CHƯA KẾT NỐI PHAO USV / TRẠM BỜ — Chưa có dữ liệu thật từ cảm biến (mọi thông số đang để --)');
+      } else {
+        if (isPhAlert) alerts.push(`Độ pH bất thường (${telemetry.ph})`);
+        if (telemetry.do_mgl !== null && telemetry.do_mgl > 0.1 && telemetry.do_mgl < 4.0) alerts.push(`Thiếu hụt oxy DO (${telemetry.do_mgl} mg/L)`);
+        if (telemetry.ntu !== null && telemetry.ntu > 100) alerts.push(`Độ đục vượt chuẩn (${telemetry.ntu} NTU)`);
+        if (telemetry.ct1_bottom === 1) alerts.push(`CẢNH BÁO TỜI CHẠM BÙN ĐÁY (CT1 TRIGGERED)`);
+        if (isTiltAlarm) alerts.push(`Góc nghiêng phao nguy hiểm (Roll: ${rollV}°, Pitch: ${pitchV}°)`);
+        if ((telemetry.s3_bflags || 0) & 0x08) alerts.push('RÒ NƯỚC KHOANG IP67!');
+        if (telemetry.batt_v !== null && telemetry.batt_v > 0.5 && telemetry.batt_pct !== null && telemetry.batt_pct < 20) alerts.push(`Pin thấp (${telemetry.batt_v}V / ${telemetry.batt_pct}%)`);
+        if ((telemetry.alr || 0) > 0) alerts.push(`Cảnh báo phần cứng (alr=0x${Number(telemetry.alr).toString(16).toUpperCase()})`);
+        if (missingHwNames.length > 0) alerts.push(`Thiếu/chưa cắm ${missingHwNames.length}/16 linh kiện (${missingHwNames.slice(0, 5).join(', ')}${missingHwNames.length > 5 ? '...' : ''})`);
+      }
 
       if (alerts.length > 0) {
         globalAlert.classList.remove('hidden');
@@ -2600,7 +2959,10 @@
       const sEl = document.getElementById('tacSafetyPill');
       if (sEl) {
         const bf = telemetry.s3_bflags || 0;
-        if (bf & 0x08) {
+        if (!liveOrSim) {
+          sEl.textContent = '⛔ CHƯA KẾT NỐI PHAO';
+          sEl.className = 'px-2 py-1 rounded-lg bg-rose-950/70 border border-rose-500/50 text-rose-300 font-bold';
+        } else if (bf & 0x08) {
           sEl.textContent = '🚨 RÒ NƯỚC KHOANG IP67!';
           sEl.className = 'px-2 py-1 rounded-lg bg-red-600 text-white font-bold animate-pulse';
         } else if (bf & 0x10) {
@@ -2611,7 +2973,158 @@
           sEl.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300';
         }
       }
+      const adsEl = document.getElementById('tacAdsPill');
+      if (adsEl) {
+        const bf = telemetry.s3_bflags || 0;
+        if (!liveOrSim) {
+          adsEl.textContent = '⚡ ADS1115 16-bit: CHỜ PHAO';
+          adsEl.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
+        } else if (bf & 0x80) {
+          adsEl.textContent = '⚡ GY-ADS1115 16-bit: OK (0x48)';
+          adsEl.className = 'px-2 py-1 rounded-lg bg-emerald-950/70 border border-emerald-500/50 text-emerald-300 font-bold';
+        } else {
+          adsEl.textContent = '⚡ ADC 12-bit (Chưa cắm ADS1115)';
+          adsEl.className = 'px-2 py-1 rounded-lg bg-amber-950/70 border border-amber-500/50 text-amber-300';
+        }
+      }
+      const slEl = document.getElementById('tacSonarLidarPill');
+      if (slEl) {
+        if (!liveOrSim) {
+          slEl.textContent = '🌊 Siêu âm + LiDAR: --';
+          slEl.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
+        } else {
+          const df = Number(telemetry.dist_f);
+          const dl = Number(telemetry.dist_l);
+          const dr = Number(telemetry.dist_r);
+          const fmtD = (v) => (Number.isFinite(v) && v > 0) ? `${Math.round(v)}` : '--';
+          const minD = [df, dl, dr].filter((v) => Number.isFinite(v) && v > 0);
+          const nearWarn = minD.length > 0 && Math.min(...minD) < 60;
+          slEl.textContent = `🌊 JSN+LiDAR F/L/R: ${fmtD(df)}/${fmtD(dl)}/${fmtD(dr)} cm`;
+          slEl.className = nearWarn
+            ? 'px-2 py-1 rounded-lg bg-rose-950/70 border border-rose-500/60 text-rose-300 font-bold'
+            : 'px-2 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/40 text-cyan-300';
+        }
+      }
+      const dhtEl = document.getElementById('tacDhtPill');
+      if (dhtEl) {
+        if (!liveOrSim) {
+          dhtEl.textContent = '🌡️ DHT11: --';
+          dhtEl.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
+        } else if (telemetry.dht_ok) {
+          const at = telemetry.air_temp !== null ? Number(telemetry.air_temp).toFixed(1) : '--';
+          const ah = telemetry.air_hum !== null ? Math.round(Number(telemetry.air_hum)) : '--';
+          dhtEl.textContent = `🌡️ DHT11: ${at}°C / ${ah}%` + (telemetry.hull_cond_warn ? ' ⚠️NGƯNG TỤ' : '');
+          dhtEl.className = telemetry.hull_cond_warn
+            ? 'px-2 py-1 rounded-lg bg-rose-950/70 border border-rose-500/60 text-rose-300 font-bold'
+            : 'px-2 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300';
+        } else {
+          dhtEl.textContent = '🌡️ DHT11: CHƯA CẮM';
+          dhtEl.className = 'px-2 py-1 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-300';
+        }
+      }
+      const h4El = document.getElementById('tacHcsr04Pill');
+      if (h4El) {
+        if (!liveOrSim) {
+          h4El.textContent = '📏 HC-SR04 #2: --';
+          h4El.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
+        } else if (telemetry.hcsr04_ok) {
+          const h4cm = telemetry.hcsr04_cm !== null ? Math.round(Number(telemetry.hcsr04_cm)) : '--';
+          h4El.textContent = `📏 HC-SR04 #2: ${h4cm} cm` + (telemetry.rear_obs_stop ? ' ⛔CHẶN LÙI' : '');
+          h4El.className = telemetry.rear_obs_stop
+            ? 'px-2 py-1 rounded-lg bg-rose-950/70 border border-rose-500/60 text-rose-300 font-bold'
+            : 'px-2 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/40 text-cyan-300';
+        } else {
+          h4El.textContent = '📏 HC-SR04 #2: CHƯA CẮM';
+          h4El.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
+        }
+      }
+      const camPillEl = document.getElementById('tacCamAiPill');
+      if (camPillEl) {
+        const cai = telemetry.cam_ai;
+        if (cai && cai.ok) {
+          if (cai.person_detected) {
+            camPillEl.textContent = `🆘 SAR: NGƯỜI (${cai.person_pct ?? 0}%)`;
+            camPillEl.className = 'px-2 py-1 rounded-lg bg-rose-950/85 border border-rose-400 text-rose-200 font-bold';
+          } else {
+            const pTag = cai.person_pct != null ? ` | P:${cai.person_pct}%` : '';
+            camPillEl.textContent = `📷 Edge AI: ${cai.label || 'OK'}${pTag}`;
+            camPillEl.className = cai.anomaly
+              ? 'px-2 py-1 rounded-lg bg-rose-950/70 border border-rose-500/60 text-rose-300 font-bold'
+              : (cai.class_id > 0
+                ? 'px-2 py-1 rounded-lg bg-amber-950/60 border border-amber-500/50 text-amber-300 font-bold'
+                : 'px-2 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 font-bold');
+          }
+        } else if (telemetry.cam_online) {
+          camPillEl.textContent = '📷 Edge AI: CAM ONLINE';
+          camPillEl.className = 'px-2 py-1 rounded-lg bg-sky-950/60 border border-sky-500/40 text-sky-300';
+        } else {
+          camPillEl.textContent = '📷 Edge AI: --';
+          camPillEl.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
+        }
+      }
+      const lpwmEl = document.getElementById('tacLidarPwmPill');
+      if (lpwmEl) {
+        if ((liveOrSim || telemetry.lidar_ok) && telemetry.lidar_pwm !== null && telemetry.lidar_pwm !== undefined) {
+          const hzTag = (telemetry.lidar_ok && telemetry.lidar_hz > 0) ? ` (${Number(telemetry.lidar_hz).toFixed(1)}Hz)` : '';
+          lpwmEl.textContent = `🌀 LiDAR PWM: ${telemetry.lidar_pwm}/255${hzTag}`;
+          lpwmEl.className = telemetry.lidar_ok
+            ? 'px-2 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 font-bold'
+            : 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-sky-300';
+        } else {
+          lpwmEl.textContent = '🌀 LiDAR PWM: --';
+          lpwmEl.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
+        }
+      }
       updateHardwareButtonsState();
+      renderRealHardwareTruth(HW_LABELS_16, liveOrSim, hwMaskNow, missingHwNames);
+    }
+
+    function renderRealHardwareTruth(labels, liveOrSim, hwMask, missingNames) {
+      const summaryEl = document.getElementById('hwTruthSummary');
+      const alertEl = document.getElementById('hwTruthAlertBar');
+      const gridEl = document.getElementById('hwTruthGrid');
+      if (!gridEl) return;
+
+      const total = labels.length || 16;
+      const okCount = liveOrSim ? (total - missingNames.length) : 0;
+      if (summaryEl) {
+        if (!liveOrSim) {
+          summaryEl.textContent = `⛔ CHƯA KẾT NỐI PHAO (0/${total})`;
+          summaryEl.className = 'px-2.5 py-0.5 rounded-full bg-rose-950/80 border border-rose-500/50 text-rose-300 font-bold';
+        } else if (missingNames.length === 0) {
+          summaryEl.textContent = `✅ CÓ ĐỦ ${total}/${total} • KHÔNG THIẾU CẢM BIẾN`;
+          summaryEl.className = 'px-2.5 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 font-bold';
+        } else {
+          summaryEl.textContent = `⚠️ CÓ ${okCount}/${total} • KHÔNG CÓ ${missingNames.length}/${total}`;
+          summaryEl.className = 'px-2.5 py-0.5 rounded-full bg-amber-950/80 border border-amber-500/50 text-amber-300 font-bold';
+        }
+      }
+
+      if (alertEl) {
+        if (!liveOrSim) {
+          alertEl.textContent = '⛔ CHƯA NHẬN ĐƯỢC TÍN HIỆU TỪ PHAO USV / TRẠM BỜ — MỌI THÔNG SỐ ĐANG ĐỂ TRỐNG (--).';
+          alertEl.className = 'p-2.5 rounded-xl bg-rose-950/60 border border-rose-500/50 text-rose-200 text-[11px] font-semibold';
+        } else if (missingNames.length > 0) {
+          alertEl.textContent = `⚠️ CẢNH BÁO THIẾU / CHƯA CẮM (${missingNames.length}/${total}): ${missingNames.join(', ')}`;
+          alertEl.className = 'p-2.5 rounded-xl bg-amber-950/70 border border-amber-500/60 text-amber-200 text-[11px] font-semibold';
+        } else {
+          alertEl.textContent = `✅ XÁC NHẬN PHẦN CỨNG THẬT: Đủ ${total}/${total} cảm biến & truyền thông đang hoạt động bình thường.`;
+          alertEl.className = 'p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/50 text-emerald-200 text-[11px] font-semibold';
+        }
+      }
+
+      gridEl.innerHTML = labels.map((name, idx) => {
+        const present = liveOrSim && ((hwMask & (1 << idx)) !== 0);
+        const cls = present
+          ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+          : 'bg-rose-950/50 border-rose-500/40 text-rose-300';
+        const badgeCls = present ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300';
+        const escName = window.UsvCore ? window.UsvCore.escapeHtml(name) : name;
+        return `<div class="flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg border ${cls}">
+          <span class="truncate text-[10px]">${escName}</span>
+          <span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${badgeCls}">${present ? 'CÓ' : 'KHÔNG'}</span>
+        </div>`;
+      }).join('');
     }
 
     // Helper: Compass direction string (Normalized 0..359)
@@ -2657,7 +3170,7 @@
         { name: '19. WQI Tầng Đáy (1.8m)', val: tiers.t3.wqi !== null ? String(tiers.t3.wqi) : '--', color: 'text-indigo-300' },
         { name: '20. Vĩ độ GNSS (Lat)', val: telemetry.gps_fix ? `${telemetry.lat.toFixed(6)}°N` : '--', color: 'text-cyan-300' },
         { name: '21. Kinh độ GNSS (Lng)', val: telemetry.gps_fix ? `${telemetry.lng.toFixed(6)}°E` : '--', color: 'text-cyan-300' },
-        { name: '22. Hướng la bàn (Heading)', val: hasLiveTelemetry ? `${telemetry.heading}°` : '--', color: 'text-white' },
+        { name: '22. Hướng la bàn (Heading)', val: (hasLiveTelemetry && telemetry.heading !== null) ? `${telemetry.heading}°` : '--', color: 'text-white' },
         { name: '23. Vận tốc USV', val: hasLiveTelemetry ? `${(telemetry.speed ?? 0).toFixed(1)} km/h` : '--', color: 'text-emerald-400' },
         { name: '24. Vệ tinh khóa GPS', val: hasLiveTelemetry ? `${telemetry.gps_sats ?? 0} Sats` : '--', color: 'text-cyan-300' },
         { name: '25. Góc nghiêng lắc Roll', val: hasLiveTelemetry ? `${rollV > 0 ? '+' : ''}${rollV.toFixed(1)}°` : '--', color: 'text-cyan-300' },
@@ -2742,6 +3255,8 @@
       localStorage.setItem('usv_mode', 'sim');
       const quickEl = document.getElementById('quickSourceSelect');
       if (quickEl) quickEl.value = 'sim';
+      const swEl = document.getElementById('scenarioWrapper');
+      if (swEl) swEl.classList.remove('hidden');
       generateSimulatedTelemetry();
       recordHistorySample();
       setConnectionBadge('🧪 DIGITAL TWIN (GIẢ LẬP)', false);
@@ -2764,6 +3279,8 @@
       localStorage.setItem('usv_api_url', APP_CONFIG.apiUrl);
       const quickEl = document.getElementById('quickSourceSelect');
       if (quickEl) quickEl.value = APP_CONFIG.mode;
+      const swEl = document.getElementById('scenarioWrapper');
+      if (swEl) swEl.classList.toggle('hidden', APP_CONFIG.mode !== 'sim');
       toggleConfigModal();
       pollTelemetryData();
     }
@@ -2777,10 +3294,14 @@
         if (pulse) pulse.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-ping';
         if (sourceText) sourceText.className = 'text-emerald-300 font-semibold';
         if (connDot) connDot.className = 'absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 ring-4 ring-[#0b0f19] animate-pulse';
-      } else {
+      } else if (String(text || '').includes('GIẢ LẬP') || String(text || '').includes('DEMO')) {
         if (pulse) pulse.className = 'w-2 h-2 rounded-full bg-amber-400';
         if (sourceText) sourceText.className = 'text-amber-300 font-semibold';
         if (connDot) connDot.className = 'absolute -top-1 -right-1 w-3 h-3 rounded-full bg-amber-400 ring-4 ring-[#0b0f19]';
+      } else {
+        if (pulse) pulse.className = 'w-2 h-2 rounded-full bg-rose-500';
+        if (sourceText) sourceText.className = 'text-rose-300 font-semibold';
+        if (connDot) connDot.className = 'absolute -top-1 -right-1 w-3 h-3 rounded-full bg-rose-500 ring-4 ring-[#0b0f19]';
       }
     }
 
@@ -2793,9 +3314,10 @@
         alert('Chưa có mẫu dữ liệu để xuất!');
         return;
       }
+      const safeCsv = (v) => (window.UsvCore && window.UsvCore.sanitizeCsvCell) ? window.UsvCore.sanitizeCsvCell(v) : String(v ?? '');
       const headers = ['Timestamp', 'WQI', 'Grade', 'pH', 'DO_mgL', 'TDS_ppm', 'EC_uS', 'NTU', 'Temp_C', 'Depth_m', 'CT1_Mud', 'Lat', 'Lng', 'Heading', 'Speed', 'Batt_V', 'Batt_Pct', 'CSQ_4G'];
       const rows = historyLog.map(h => [
-        `"${String(h.time || '').replace(/"/g, '""')}"`, h.wqi ?? '', h.wqi_grade ?? '', h.ph ?? '', h.do_mgl ?? '', h.tds ?? '', h.ec ?? '', h.ntu ?? '', h.water_temp ?? '',
+        safeCsv(h.time || ''), h.wqi ?? '', safeCsv(h.wqi_grade ?? ''), h.ph ?? '', h.do_mgl ?? '', h.tds ?? '', h.ec ?? '', h.ntu ?? '', h.water_temp ?? '',
         h.winch_depth ?? '', h.ct1_bottom ?? '', h.lat ?? '', h.lng ?? '', h.heading ?? '', h.speed ?? '', h.batt_v ?? '', h.batt_pct ?? '', h.csq ?? ''
       ]);
       const csvText = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
@@ -2816,20 +3338,60 @@
     function switchSourceMode(val) {
       APP_CONFIG.mode = val;
       localStorage.setItem('usv_mode', val);
+      const swEl = document.getElementById('scenarioWrapper');
+      if (swEl) swEl.classList.toggle('hidden', val !== 'sim');
       pollTelemetryData();
+    }
+
+    let stopGamepadHandle = null;
+
+    function startCountdownTimer() {
+      if (countdownTimer) clearInterval(countdownTimer);
+      countdownTimer = setInterval(() => {
+        pollTimerCountdown -= 0.1;
+        if (pollTimerCountdown <= 0) pollTimerCountdown = 4.0;
+        const el = document.getElementById('pollCountdown');
+        if (el) el.textContent = `${pollTimerCountdown.toFixed(1)}s`;
+      }, 100);
+    }
+
+    function stopDashboardTimers() {
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+      if (pollLoopTimer) { clearTimeout(pollLoopTimer); pollLoopTimer = null; }
+      if (activePollController) {
+        try { activePollController.abort(); } catch (_) {}
+        activePollController = null;
+      }
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     }
 
     function scheduleNextPoll() {
       if (pollLoopTimer) clearTimeout(pollLoopTimer);
+      if (document.hidden) { pollLoopTimer = null; return; }
       pollTelemetryData().finally(() => {
         pollTimerCountdown = 4.0;
-        pollLoopTimer = setTimeout(scheduleNextPoll, APP_CONFIG.pollIntervalMs);
+        if (!document.hidden) {
+          pollLoopTimer = setTimeout(scheduleNextPoll, APP_CONFIG.pollIntervalMs);
+        } else {
+          pollLoopTimer = null;
+        }
       });
     }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopDashboardTimers();
+      } else {
+        startCountdownTimer();
+        scheduleNextPoll();
+      }
+    });
 
     window.addEventListener('DOMContentLoaded', () => {
       const quickEl = document.getElementById('quickSourceSelect');
       if (quickEl) quickEl.value = APP_CONFIG.mode;
+      const swEl = document.getElementById('scenarioWrapper');
+      if (swEl) swEl.classList.toggle('hidden', APP_CONFIG.mode !== 'sim');
       initMap();
       initChart('line');
       if (APP_CONFIG.mode === 'sim') {
@@ -2839,21 +3401,14 @@
       updateDashboardDOM();
 
       // Countdown ticker (100ms)
-      if (countdownTimer) clearInterval(countdownTimer);
-      countdownTimer = setInterval(() => {
-        pollTimerCountdown -= 0.1;
-        if (pollTimerCountdown <= 0) pollTimerCountdown = 4.0;
-        const el = document.getElementById('pollCountdown');
-        if (el) el.textContent = `${pollTimerCountdown.toFixed(1)}s`;
-      }, 100);
+      if (!document.hidden) startCountdownTimer();
 
       window.addEventListener('pagehide', () => {
-        if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
-        if (pollLoopTimer) { clearTimeout(pollLoopTimer); pollLoopTimer = null; }
-        if (activePollController) { try { activePollController.abort(); } catch (_) {} }
+        stopDashboardTimers();
+        if (stopGamepadHandle) { stopGamepadHandle(); stopGamepadHandle = null; }
       });
 
-      scheduleNextPoll();
+      if (!document.hidden) scheduleNextPoll();
 
       if (window.OmniVisionAI) {
         window.OmniVisionAI.configure({
@@ -2865,7 +3420,7 @@
           onVisionUpdate: (res) => {
             const vic = res && (res.victim || (res.best_victim && res.best_victim.proj));
             const conf = (res && ((res.victim && res.victim.conf) || (res.best_victim && res.best_victim.conf))) || 0;
-            if (res && res.water_people_count > 0 && vic && map && window.L) {
+            if (res && res.water_people_count > 0 && vic && vic.hasGps && Number.isFinite(vic.lat) && Number.isFinite(vic.lng) && map && window.L) {
               if (!window.sarVictimMarker) {
                 window.sarVictimMarker = L.circleMarker([vic.lat, vic.lng], {
                   radius: 10, color: '#ef4444', fillColor: '#dc2626', fillOpacity: 0.75, weight: 3
@@ -3003,8 +3558,8 @@
       const spacingM = Number((document.getElementById('inpSweepSpacing') || {}).value) || 10;
       let poly = drawnPolygonCoords;
       if (poly.length < 3) {
-        const cLat = telemetry.lat || 21.05482;
-        const cLng = telemetry.lng || 105.82145;
+        const cLat = telemetry.lat ?? homeLocation.lat;
+        const cLng = telemetry.lng ?? homeLocation.lng;
         const dLat = 20 / 111320;
         const dLng = 20 / (111320 * Math.max(0.2, Math.cos((cLat * Math.PI) / 180)));
         poly = [
@@ -3020,7 +3575,7 @@
 
       const wps = (window.UsvCore && typeof window.UsvCore.generatePolygonLawnmower === 'function')
         ? window.UsvCore.generatePolygonLawnmower(poly, spacingM, angleDeg)
-        : (window.OmniVisionAI ? window.OmniVisionAI.generateLawnmowerGrid(telemetry.lat, telemetry.lng, 40, 40, spacingM) : []);
+        : (window.OmniVisionAI ? window.OmniVisionAI.generateLawnmowerGrid(telemetry.lat ?? homeLocation.lat, telemetry.lng ?? homeLocation.lng, 40, 40, spacingM) : []);
       if (wps.length > 0) {
         renderGridPreviewOnMap(wps);
         updateHmacPreviewBadge(`WP_GRID:${wps.length}@${angleDeg}DEG`);
@@ -3231,7 +3786,10 @@
       }
       if (window.UsvCore && typeof window.UsvCore.startGamepadPolling === 'function') {
         let lastGpSentMs = 0;
-        window.UsvCore.startGamepadPolling(
+        let joyAuthBlockedUntil = 0;
+        let gpWasMoving = false;
+        if (stopGamepadHandle) { stopGamepadHandle(); stopGamepadHandle = null; }
+        stopGamepadHandle = window.UsvCore.startGamepadPolling(
           (gp) => {
             const pill = document.getElementById('tacGamepadPill');
             if (!pill) return;
@@ -3239,7 +3797,10 @@
               pill.textContent = `🎮 Gamepad: T:${Math.round(gp.throttle * 100)}% S:${Math.round(gp.steering * 100)}%`;
               pill.className = 'px-2 py-1 rounded-lg bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 text-[10px] font-bold';
               const now = Date.now();
-              if ((gp.throttle !== 0 || gp.steering !== 0) && (now - lastGpSentMs) >= 120 && window.UsvCore.isLocalGcsHost()) {
+              const isMoving = (gp.throttle !== 0 || gp.steering !== 0);
+              const needStop = (!isMoving && gpWasMoving);
+              if ((isMoving || needStop) && (needStop || (now - lastGpSentMs) >= 120) && now >= joyAuthBlockedUntil && window.UsvCore.isLocalGcsHost()) {
+                gpWasMoving = isMoving;
                 lastGpSentMs = now;
                 const tok = window.UsvCore.getGcsToken();
                 const hdrs = { 'Content-Type': 'application/json' };
@@ -3248,10 +3809,18 @@
                   method: 'POST',
                   credentials: 'same-origin',
                   headers: hdrs,
-                  body: JSON.stringify({ thr: Math.round(gp.throttle * 75), str: Math.round(gp.steering * 65) })
+                  body: JSON.stringify({ thr: isMoving ? Math.round(gp.throttle * 75) : 0, str: isMoving ? Math.round(gp.steering * 65) : 0 })
+                }).then((r) => {
+                  if (r && (r.status === 401 || r.status === 403)) {
+                    joyAuthBlockedUntil = Date.now() + 15000;
+                    if (window.UsvCore && typeof window.UsvCore.setGcsToken === 'function') window.UsvCore.setGcsToken('');
+                    const st = document.getElementById('tacCmdStatus');
+                    if (st) st.textContent = '🔒 Cần X-GCS-Token hợp lệ để điều khiển Gamepad (/api/joy)';
+                  }
                 }).catch(() => {});
               }
             } else {
+              gpWasMoving = false;
               pill.textContent = '🎮 Gamepad: Chờ';
               pill.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 text-[10px] font-bold';
             }
@@ -3265,7 +3834,111 @@
         );
       }
     }
+    function openAiReplayDrawer() {
+      const btn = document.getElementById('chemAnalyticsToggleBtn');
+      if (btn) {
+        btn.click();
+        return;
+      }
+      const msg = document.getElementById('hubActionMsg');
+      if (msg) msg.textContent = 'Đang nạp bảng AI & Replay, thử bấm nút góc dưới phải.';
+    }
+
+    async function _resolveHubAuthToken() {
+      let tok = (window.UsvCore && typeof window.UsvCore.getGcsToken === 'function' ? window.UsvCore.getGcsToken() : '') || sessionStorage.getItem('gcs_token') || '';
+      if (!tok) {
+        const entered = window.prompt('Nhập mã xác thực quản trị Trạm Bờ (mặc định trong gcs_local_config.json):');
+        if (entered && entered.trim()) {
+          tok = entered.trim();
+          sessionStorage.setItem('gcs_token', tok);
+          if (window.UsvCore && typeof window.UsvCore.setGcsToken === 'function') window.UsvCore.setGcsToken(tok);
+        }
+      }
+      return tok;
+    }
+
+    async function saveQuickDiscordAndTest() {
+      const inp = document.getElementById('hubDiscordInput');
+      const msg = document.getElementById('hubActionMsg');
+      const badge = document.getElementById('hubDiscordBadge');
+      const url = (inp ? inp.value : '').trim();
+      if (!url || !(url.startsWith('https://discord.com/api/webhooks/') || url.startsWith('https://discordapp.com/api/webhooks/'))) {
+        if (msg) msg.textContent = 'Link Discord phải bắt đầu bằng https://discord.com/api/webhooks/...';
+        return;
+      }
+      const isLocal = window.UsvCore && typeof window.UsvCore.isLocalGcsHost === 'function'
+        ? window.UsvCore.isLocalGcsHost()
+        : !(location.hostname.endsWith('.web.app') || location.hostname.endsWith('.firebaseapp.com'));
+      if (!isLocal) {
+        try { await navigator.clipboard.writeText(url); } catch (_) {}
+        if (msg) msg.textContent = 'Web công khai không ghi cấu hình vào PC: hãy mở http://127.0.0.1:8080/ hoặc /diag để lưu & test trực tiếp.';
+        return;
+      }
+      const tok = await _resolveHubAuthToken();
+      if (!tok) return;
+      try {
+        const hdrs = { 'Content-Type': 'application/json', 'X-GCS-Token': tok };
+        const r1 = await fetch('/api/config', { method: 'POST', credentials: 'same-origin', headers: hdrs, body: JSON.stringify({ discord: url }) });
+        if (!r1.ok) {
+          if (r1.status === 401 || r1.status === 403) {
+            sessionStorage.removeItem('gcs_token');
+            if (window.UsvCore && typeof window.UsvCore.setGcsToken === 'function') window.UsvCore.setGcsToken('');
+          }
+          if (msg) msg.textContent = `Lỗi lưu Discord (HTTP ${r1.status}). Hãy bấm lại để nhập mã quản trị mới.`;
+          return;
+        }
+        const r2 = await fetch('/api/discord_test', { method: 'POST', credentials: 'same-origin', headers: hdrs, body: JSON.stringify({ webhook: url }) });
+        const d2 = await r2.json().catch(() => ({}));
+        if (r2.ok && d2.ok) {
+          if (badge) {
+            badge.textContent = '🔔 Discord: ĐÃ BẬT & TEST OK';
+            badge.className = 'px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/60 text-emerald-200 text-[11px] font-bold';
+          }
+          if (msg) msg.textContent = 'Đã lưu vào Trạm Bờ + Phao và gửi tin nhắn test Discord thành công!';
+        } else {
+          if (msg) msg.textContent = `Đã lưu link nhưng test Discord trả về HTTP ${d2.status || r2.status}.`;
+        }
+      } catch (e) {
+        if (msg) msg.textContent = 'Không kết nối được server Trạm Bờ: ' + e.message;
+      }
+    }
+
+    async function triggerOneClickModuleSync() {
+      const msg = document.getElementById('hubActionMsg');
+      const isLocal = window.UsvCore && typeof window.UsvCore.isLocalGcsHost === 'function'
+        ? window.UsvCore.isLocalGcsHost()
+        : !(location.hostname.endsWith('.web.app') || location.hostname.endsWith('.firebaseapp.com'));
+      if (!isLocal) {
+        if (msg) msg.textContent = 'Đồng bộ phần cứng trực tiếp chạy qua Trạm Bờ PC (http://127.0.0.1:8080/) hoặc chạy CAP_NHAT_TOAN_HE_THONG.bat.';
+        return;
+      }
+      const tok = await _resolveHubAuthToken();
+      if (!tok) return;
+      try {
+        const res = await fetch('/api/sync_modules', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-GCS-Token': tok },
+          body: '{}'
+        });
+        const j = await res.json().catch(() => ({}));
+        if (res.ok && j.ok) {
+          if (msg) msg.textContent = `Đã đẩy lệnh đồng bộ xuống Trạm Bờ & Phao: ${(j.dispatched || []).join(', ') || 'OK'}`;
+        } else {
+          if (res.status === 401 || res.status === 403) {
+            sessionStorage.removeItem('gcs_token');
+            if (window.UsvCore && typeof window.UsvCore.setGcsToken === 'function') window.UsvCore.setGcsToken('');
+            if (msg) msg.textContent = `Lỗi xác thực (HTTP ${res.status}): Token không hợp lệ, hãy bấm lại để nhập Token mới.`;
+          } else {
+            if (msg) msg.textContent = `Lỗi đồng bộ (HTTP ${res.status}).`;
+          }
+        }
+      } catch (e) {
+        if (msg) msg.textContent = 'Lỗi kết nối /api/sync_modules: ' + e.message;
+      }
+    }
   </script>
   <script src="/omni_vision_ai.js"></script>
+  <script src="/analytics_replay_panel.js"></script>
 </body>
 </html>

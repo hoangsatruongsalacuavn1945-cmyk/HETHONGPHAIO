@@ -1,0 +1,88 @@
+{
+  "ok": true,
+  "model_version": "TinyPersonNet-INT8-v2-20261211",
+  "dataset_mode": "SYNTHETIC_BOOTSTRAP",
+  "input_shape": [
+    24,
+    24,
+    3
+  ],
+  "param_count": 1210,
+  "weight_bytes": 1288,
+  "epochs": 35,
+  "recommended_threshold_pct": 35,
+  "quantization_drop_pct": -0.28,
+  "threshold_sweep": [
+    {
+      "thresh_pct": 40,
+      "precision": 0.9602,
+      "recall": 0.9389,
+      "f1": 0.9494
+    },
+    {
+      "thresh_pct": 50,
+      "precision": 0.9709,
+      "recall": 0.9278,
+      "f1": 0.9489
+    },
+    {
+      "thresh_pct": 58,
+      "precision": 0.9702,
+      "recall": 0.9056,
+      "f1": 0.9368
+    },
+    {
+      "thresh_pct": 65,
+      "precision": 0.9759,
+      "recall": 0.9,
+      "f1": 0.9364
+    },
+    {
+      "thresh_pct": 75,
+      "precision": 0.9748,
+      "recall": 0.8611,
+      "f1": 0.9145
+    }
+  ],
+  "samples": {
+    "total": 2400,
+    "train": 1680,
+    "val": 360,
+    "test": 360
+  },
+  "fp32": {
+    "accuracy": 0.9278,
+    "precision": 0.9231,
+    "recall": 0.9333,
+    "f1": 0.9282,
+    "roc_auc": 0.9819,
+    "confusion_matrix": [
+      [
+        166,
+        14
+      ],
+      [
+        12,
+        168
+      ]
+    ]
+  },
+  "int8": {
+    "accuracy": 0.9306,
+    "precision": 0.9235,
+    "recall": 0.9389,
+    "f1": 0.9311,
+    "roc_auc": 0.9757,
+    "confusion_matrix": [
+      [
+        166,
+        14
+      ],
+      [
+        11,
+        169
+      ]
+    ]
+  },
+  "generated_at": "2026-12-11T11:15:46.679358+00:00"
+}
