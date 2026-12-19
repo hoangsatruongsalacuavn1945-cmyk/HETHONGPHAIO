@@ -181,13 +181,13 @@ def calc_vn_wqi(ph, do_mgl, ntu, tds, temp_c=25.0) -> dict:
         14.652 - 0.41022 * t_v + 0.007991 * t_v * t_v - 0.000077774 * (t_v ** 3)
         - sal_g_l * (0.092 - 0.002 * max(0.0, min(t_v, 40.0))),
     ) if tk > 250 else 8.2
-    do_pct = max(0.0, min(140.0, (do_v / do_sat) * 100.0))
+    do_pct = max(0.0, min(200.0, (do_v / do_sat) * 100.0))
     if 88.0 <= do_pct <= 112.0:
         q_do = 100.0
     elif do_pct < 88.0:
         q_do = _interp_piecewise(do_pct, [20.0, 50.0, 75.0, 88.0], [10.0, 45.0, 80.0, 100.0])
     else:
-        q_do = _interp_piecewise(do_pct, [112.0, 125.0, 140.0], [100.0, 80.0, 60.0])
+        q_do = _interp_piecewise(do_pct, [112.0, 125.0, 150.0, 175.0], [100.0, 75.0, 50.0, 10.0])
 
     # Sub-index q_NTU (turbidity)
     q_ntu = _interp_piecewise(ntu_v, [5.0, 20.0, 50.0, 100.0, 300.0], [100.0, 80.0, 55.0, 30.0, 10.0])
@@ -203,9 +203,11 @@ def calc_vn_wqi(ph, do_mgl, ntu, tds, temp_c=25.0) -> dict:
     else:
         q_temp = _interp_piecewise(t_v, [33.0, 40.0], [100.0, 55.0])
 
-    # Weighted geometric/harmonic blend penalized by extreme bad pH
+    # Weighted blend penalized by acute pH toxicity (prevent linear average masking pH < 5.5 or > 9.0)
     weighted = 0.34 * q_do + 0.24 * q_ntu + 0.20 * q_tds + 0.14 * q_ph + 0.08 * q_temp
-    if q_ph < 50.0:
+    if ph_v > 0.1 and (ph_v < 5.5 or ph_v > 9.0):
+        weighted = min(weighted, 25.0)
+    elif q_ph < 50.0:
         weighted = min(weighted, q_ph * 1.15)
     wqi = int(max(0, min(100, round(weighted))))
 
@@ -560,7 +562,10 @@ def build_explainable_advisory(
     adf = safe_int(sample.get("adf"), 0)
 
     quality = classify_sample_quality(sample)
-    qcvn_label = evaluate_qcvn_status(ph, tds, ntu, temp, do_v, adf=adf)
+    has_do_hw = bool(sample.get("has_do_hw")) or bool(sample.get("is_demo"))
+    do_for_qcvn = do_v if has_do_hw else 0.0
+    do_source_note = "DO cảm biến phần cứng" if has_do_hw else "DO_sat_ref (tham chiếu bão hòa Henry)"
+    qcvn_label = evaluate_qcvn_status(ph, tds, ntu, temp, do_for_qcvn, adf=adf)
     vn_wqi = calc_vn_wqi(ph, do_v, ntu, tds, temp)
 
     prf = profile if isinstance(profile, dict) else sample.get("prf", {})
@@ -571,7 +576,7 @@ def build_explainable_advisory(
     )
     flood = evaluate_flood_risk(history, rain_mm_h=rain_mm_h)
     anomaly = detect_multivariate_anomaly(sample, history)
-    do_forecast = forecast_do_trend(history)
+    do_forecast = forecast_do_trend(history) if has_do_hw else {"ready": False, "hours_to_critical": None, "note": do_source_note}
 
     alerts = []
     actions = []
@@ -719,6 +724,8 @@ def build_explainable_advisory(
     return {
         "severity": severity,
         "fallback_active": fallback_active,
+        "has_do_hw": has_do_hw,
+        "do_source": do_source_note,
         "quality": quality,
         "qcvn_label": qcvn_label,
         "vn_wqi": vn_wqi,

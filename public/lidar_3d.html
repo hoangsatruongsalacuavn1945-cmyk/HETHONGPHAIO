@@ -237,7 +237,7 @@
         <div>Hạng: <span id="pGrade">--</span></div>
         <div>Chỉ tiêu: <span id="pMetric">WQI</span></div>
       </div>
-      <div class="poll-bar" title="A1 Sạch -> A2 -> B1 -> B2 Ô nhiễm nặng"></div>
+      <div class="poll-bar" title="Mức A Tốt -> Mức B Trung bình -> Mức C Xấu -> Mức D Ô nhiễm nặng (QCVN 08:2023)"></div>
     </div>
 
     <div class="card-hdr">Khoảng cách 8 hướng (mm)</div>
@@ -287,6 +287,12 @@
     let buoyGroup, rotorMesh, sonarConeMesh, minBeamLine, minRingMesh;
     let minBeamPosArr, minBeamPosAttr;
     let wallMesh, wallEdgeLines, currentPtsObj;
+    let wallPosArr, wallColArr, wallPosAttr, wallColAttr;
+    let edgePosArr, edgeColArr, edgePosAttr, edgeColAttr;
+    const WALL_VERTS_MAX = 2048 * 6;
+    const EDGE_VERTS_MAX = 2048 * 2;
+    let sharedHotspotCylGeo = null;
+    const hotspotCylPool = [];
     let curPosArr, curColArr, curPosAttr, curColAttr;
     const CUR_PTS_MAX = 2048;
     let slamPtsObj, slamPosArr, slamColArr;
@@ -438,7 +444,7 @@
       camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.05, 90);
       camera.position.set(2.05, 2.25, 2.75);
 
-      renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, preserveDrawingBuffer: true });
+      renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, preserveDrawingBuffer: false });
       renderer.setSize(window.innerWidth, window.innerHeight);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
@@ -506,15 +512,35 @@
       minRingMesh.visible = false;
       scene.add(minRingMesh);
 
-      // Live extruded 3D walls + edge + live points (preallocated dynamic buffers)
+      // Live extruded 3D walls + edge + live points (preallocated dynamic buffers — zero GC churn)
+      wallPosArr = new Float32Array(WALL_VERTS_MAX * 3);
+      wallColArr = new Float32Array(WALL_VERTS_MAX * 3);
+      wallPosAttr = new THREE.BufferAttribute(wallPosArr, 3);
+      wallColAttr = new THREE.BufferAttribute(wallColArr, 3);
+      if (typeof wallPosAttr.setUsage === "function") wallPosAttr.setUsage(THREE.DynamicDrawUsage);
+      if (typeof wallColAttr.setUsage === "function") wallColAttr.setUsage(THREE.DynamicDrawUsage);
+      const wgInit = new THREE.BufferGeometry();
+      wgInit.setAttribute("position", wallPosAttr);
+      wgInit.setAttribute("color", wallColAttr);
+      wgInit.setDrawRange(0, 0);
       wallMesh = new THREE.Mesh(
-        new THREE.BufferGeometry(),
+        wgInit,
         new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.34, side: THREE.DoubleSide })
       );
       scene.add(wallMesh);
 
+      edgePosArr = new Float32Array(EDGE_VERTS_MAX * 3);
+      edgeColArr = new Float32Array(EDGE_VERTS_MAX * 3);
+      edgePosAttr = new THREE.BufferAttribute(edgePosArr, 3);
+      edgeColAttr = new THREE.BufferAttribute(edgeColArr, 3);
+      if (typeof edgePosAttr.setUsage === "function") edgePosAttr.setUsage(THREE.DynamicDrawUsage);
+      if (typeof edgeColAttr.setUsage === "function") edgeColAttr.setUsage(THREE.DynamicDrawUsage);
+      const egInit = new THREE.BufferGeometry();
+      egInit.setAttribute("position", edgePosAttr);
+      egInit.setAttribute("color", edgeColAttr);
+      egInit.setDrawRange(0, 0);
       wallEdgeLines = new THREE.LineSegments(
-        new THREE.BufferGeometry(),
+        egInit,
         new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95 })
       );
       scene.add(wallEdgeLines);
@@ -741,14 +767,16 @@
       colAttr.needsUpdate = true;
       geo.computeVertexNormals();
 
-      while (hotspotGroup.children.length > 0) {
-        const obj = hotspotGroup.children.pop();
-        if (obj.geometry) obj.geometry.dispose();
-        if (obj.material) {
-          if (obj.material.map) obj.material.map.dispose();
-          obj.material.dispose();
+      // Reuse single unit CylinderGeometry + pooled meshes across 3s refreshes
+      if (!sharedHotspotCylGeo) {
+        sharedHotspotCylGeo = new THREE.CylinderGeometry(0.06, 0.14, 1.0, 14);
+      }
+      for (const item of hotspotGroup.children) {
+        if (item.userData && item.userData.isLabel) {
+          item.visible = false;
         }
       }
+      for (const cyl of hotspotCylPool) cyl.visible = false;
 
       const recentPts = pts.slice(-24);
       recentPts.forEach((pt, idx) => {
@@ -758,20 +786,38 @@
         const colArr = pollutionColorRGB(sev);
         const hexCol = new THREE.Color(colArr[0], colArr[1], colArr[2]);
         const h = Math.max(0.14, 0.14 + (sev / 100.0) * 0.62);
-        const cyl = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.06, 0.14, h, 14),
-          new THREE.MeshBasicMaterial({ color: hexCol, transparent: true, opacity: 0.65 })
-        );
+        let cyl = hotspotCylPool[idx];
+        if (!cyl) {
+          cyl = new THREE.Mesh(
+            sharedHotspotCylGeo,
+            new THREE.MeshBasicMaterial({ color: hexCol, transparent: true, opacity: 0.65 })
+          );
+          hotspotCylPool[idx] = cyl;
+          hotspotGroup.add(cyl);
+        } else {
+          cyl.material.color.copy(hexCol);
+        }
+        cyl.scale.set(1, h, 1);
         cyl.position.set(sx, h * 0.5 + 0.01, sz);
-        hotspotGroup.add(cyl);
+        cyl.visible = true;
 
         if (idx >= recentPts.length - 6 || sev >= 45) {
           const sp = makeTextSprite(`${Math.round(sev)}%`, "#" + hexCol.getHexString());
+          sp.userData = { isLabel: true };
           sp.scale.set(0.32, 0.16, 1);
           sp.position.set(sx, h + 0.14, sz);
           hotspotGroup.add(sp);
         }
       });
+      // Dispose only transient sprites created in prior pass
+      for (let i = hotspotGroup.children.length - 1; i >= 0; i--) {
+        const ch = hotspotGroup.children[i];
+        if (ch.userData && ch.userData.isLabel && !ch.visible) {
+          if (ch.material && ch.material.map) ch.material.map.dispose();
+          if (ch.material) ch.material.dispose();
+          hotspotGroup.remove(ch);
+        }
+      }
 
       pollutionGroup.visible = true;
     }
@@ -957,37 +1003,45 @@
       curColAttr.needsUpdate = true;
       currentPtsObj.geometry.setDrawRange(0, curN);
 
-      const wPos = [], wCol = [], ePos = [], eCol = [];
-      for (let i = 0; i < n; i++) {
+      let wVerts = 0;
+      let eVerts = 0;
+      for (let i = 0; i < n && (wVerts + 6) <= WALL_VERTS_MAX && (eVerts + 2) <= EDGE_VERTS_MAX; i++) {
         const j = (i + 1) % n;
         const [x1, z1, r1] = coords[i];
         const [x2, z2, r2] = coords[j];
         if ((x2 - x1) * (x2 - x1) + (z2 - z1) * (z2 - z1) > 0.22 * 0.22) continue;
         const [cr1, cg1, cb1] = distToColorRGB(r1);
         const [cr2, cg2, cb2] = distToColorRGB(r2);
-        wPos.push(
-          x1, 0.01, z1,  x2, 0.01, z2,  x2, wallHeight, z2,
-          x1, 0.01, z1,  x2, wallHeight, z2,  x1, wallHeight, z1
-        );
-        wCol.push(
-          cr1 * 0.4, cg1 * 0.4, cb1 * 0.4,  cr2 * 0.4, cg2 * 0.4, cb2 * 0.4,  cr2, cg2, cb2,
-          cr1 * 0.4, cg1 * 0.4, cb1 * 0.4,  cr2, cg2, cb2,  cr1, cg1, cb1
-        );
-        ePos.push(x1, wallHeight, z1, x2, wallHeight, z2);
-        eCol.push(cr1, cg1, cb1, cr2, cg2, cb2);
+        const wb = wVerts * 3;
+        wallPosArr[wb] = x1; wallPosArr[wb + 1] = 0.01; wallPosArr[wb + 2] = z1;
+        wallPosArr[wb + 3] = x2; wallPosArr[wb + 4] = 0.01; wallPosArr[wb + 5] = z2;
+        wallPosArr[wb + 6] = x2; wallPosArr[wb + 7] = wallHeight; wallPosArr[wb + 8] = z2;
+        wallPosArr[wb + 9] = x1; wallPosArr[wb + 10] = 0.01; wallPosArr[wb + 11] = z1;
+        wallPosArr[wb + 12] = x2; wallPosArr[wb + 13] = wallHeight; wallPosArr[wb + 14] = z2;
+        wallPosArr[wb + 15] = x1; wallPosArr[wb + 16] = wallHeight; wallPosArr[wb + 17] = z1;
+        wallColArr[wb] = cr1 * 0.4; wallColArr[wb + 1] = cg1 * 0.4; wallColArr[wb + 2] = cb1 * 0.4;
+        wallColArr[wb + 3] = cr2 * 0.4; wallColArr[wb + 4] = cg2 * 0.4; wallColArr[wb + 5] = cb2 * 0.4;
+        wallColArr[wb + 6] = cr2; wallColArr[wb + 7] = cg2; wallColArr[wb + 8] = cb2;
+        wallColArr[wb + 9] = cr1 * 0.4; wallColArr[wb + 10] = cg1 * 0.4; wallColArr[wb + 11] = cb1 * 0.4;
+        wallColArr[wb + 12] = cr2; wallColArr[wb + 13] = cg2; wallColArr[wb + 14] = cb2;
+        wallColArr[wb + 15] = cr1; wallColArr[wb + 16] = cg1; wallColArr[wb + 17] = cb1;
+        wVerts += 6;
+
+        const eb = eVerts * 3;
+        edgePosArr[eb] = x1; edgePosArr[eb + 1] = wallHeight; edgePosArr[eb + 2] = z1;
+        edgePosArr[eb + 3] = x2; edgePosArr[eb + 4] = wallHeight; edgePosArr[eb + 5] = z2;
+        edgeColArr[eb] = cr1; edgeColArr[eb + 1] = cg1; edgeColArr[eb + 2] = cb1;
+        edgeColArr[eb + 3] = cr2; edgeColArr[eb + 4] = cg2; edgeColArr[eb + 5] = cb2;
+        eVerts += 2;
       }
 
-      wallMesh.geometry.dispose();
-      const wg = new THREE.BufferGeometry();
-      wg.setAttribute("position", new THREE.Float32BufferAttribute(wPos, 3));
-      wg.setAttribute("color", new THREE.Float32BufferAttribute(wCol, 3));
-      wallMesh.geometry = wg;
+      wallPosAttr.needsUpdate = true;
+      wallColAttr.needsUpdate = true;
+      wallMesh.geometry.setDrawRange(0, wVerts);
 
-      wallEdgeLines.geometry.dispose();
-      const eg = new THREE.BufferGeometry();
-      eg.setAttribute("position", new THREE.Float32BufferAttribute(ePos, 3));
-      eg.setAttribute("color", new THREE.Float32BufferAttribute(eCol, 3));
-      wallEdgeLines.geometry = eg;
+      edgePosAttr.needsUpdate = true;
+      edgeColAttr.needsUpdate = true;
+      wallEdgeLines.geometry.setDrawRange(0, eVerts);
     }
 
     function updateCloudMode(pts) {

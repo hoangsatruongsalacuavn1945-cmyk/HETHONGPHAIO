@@ -3,6 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>
+    (function () {
+      try {
+        if (window.self === window.top && window.innerWidth <= 820 && !/[?&]desktop=1(?:&|$)/.test(window.location.search)) {
+          window.location.replace('/mobile' + window.location.search);
+        }
+      } catch (e) {}
+    })();
+  </script>
   <title>USV Aqua-Sentinel // Hệ Thống Quan Trắc Thủy Văn & Phao Nổi AI Thông Minh</title>
   <meta name="description" content="Hệ thống phao quan trắc thủy văn tự động 4G LTE kết hợp LoRa, bản đồ vệ tinh Google Maps HD và mô phỏng 3D mặt nước theo chuẩn QCVN 08:2023/BTNMT." />
   <meta property="og:title" content="USV Aqua-Sentinel // Hệ Thống Quan Trắc Thủy Văn & Phao Nổi AI" />
@@ -247,6 +256,9 @@
           <i data-lucide="cloud" class="w-3.5 h-3.5"></i>
           <span>Cloud</span>
         </a>
+        <a href="/mobile" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-200 text-xs font-mono font-bold transition" title="Mở Giao diện Điện thoại (/mobile)">
+          <span>📱 Giao diện Điện thoại (/mobile)</span>
+        </a>
 
         <!-- Google Sheets Direct Log Button -->
         <a href="https://docs.google.com/spreadsheets/d/188ibulljtyfxsrM7BwbESRmD0rsrUSVqY60F3cL4FII/edit" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-600/40 text-cyan-300 text-xs font-mono font-semibold transition" title="Mở Sổ Nhật Ký Google Sheets">
@@ -331,7 +343,7 @@
         </span>
       </div>
 
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2">
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-10 gap-2">
         <a href="/lcd" class="flex flex-col justify-between p-2.5 rounded-xl bg-teal-950/60 hover:bg-teal-900/70 border border-teal-500/40 text-teal-200 transition">
           <span class="text-base">📟</span>
           <span class="font-bold mt-1">LCD 240×320</span>
@@ -376,6 +388,11 @@
           <span class="text-base">🧠</span>
           <span class="font-bold mt-1">AI SAR Studio</span>
           <span class="text-[10px] text-slate-400">Gán nhãn &amp; Train INT8</span>
+        </a>
+        <a href="/mobile" class="flex flex-col justify-between p-2.5 rounded-xl bg-cyan-950/60 hover:bg-cyan-900/70 border border-cyan-400/50 text-cyan-200 transition">
+          <span class="text-base">📱</span>
+          <span class="font-bold mt-1">Giao diện Điện thoại</span>
+          <span class="text-[10px] text-slate-400">Zero-Login (/mobile)</span>
         </a>
       </div>
 
@@ -439,6 +456,12 @@
           </span>
           <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400" id="tacLidarPwmPill">
             🌀 LiDAR PWM: --
+          </span>
+          <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-orange-300" id="tacThermalIrPill">
+            🌡️ MLX90614 IR: --
+          </span>
+          <span class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300" id="tacNodesStrip">
+            🧩 ESP32-S3: CHỜ | ESP32 GCS: CHỜ | ESP32-CAM: CHỜ
           </span>
         </div>
         <span id="tacCmdStatus" class="text-[11px] text-slate-400">Điều khiển Trạm Bờ LoRa TURBO SF7/500kHz +20dBm sẵn sàng</span>
@@ -2154,7 +2177,71 @@
         }
       }
 
-      // Mode: AUTO (fallback) or CLOUD
+      // Mode: AUTO (fallback) -> Firebase RTDB global live 24/7 first, then Google Apps Script
+      if (!success && (APP_CONFIG.mode === 'auto' || APP_CONFIG.mode === 'api' || APP_CONFIG.mode === 'cloud')) {
+        try {
+          const rtdbCandidates = (window.UsvCore && window.UsvCore.FIREBASE_RTDB_URLS)
+            ? [window.UsvCore.getFirebaseRtdbBase(), ...window.UsvCore.FIREBASE_RTDB_URLS].filter((v, i, a) => v && a.indexOf(v) === i)
+            : ['https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app', 'https://usv-aqua-sentinel-default-rtdb.firebaseio.com'];
+          const fetchRtdbNode = async (base, nodeName) => {
+            const res = await fetch(`${base}/live/${nodeName}/data.json`, { signal: activePollController.signal, cache: 'no-store' });
+            if (res.status === 404) return { __nf: true };
+            if (!res.ok) return null;
+            return await res.json();
+          };
+          for (const base of rtdbCandidates) {
+            const [s3Raw, gcsRaw, camRaw] = await Promise.all([
+              fetchRtdbNode(base, 'esp32_s3').catch(() => null),
+              fetchRtdbNode(base, 'esp32_gcs').catch(() => null),
+              fetchRtdbNode(base, 'esp32_cam').catch(() => null)
+            ]);
+            const all404 = [s3Raw, gcsRaw, camRaw].every((r) => r && r.__nf);
+            if (all404) continue;
+            const s3Data = (s3Raw && !s3Raw.__nf && typeof s3Raw === 'object') ? s3Raw : null;
+            const gcsData = (gcsRaw && !gcsRaw.__nf && typeof gcsRaw === 'object') ? gcsRaw : null;
+            const camData = (camRaw && !camRaw.__nf && typeof camRaw === 'object') ? camRaw : null;
+            if (!s3Data && !gcsData && !camData) break;
+
+            const calcAge = (d) => (d && Number.isFinite(Number(d.server_ts)) && Number(d.server_ts) > 0)
+              ? Math.max(0, Math.round(((Date.now() - Number(d.server_ts)) / 1000) * 10) / 10)
+              : null;
+            const s3Age = calcAge(s3Data);
+            const gcsAge = calcAge(gcsData);
+            const camAge = calcAge(camData);
+            const s3On = (s3Age !== null && s3Age <= 18);
+            const gcsOn = (gcsAge !== null && gcsAge <= 18);
+            const camOn = (camAge !== null && camAge <= 30);
+            const gcsDiag = (gcsData && gcsData.gcs_diag && typeof gcsData.gcs_diag === 'object') ? gcsData.gcs_diag : {};
+
+            const merged = Object.assign({}, gcsDiag, (s3Data && (s3On || !gcsOn)) ? s3Data : (gcsData && gcsData.s3_online ? gcsData : {}), {
+              online: s3On || gcsOn,
+              stale: !(s3On || gcsOn),
+              age: s3Age !== null ? s3Age : gcsAge,
+              gcs_temp: gcsDiag.gcs_temp ?? (gcsData && gcsData.gcs_temp),
+              gcs_heap: gcsDiag.gcs_heap ?? (gcsData && gcsData.gcs_heap),
+              cam_ai: (camData && camData.label) ? camData : ((s3Data && s3Data.cam_ai) || (gcsData && gcsData.cam_ai) || null),
+              nodes: {
+                esp32_s3: { online: s3On, status: s3On ? 'ONLINE' : 'OFFLINE', age_s: s3Age, link_tier: (s3Data && s3Data.link_tier) || 'FIREBASE_RTDB', rssi: s3Data && s3Data.rssi, temp_c: s3Data && s3Data.s3_temp, heap: s3Data && s3Data.s3_heap, seq: (s3Data && s3Data.seq) || 0 },
+                esp32_gcs: { online: gcsOn, status: gcsOn ? 'ONLINE' : 'OFFLINE', age_s: gcsAge, link_tier: (gcsData && gcsData.link_tier) || 'WIFI_STA', rssi: gcsData && (gcsData.gcs_rssi ?? gcsData.rssi), temp_c: gcsDiag.gcs_temp ?? (gcsData && gcsData.gcs_temp), heap: gcsDiag.gcs_heap ?? (gcsData && gcsData.gcs_heap), s3_online: gcsData ? gcsData.s3_online : s3On },
+                esp32_cam: { online: camOn, status: camOn ? 'ONLINE' : 'OFFLINE', age_s: camAge, frames_rx: (camData && camData.frames_rx) || 0, ai_label: (camData && camData.label) || 'CHUA_CO', person_detected: Boolean(camData && camData.person_detected) },
+                server: { online: true, bind_mode: 'FIREBASE_RTDB' }
+              }
+            });
+            telemetry.latency_ms = Math.round(performance.now() - startTime);
+            mergeIncomingApiJson(merged);
+            if (s3On || gcsOn) {
+              setConnectionBadge(s3On ? '🔥 FIREBASE RTDB 24/7 (ONLINE)' : '📡 FIREBASE TRẠM BỜ ONLINE (PHAO CHỜ)', true);
+            } else {
+              setConnectionBadge('⛔ CHƯA KẾT NỐI PHAO (RTDB CHỜ)', false);
+            }
+            success = true;
+            break;
+          }
+        } catch (rtdbErr) {
+          if (rtdbErr && rtdbErr.name === 'AbortError') return;
+        }
+      }
+
       if (!success && (APP_CONFIG.mode === 'auto' || APP_CONFIG.mode === 'api' || APP_CONFIG.mode === 'cloud')) {
         try {
           const sep = GSHEETS_CLOUD_URL.includes('?') ? '&' : '?';
@@ -2283,6 +2370,12 @@
         telemetry.lidar_pwm = null;
         telemetry.cam_online = false;
         telemetry.cam_ai = null;
+        telemetry.nodes = null;
+        telemetry.thermal_obj_c = null;
+        telemetry.thermal_amb_c = null;
+        telemetry.thermal_max_c = null;
+        telemetry.thermal_delta_water_c = null;
+        telemetry.thermal_sensor = null;
         telemetry.gps_fix = false;
         telemetry.hasRealProfile = false;
         telemetry.winch_state = 'CHƯA KẾT NỐI';
@@ -2330,6 +2423,12 @@
       telemetry.lidar_pwm = norm.lidar_pwm;
       telemetry.cam_online = Boolean(norm.cam_online);
       telemetry.cam_ai = norm.cam_ai;
+      telemetry.nodes = norm.nodes || null;
+      telemetry.thermal_obj_c = norm.thermal_obj_c ?? null;
+      telemetry.thermal_amb_c = norm.thermal_amb_c ?? null;
+      telemetry.thermal_max_c = norm.thermal_max_c ?? null;
+      telemetry.thermal_delta_water_c = norm.thermal_delta_water_c ?? null;
+      telemetry.thermal_sensor = norm.thermal_sensor || null;
 
       if (norm.lat !== null && norm.lng !== null && (Math.abs(norm.lat) > 0.001 || Math.abs(norm.lng) > 0.001)) {
         telemetry.lat = norm.lat;
@@ -3074,6 +3173,33 @@
           lpwmEl.textContent = '🌀 LiDAR PWM: --';
           lpwmEl.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
         }
+      }
+      const thIrEl = document.getElementById('tacThermalIrPill');
+      if (thIrEl) {
+        if (liveOrSim && telemetry.thermal_obj_c !== null && telemetry.thermal_obj_c !== undefined) {
+          const objStr = Number(telemetry.thermal_obj_c).toFixed(1);
+          const ambStr = telemetry.thermal_amb_c != null ? Number(telemetry.thermal_amb_c).toFixed(1) : '--';
+          const dtStr = telemetry.thermal_delta_water_c != null ? Number(telemetry.thermal_delta_water_c).toFixed(1) : '--';
+          thIrEl.textContent = `🌡️ MLX90614 IR: ${objStr}°C (Amb ${ambStr}°C • ΔT ${dtStr}°C)`;
+          thIrEl.className = Number(telemetry.thermal_obj_c) >= 38
+            ? 'px-2 py-1 rounded-lg bg-rose-950/70 border border-rose-500/60 text-rose-300 font-bold'
+            : 'px-2 py-1 rounded-lg bg-orange-950/60 border border-orange-500/40 text-orange-300 font-bold';
+        } else {
+          thIrEl.textContent = '🌡️ MLX90614 IR: --';
+          thIrEl.className = 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
+        }
+      }
+      const nodesEl = document.getElementById('tacNodesStrip');
+      if (nodesEl) {
+        const nd = telemetry.nodes || {};
+        const fmtNode = (n) => (n && n.online) ? (n.state || 'ONLINE') : 'OFFLINE';
+        const s3s = fmtNode(nd.esp32_s3);
+        const gcss = fmtNode(nd.esp32_gcs);
+        const cams = fmtNode(nd.esp32_cam);
+        nodesEl.textContent = `🧩 ESP32-S3: ${s3s} | ESP32 GCS: ${gcss} | ESP32-CAM: ${cams}`;
+        nodesEl.className = (s3s === 'ONLINE' || gcss === 'ONLINE')
+          ? 'px-2 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/40 text-emerald-200 font-bold'
+          : 'px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400';
       }
       updateHardwareButtonsState();
       renderRealHardwareTruth(HW_LABELS_16, liveOrSim, hwMaskNow, missingHwNames);
@@ -3940,5 +4066,6 @@
   </script>
   <script src="/omni_vision_ai.js"></script>
   <script src="/analytics_replay_panel.js"></script>
+  <script src="/science_pro_panel.js"></script>
 </body>
 </html>

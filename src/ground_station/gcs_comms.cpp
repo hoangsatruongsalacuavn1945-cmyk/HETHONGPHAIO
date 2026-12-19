@@ -424,6 +424,7 @@ bool initGcsLoRa(bool isRecovery) {
 }
 
 bool sendGcsLoRaPacketSafe(const char* pkt) {
+  GcsSpiGuard spiLock;
   if (pollGcsLoRaTxDone()) return false;
   if (!loraHardwareOk || !pkt || pkt[0] == '\0') return false;
   selectLoRa();
@@ -461,6 +462,7 @@ bool sendGcsLoRaPacketSafe(const char* pkt) {
 }
 
 void checkAndRecoverGcsLoRa() {
+  GcsSpiGuard spiLock;
   static unsigned long recoverBackoffMs = 3000UL;
   static unsigned long nextRecoverMs    = 0;
   static unsigned long lastHotplugProbeMs = 0;
@@ -1184,16 +1186,19 @@ bool sendDiscordWebhookFromGCS(bool isProfile, bool isAlert, const char* customM
 // =========================================================================
 // 7. ĐẨY DỮ LIỆU LÊN GOOGLE SHEETS QUA CẢ WIFI (CORE 0 TASK) & MẠCH SIM 4G
 // =========================================================================
-static void pushTelemetryToCloudServer() {
+static inline float gcsSafeF(float v) { return isfinite(v) ? v : 0.0f; }
+static inline double gcsSafeD(double v) { return isfinite(v) ? v : 0.0; }
+
+static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) {
   char srvUrlLocal[180];
   char srvKeyLocal[64];
   float ph, tds, ntu, temp, doV, bat, amp, solv, solw, bstv, hdg, roll, pitch, dep, dF, dL, dR, snr;
-  float sonarF, lidarCm, lidarHz, hcsr04Cm, airT, airH, dewP;
+  float sonarF, lidarCm, lidarHz, hcsr04Cm, airT, airH, dewP, thermMax;
   double lat, lng;
   int wqi, rssi;
   unsigned int hwm, alr;
   uint16_t bflags;
-  unsigned long seq;
+  unsigned long seq, lastWifiRxMsSnap;
   bool dhtOk, hullCond, camOk, camFlashSnap;
   uint8_t lidarPwm;
   CamTftFrameHdr camHdr;
@@ -1207,59 +1212,116 @@ static void pushTelemetryToCloudServer() {
   dF = (uDistFrontCm > 1.0f) ? uDistFrontCm : uDistCm;
   dL = uDistLeftCm; dR = uDistRightCm;
   sonarF = uSonarFrontCm; lidarCm = uLidarCm; lidarHz = uLidarHz; hcsr04Cm = uHcsr04Cm;
-  airT = uAirTemp; airH = uAirHum; dewP = uDewPoint;
+  airT = uAirTemp; airH = uAirHum; dewP = uDewPoint; thermMax = uThermalMaxC;
   dhtOk = uDhtOk; hullCond = uHullCondWarn;
   lidarPwm = gcsLidarPwmReq;
   camOk = gcsCamFrameValid; camHdr = gcsCamHdr; camFlashSnap = gcsCamFlashOn;
   seq = uS3SeqId; hwm = uHwHealth; alr = uAlertFlags; bflags = uS3BoardFlags;
   rssi = uRSSI; snr = uSNR;
+  lastWifiRxMsSnap = lastWifiRxFromBuoyMs;
   portEXIT_CRITICAL(&gcsDataMux);
 
   if (WiFi.status() != WL_CONNECTED || strlen(srvUrlLocal) < 12) return;
   bool isHttps = (strncmp(srvUrlLocal, "https://", 8) == 0);
   if (ESP.getMaxAllocHeap() < (isHttps ? 42000 : 24000)) return;
 
-  char payload[1280];
-  snprintf(
-    payload, sizeof(payload),
-    "{\"device_id\":\"USV-GCS-01\",\"link_tier\":\"%s\",\"seq\":%lu,\"rssi\":%d,\"snr\":%.1f,"
-    "\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.1f,\"temp\":%.2f,\"do\":%.2f,\"wqi\":%d,"
-    "\"bat\":%.2f,\"amp\":%.2f,\"solv\":%.2f,\"solw\":%.1f,\"bstv\":%.2f,"
-    "\"lat\":%.6f,\"lng\":%.6f,\"hdg\":%.1f,\"roll\":%.1f,\"pitch\":%.1f,\"dep\":%.2f,"
-    "\"dist_f\":%.1f,\"dist_l\":%.1f,\"dist_r\":%.1f,\"sonar_f_cm\":%.1f,\"lidar_cm\":%.1f,"
-    "\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"lidar_pwm\":%u,\"hcsr04_cm\":%.1f,"
-    "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,"
-    "\"cam_ai\":{\"ok\":%s,\"class_id\":%u,\"label\":\"%s\",\"algae_pct\":%u,\"mud_pct\":%u,\"oil_pct\":%u,\"debris_pct\":%u,\"bright_pct\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
-    "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu},"
-    "\"ads1115\":%d,\"hwm\":%u,\"alr\":%u,\"s3_bflags\":%u}",
-    getActiveLinkTierName((uint8_t)gcsActiveLinkTier), seq, rssi, snr,
-    ph, tds, ntu, temp, doV, wqi,
-    bat, amp, solv, solw, bstv,
-    lat, lng, hdg, roll, pitch, dep,
-    dF, dL, dR, sonarF, lidarCm,
-    lidarHz, (lidarHz > 0.2f) ? (int)lroundf(lidarHz * 60.0f) : 0, (unsigned)lidarPwm, hcsr04Cm,
-    airT, airH, dewP, dhtOk ? "true" : "false", hullCond ? "true" : "false",
-    camOk ? "true" : "false", (unsigned)camHdr.aiClass, getCamAiClassLabel(camHdr.aiClass),
-    (unsigned)camHdr.algaePct, (unsigned)camHdr.mudPct, (unsigned)camHdr.oilPct, (unsigned)camHdr.debrisPct,
-    (unsigned)camHdr.brightPct, (unsigned)camHdr.fpsX10, (unsigned)camHdr.flashDuty, (unsigned)camHdr.flags,
-    (camHdr.flags & 0x04U) ? "true" : "false",
-    (((camHdr.flags & 0x08U) != 0) || (camHdr.aiClass == CAM_AI_PERSON)) ? "true" : "false",
-    currentPage, (int)speedGear, autoModeRequested ? "true" : "false", gcsObsAvoidRequested ? "true" : "false",
-    uReturnHomeActive ? "true" : "false", uVirtualAnchorActive ? "true" : "false", camFlashSnap ? "true" : "false",
-    gcsLoraAdrEnabled ? "true" : "false", (unsigned)gcsLoraProfile, (int)gcsBinTeleModeReq, gcsSim4gTurboRequested ? "true" : "false",
-    (unsigned long)gcsTftDrawLastMs, (unsigned long)gcsTftDrawMaxMs, (unsigned long)gcsLoraPollMaxUs,
-    (unsigned long)ESP.getFreeHeap(), (unsigned long)esp_get_minimum_free_heap_size(),
-    (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), uGcsChipTemp,
-    (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt,
-    (bflags & USV_BFLAG_ADS1115_ACTIVE) ? 1 : 0, hwm, alr, (unsigned)bflags
-  );
+  unsigned long nowMs = millis();
+  bool dWifiBuoyOnline = s3OnlineNow && (lastWifiRxMsSnap > 0) && (nowMs >= lastWifiRxMsSnap) && ((nowMs - lastWifiRxMsSnap) < 3500UL);
+  int gcsRssi = WiFi.RSSI();
+
+  static char payload[1536];
+  if (s3OnlineNow) {
+    snprintf(
+      payload, sizeof(payload),
+      "{\"device_id\":\"USV-GCS-01\",\"node_role\":\"gcs_esp32\",\"gcs_online\":true,\"s3_online\":true,\"s3_age_ms\":%lu,\"wifi_buoy_online\":%s,\"gcs_rssi\":%d,"
+      "\"link_tier\":\"%s\",\"seq\":%lu,\"rssi\":%d,\"snr\":%.1f,"
+      "\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.1f,\"temp\":%.2f,\"do\":%.2f,\"wqi\":%d,"
+      "\"bat\":%.2f,\"amp\":%.2f,\"solv\":%.2f,\"solw\":%.1f,\"bstv\":%.2f,"
+      "\"lat\":%.6f,\"lng\":%.6f,\"hdg\":%.1f,\"roll\":%.1f,\"pitch\":%.1f,\"dep\":%.2f,"
+      "\"dist_f\":%.1f,\"dist_l\":%.1f,\"dist_r\":%.1f,\"sonar_f_cm\":%.1f,\"lidar_cm\":%.1f,"
+      "\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"lidar_pwm\":%u,\"hcsr04_cm\":%.1f,"
+      "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,\"thermal_max_c\":%.1f,"
+      "\"cam_ai\":{\"ok\":%s,\"class_id\":%u,\"label\":\"%s\",\"algae_pct\":%u,\"mud_pct\":%u,\"oil_pct\":%u,\"debris_pct\":%u,\"bright_pct\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
+      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu},"
+      "\"ads1115\":%d,\"hwm\":%u,\"alr\":%u,\"s3_bflags\":%u}",
+      s3AgeMs, dWifiBuoyOnline ? "true" : "false", gcsRssi,
+      getActiveLinkTierName((uint8_t)gcsActiveLinkTier), seq, rssi, gcsSafeF(snr),
+      gcsSafeF(ph), gcsSafeF(tds), gcsSafeF(ntu), gcsSafeF(temp), gcsSafeF(doV), wqi,
+      gcsSafeF(bat), gcsSafeF(amp), gcsSafeF(solv), gcsSafeF(solw), gcsSafeF(bstv),
+      gcsSafeD(lat), gcsSafeD(lng), gcsSafeF(hdg), gcsSafeF(roll), gcsSafeF(pitch), gcsSafeF(dep),
+      gcsSafeF(dF), gcsSafeF(dL), gcsSafeF(dR), gcsSafeF(sonarF), gcsSafeF(lidarCm),
+      gcsSafeF(lidarHz), (isfinite(lidarHz) && lidarHz > 0.2f) ? (int)lroundf(lidarHz * 60.0f) : 0, (unsigned)lidarPwm, gcsSafeF(hcsr04Cm),
+      gcsSafeF(airT), gcsSafeF(airH), gcsSafeF(dewP), dhtOk ? "true" : "false", hullCond ? "true" : "false", gcsSafeF(thermMax),
+      camOk ? "true" : "false", (unsigned)camHdr.aiClass, getCamAiClassLabel(camHdr.aiClass),
+      (unsigned)camHdr.algaePct, (unsigned)camHdr.mudPct, (unsigned)camHdr.oilPct, (unsigned)camHdr.debrisPct,
+      (unsigned)camHdr.brightPct, (unsigned)camHdr.fpsX10, (unsigned)camHdr.flashDuty, (unsigned)camHdr.flags,
+      (camHdr.flags & 0x04U) ? "true" : "false",
+      (((camHdr.flags & 0x08U) != 0) || (camHdr.aiClass == CAM_AI_PERSON)) ? "true" : "false",
+      currentPage, (int)speedGear, autoModeRequested ? "true" : "false", gcsObsAvoidRequested ? "true" : "false",
+      uReturnHomeActive ? "true" : "false", uVirtualAnchorActive ? "true" : "false", camFlashSnap ? "true" : "false",
+      gcsLoraAdrEnabled ? "true" : "false", (unsigned)gcsLoraProfile, (int)gcsBinTeleModeReq, gcsSim4gTurboRequested ? "true" : "false",
+      (unsigned long)gcsTftDrawLastMs, (unsigned long)gcsTftDrawMaxMs, (unsigned long)gcsLoraPollMaxUs,
+      (unsigned long)ESP.getFreeHeap(), (unsigned long)esp_get_minimum_free_heap_size(),
+      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), gcsSafeF(uGcsChipTemp),
+      (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt,
+      (bflags & USV_BFLAG_ADS1115_ACTIVE) ? 1 : 0, hwm, alr, (unsigned)bflags
+    );
+  } else {
+    snprintf(
+      payload, sizeof(payload),
+      "{\"device_id\":\"USV-GCS-01\",\"node_role\":\"gcs_esp32\",\"heartbeat_only\":true,"
+      "\"gcs_online\":true,\"s3_online\":false,\"s3_age_ms\":%lu,\"wifi_buoy_online\":false,\"gcs_rssi\":%d,"
+      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu}}",
+      s3AgeMs, gcsRssi,
+      currentPage, (int)speedGear, autoModeRequested ? "true" : "false", gcsObsAvoidRequested ? "true" : "false",
+      uReturnHomeActive ? "true" : "false", uVirtualAnchorActive ? "true" : "false", camFlashSnap ? "true" : "false",
+      gcsLoraAdrEnabled ? "true" : "false", (unsigned)gcsLoraProfile, (int)gcsBinTeleModeReq, gcsSim4gTurboRequested ? "true" : "false",
+      (unsigned long)gcsTftDrawLastMs, (unsigned long)gcsTftDrawMaxMs, (unsigned long)gcsLoraPollMaxUs,
+      (unsigned long)ESP.getFreeHeap(), (unsigned long)esp_get_minimum_free_heap_size(),
+      (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), gcsSafeF(uGcsChipTemp),
+      (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt
+    );
+  }
 
   bool ok = false;
   int code = -1;
+  bool srvIsRtdb = isFirebaseRtdbUrl(srvUrlLocal);
   HTTPClient http;
-  http.setTimeout(1800);
-  http.setConnectTimeout(1400);
-  if (isHttps) {
+  http.setTimeout(3500);
+  http.setConnectTimeout(2500);
+  if (srvIsRtdb) {
+    static char rtdbPayload[1792];
+    static char gcsNodeUrl[220];
+    static char s3NodeUrl[220];
+    if (buildFirebaseRtdbNodeUrl(srvUrlLocal, "esp32_gcs", gcsNodeUrl, sizeof(gcsNodeUrl)) &&
+        wrapFirebaseRtdbPayload(payload, srvKeyLocal, rtdbPayload, sizeof(rtdbPayload))) {
+      WiFiClientSecure secClient;
+      secClient.setCACert(GCS_ROOT_CA_PEM);
+      secClient.setHandshakeTimeout(6);
+      if (http.begin(secClient, gcsNodeUrl)) {
+        http.addHeader("Content-Type", "application/json");
+        code = http.PUT((uint8_t*)rtdbPayload, strlen(rtdbPayload));
+        ok = (code >= 200 && code < 300);
+        http.end();
+      }
+      if (s3OnlineNow && buildFirebaseRtdbNodeUrl(srvUrlLocal, "esp32_s3", s3NodeUrl, sizeof(s3NodeUrl))) {
+        esp_task_wdt_reset();
+        WiFiClientSecure s3Sec;
+        s3Sec.setCACert(GCS_ROOT_CA_PEM);
+        s3Sec.setHandshakeTimeout(6);
+        HTTPClient httpS3;
+        httpS3.setReuse(false);
+        httpS3.setTimeout(3500);
+        httpS3.setConnectTimeout(2500);
+        if (httpS3.begin(s3Sec, s3NodeUrl)) {
+          httpS3.addHeader("Content-Type", "application/json");
+          int s3Code = httpS3.PUT((uint8_t*)rtdbPayload, strlen(rtdbPayload));
+          ok = ok && (s3Code >= 200 && s3Code < 300);
+          httpS3.end();
+        }
+      }
+    }
+  } else if (isHttps) {
     WiFiClientSecure secClient;
     secClient.setCACert(GCS_ROOT_CA_PEM);
     secClient.setHandshakeTimeout(6);
@@ -1488,12 +1550,14 @@ void googleSheetsWifiTask(void* pvParameters) {
     snapPage      = currentPage;
     portEXIT_CRITICAL(&gcsDataMux);
 
-    if (wifiUp && strlen(srvUrlSnap) > 12 &&
-        snapLastRx > 0 && (nowMs - snapLastRx) < 15000UL &&
-        (nowMs - snapLastSrvMs >= 2500UL)) {
+    bool s3OnlineNow = (snapLastRx > 0) && (nowMs >= snapLastRx) && ((nowMs - snapLastRx) < 15000UL);
+    unsigned long s3AgeMs = (snapLastRx > 0 && nowMs >= snapLastRx) ? (nowMs - snapLastRx) : 0UL;
+    unsigned long pushIntervalMs = s3OnlineNow ? 2500UL : 5000UL;
+    if (wifiUp && strlen(srvUrlSnap) >= 12 &&
+        (snapLastSrvMs == 0 || (nowMs - snapLastSrvMs >= pushIntervalMs))) {
       esp_task_wdt_reset();
       if (beginTls()) {
-        pushTelemetryToCloudServer();
+        pushTelemetryToCloudServer(s3OnlineNow, s3AgeMs);
         endTls();
       }
       esp_task_wdt_reset();

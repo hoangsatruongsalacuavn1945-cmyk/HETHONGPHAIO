@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: usv-aqua-sentinel-gcs
+    runtime: docker
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: GCS_BIND_HOST
+        value: "0.0.0.0"
+      - key: GCS_CLOUD_ONLY
+        value: "1"
+      - key: FIREBASE_RTDB_URL
+        value: "https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app"
+      - key: USV_INGEST_KEY
+        sync: false
+      - key: GCS_ADMIN_TOKEN
+        sync: false
+      - key: CHEM_HMAC_KEY
+        sync: false

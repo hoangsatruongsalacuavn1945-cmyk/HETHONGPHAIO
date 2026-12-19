@@ -237,7 +237,7 @@ def do_saturation_mgl(temp_c: float, tds_ppm: float = 0.0) -> float:
 
 
 def estimate_virtual_do(temp_c: float, tds_ppm: float, ph: float, ntu: float) -> float:
-    """Estimate dissolved oxygen DO (mg/L) via salinity-compensated Henry's Law."""
+    """Reference physical DO_sat_ref (mg/L) via Henry's Law (NOT biological measured DO)."""
     t_val = float(temp_c or 0.0)
     d_val = float(tds_ppm or 0.0)
     p_val = float(ph or 0.0)
@@ -252,8 +252,13 @@ def estimate_virtual_do(temp_c: float, tds_ppm: float, ph: float, ntu: float) ->
     return round(max(1.50, min(14.00, do_sat * 0.96 - turb_pen - ph_pen)), 2)
 
 
+def estimate_do_sat_ref(temp_c: float, tds_ppm: float, ph: float = 7.0, ntu: float = 0.0) -> float:
+    """Canonical alias for physical DO_sat_ref reference (Henry's Law saturation reference)."""
+    return estimate_virtual_do(temp_c, tds_ppm, ph, ntu)
+
+
 def calc_wqi(ph: float, do_mgl: float, tds: float, ntu: float, temp_c: float) -> int:
-    """Compute VN-WQI (0..100) matching calcWaterQualityIndex() in include/usv_common.h."""
+    """Compute VN-WQI (0..100) aligned with QD 1460/QD-TCMT & include/usv_common.h."""
     ph = float(ph or 0.0)
     do_mgl = float(do_mgl or 0.0)
     tds = float(tds or 0.0)
@@ -283,6 +288,16 @@ def calc_wqi(ph: float, do_mgl: float, tds: float, ntu: float, temp_c: float) ->
             wqi_do = 50.0 + (do_pct - 50)
         elif do_pct < 88:
             wqi_do = 75.0 + (do_pct - 75) * (25.0 / 13.0)
+        elif do_pct <= 112:
+            wqi_do = 100.0
+        elif do_pct <= 125:
+            wqi_do = 100.0 - (do_pct - 112) * (25.0 / 13.0)
+        elif do_pct <= 150:
+            wqi_do = 75.0 - (do_pct - 125)
+        elif do_pct <= 175:
+            wqi_do = 50.0 - (do_pct - 150)
+        else:
+            wqi_do = 10.0
 
     wqi_ntu = 100.0
     if ntu > 0.1:
@@ -323,16 +338,55 @@ def calc_wqi(ph: float, do_mgl: float, tds: float, ntu: float, temp_c: float) ->
         w_sum += 0.20
     if w_sum <= 0.0:
         return 0
-    return max(10, min(100, int(round(total / w_sum))))
+    score = int(round(total / w_sum))
+    if ph > 0.1 and (ph < 5.5 or ph > 9.0):
+        score = min(score, 25)
+    return max(10, min(100, score))
 
 
-def calc_qcvn08_grade(ph: float, do_val: float, ntu: float, tds: float) -> str:
-    """Worst-parameter classification per QCVN 08:2023/BTNMT (A/B/C/D/--)."""
+def calc_tech_ref_grade(ntu: float = 0.0, tds: float = 0.0, water_body: str = "river") -> str:
+    """Technical turbidity/salinity reference tier (A/B/C/D/--) separated from legal QCVN 08:2023."""
+    ntu = float(ntu or 0.0)
+    tds = float(tds or 0.0)
+    if ntu <= 0.1 and tds <= 0.1:
+        return "--"
+    rank_order = {"A": 1, "B": 2, "C": 3, "D": 4}
+    worst = "A"
+
+    def bump(cand: str):
+        nonlocal worst
+        if rank_order[cand] > rank_order[worst]:
+            worst = cand
+
+    is_lake = str(water_body or "river").strip().lower() in ("lake", "reservoir", "pond", "ho", "ao")
+    if ntu > 0.1:
+        # Lakes/reservoirs (Table 3) require ~3x-5x stricter suspended solids limits than rivers (Table 2)
+        b_lim, c_lim, d_lim = (8.0, 15.0, 30.0) if is_lake else (20.0, 50.0, 100.0)
+        if ntu > d_lim:
+            bump("D")
+        elif ntu > c_lim:
+            bump("C")
+        elif ntu > b_lim:
+            bump("B")
+    if tds > 0.1:
+        if tds > 1200.0:
+            bump("D")
+        elif tds > 750.0:
+            bump("C")
+        elif tds > 450.0:
+            bump("B")
+    return worst
+
+
+def calc_qcvn08_grade(ph: float, do_val: float, ntu: float = 0.0, tds: float = 0.0) -> str:
+    """Worst-parameter legal classification per QCVN 08:2023/BTNMT (pH & DO only; A/B/C/D/--)."""
     ph = float(ph or 0.0)
     do_val = float(do_val or 0.0)
     ntu = float(ntu or 0.0)
     tds = float(tds or 0.0)
-    if ph <= 0.1 and tds <= 0.1 and ntu <= 0.1 and do_val <= 0.1:
+    if ph <= 0.1 and do_val <= 0.1 and ntu <= 0.1 and tds <= 0.1:
+        return "--"
+    if ph <= 0.1 and do_val <= 0.1:
         return "--"
     rank_order = {"A": 1, "B": 2, "C": 3, "D": 4}
     worst = "A"
@@ -353,20 +407,6 @@ def calc_qcvn08_grade(ph: float, do_val: float, ntu: float, tds: float) -> str:
         elif do_val < 5.0:
             bump("C")
         elif do_val < 6.0:
-            bump("B")
-    if ntu > 0.1:
-        if ntu > 100.0:
-            bump("D")
-        elif ntu > 50.0:
-            bump("C")
-        elif ntu > 20.0:
-            bump("B")
-    if tds > 0.1:
-        if tds > 1200.0:
-            bump("D")
-        elif tds > 750.0:
-            bump("C")
-        elif tds > 450.0:
             bump("B")
     return worst
 
@@ -393,10 +433,12 @@ def evaluate_qcvn_status(ph: float, tds: float, ntu: float, temp: float, do_val:
     grade = calc_qcvn08_grade(ph, do_val, ntu, tds)
     if grade == "--":
         return "CHƯA ĐO"
+    if grade == "D" and 0.1 < do_val < 2.0:
+        return "MỨC D (< 2.0 mg/L): Ô NHIỄM RẤT NẶNG (Thiếu oxy nghiêm trọng!)"
     labels = {
         "A": "MỨC A: TỐT (Sinh hoạt QCVN 08:2023)",
         "B": "MỨC B: TRUNG BÌNH (Thủy sản / Nông nghiệp)",
-        "C": "MỨC C: XẤU (Giao thông thủy)",
+        "C": "MỨC C: XẤU (Sản xuất công nghiệp sau xử lý phù hợp)",
         "D": "MỨC D: Ô NHIỄM NẶNG (Vượt chuẩn QCVN!)",
     }
     return labels.get(grade, "CHƯA ĐO")
@@ -643,12 +685,59 @@ def append_csv_row(csv_path: str, row_dict_or_list, max_bytes: int = 10 * 1024 *
     return False
 
 
+_hmac_default_warned = False
+
+
 def _resolve_hmac_key(key: str = None) -> bytes:
-    """Resolve HMAC key from explicit argument, CHEM_HMAC_KEY env, or default."""
+    """Resolve HMAC key from explicit argument, CHEM_HMAC_KEY env, or default (warn once if unset)."""
+    global _hmac_default_warned
     if key is not None and str(key) != "":
         return str(key).encode("utf-8")
     env_k = os.environ.get("CHEM_HMAC_KEY", "").strip()
-    return (env_k or DEFAULT_CHEM_HMAC_KEY).encode("utf-8")
+    if env_k:
+        return env_k.encode("utf-8")
+    if not _hmac_default_warned:
+        _hmac_default_warned = True
+        import logging
+        logging.getLogger("usv_protocol").warning(
+            "CHEM_HMAC_KEY env is unset; using fallback key (set CHEM_HMAC_KEY in .env for field deployment)"
+        )
+    return DEFAULT_CHEM_HMAC_KEY.encode("utf-8")
+
+
+def get_hmac_key(key: str = None) -> str:
+    """Return active HMAC key string for diagnostics/signing."""
+    return _resolve_hmac_key(key).decode("utf-8", errors="ignore")
+
+
+def calc_smbus_pec_crc8(data: bytes) -> int:
+    """Compute SMBus CRC-8 PEC checksum (poly 0x07, init 0x00) used by MLX90614."""
+    crc = 0
+    for b in data:
+        crc ^= int(b) & 0xFF
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x07) & 0xFF if (crc & 0x80) else ((crc << 1) & 0xFF)
+    return crc
+
+
+def normalize_telemetry_keys(d: dict) -> dict:
+    """Synchronize short/canonical telemetry keys (hwm/alr/adf/tgthdg/dist_l/dist_r) and legacy aliases."""
+    if not isinstance(d, dict):
+        return {}
+    pairs = (
+        ("hw", "hwm"),
+        ("alerts", "alr"),
+        ("adcFault", "adf"),
+        ("tgtHdg", "tgthdg"),
+        ("distL", "dist_l"),
+        ("distR", "dist_r"),
+    )
+    for k_long, k_short in pairs:
+        if k_short in d and k_long not in d:
+            d[k_long] = d[k_short]
+        elif k_long in d and k_short not in d:
+            d[k_short] = d[k_long]
+    return d
 
 
 def calc_chem_hmac32(data, key: str = None) -> int:
@@ -923,23 +1012,35 @@ def evaluate_stratification_anomaly(surf: dict, mid: dict, bot: dict) -> dict:
     }
 
 
-def diagnose_ph_electrode_health(v401_mv: float, v686_mv: float, v918_mv: float, temp_c: float = 25.0) -> dict:
-    """Evaluate 3-point pH electrode Nernst slope efficiency (%) and zero-point offset (mV)."""
+def diagnose_ph_electrode_health(
+    v401_mv: float,
+    v686_mv: float,
+    v918_mv: float,
+    temp_c: float = 25.0,
+    opamp_gain: float = 1.0,
+    v_neutral_mv: float = 2500.0,
+) -> dict:
+    """Evaluate 3-point pH electrode Nernst slope efficiency (%) and zero-point offset (mV) with optional PH-4502C gain."""
     t_c = safe_float(temp_c, 25.0, 0.0, 60.0)
-    ideal_slope = 59.16 * ((t_c + 273.15) / 298.15)
+    gain = safe_float(opamp_gain, 1.0, 0.1, 20.0)
+    v_ref = safe_float(v_neutral_mv, 2500.0, 0.0, 5000.0)
+    ideal_nernst = 59.16 * ((t_c + 273.15) / 298.15)
+    ideal_slope = ideal_nernst * gain
     v401 = safe_float(v401_mv, 0.0)
-    v686 = safe_float(v686_mv, 2500.0)
+    v686 = safe_float(v686_mv, v_ref)
     v918 = safe_float(v918_mv, 0.0)
     span_mv = abs(v401 - v918)
     obs_slope = span_mv / 5.17
     slope_pct = max(0.0, min(130.0, (obs_slope / max(40.0, ideal_slope)) * 100.0))
-    zero_offset_mv = v686 - 2500.0
-    aging_warn = (slope_pct < 85.0) or (abs(zero_offset_mv) > 55.0)
+    expected_v686 = v_ref + ((7.00 - 6.86) * ideal_slope if abs(gain - 1.0) > 1e-6 else 0.0)
+    zero_offset_mv = v686 - expected_v686
+    aging_warn = (slope_pct < 85.0) or (abs(zero_offset_mv) > (55.0 * max(1.0, gain * 0.5)))
     return {
         "slope_pct": round(slope_pct, 2),
         "obs_slope_mv_ph": round(obs_slope, 2),
         "ideal_slope_mv_ph": round(ideal_slope, 2),
         "zero_offset_mv": round(zero_offset_mv, 2),
+        "opamp_gain": round(gain, 2),
         "aging_warn": aging_warn,
         "status": "AGING_WARN" if aging_warn else "HEALTHY",
     }

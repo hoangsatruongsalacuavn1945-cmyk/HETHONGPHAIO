@@ -73,7 +73,7 @@ try:
 except Exception:
     pass
 
-DEFAULT_SPREADSHEET_ID = "1IVcoOZhhrgMh_IOLvDm1-ssyUtHGmMhFSyZD3fYICDY"
+DEFAULT_SPREADSHEET_ID = os.environ.get("USV_SPREADSHEET_ID", "").strip()
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GCS_CFG_PATH = os.path.join(BASE_DIR, "gcs_local_config.json")
 GCS_ADMIN_TOKEN = load_or_create_local_admin_token(GCS_CFG_PATH)
@@ -207,7 +207,10 @@ def parse_bin_hex(hex_str):
         return None
     if not data:
         return None
-    if safe_int(data.get("wqi"), 0) <= 0 and (safe_int(data.get("hw"), 0) & 0x01 or safe_float(data.get("ph"), 0.0) > 0.1):
+    # Synchronize short binary keys (hwm/alr/adf/tgthdg/dist_l/dist_r) to canonical aliases
+    from usv_protocol import normalize_telemetry_keys
+    normalize_telemetry_keys(data)
+    if safe_int(data.get("wqi"), 0) <= 0 and (safe_int(data.get("hw", data.get("hwm", 0)), 0) & 0x01 or safe_float(data.get("ph"), 0.0) > 0.1):
         do_v = safe_float(data.get("do"), 0.0)
         if do_v <= 0.0:
             do_v = estimate_virtual_do(data.get("temp", 25.0), data.get("tds", 0.0), data.get("ph", 7.0), data.get("ntu", 0.0))

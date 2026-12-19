@@ -15,6 +15,7 @@
 #include <Update.h>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
+#include <esp_ota_ops.h>
 #include "usv_common.h"
 
 // =========================================================================
@@ -406,6 +407,18 @@ extern uint8_t gcsBinTeleModeReq;
 extern uint32_t gcsBinRxCount;
 extern bool gcsLoraReady;
 extern volatile bool gcsTftRecoveryReq;
+extern SemaphoreHandle_t gcsSpiMutex;
+struct GcsSpiGuard {
+  bool locked = false;
+  GcsSpiGuard() {
+    if (gcsSpiMutex && xSemaphoreTakeRecursive(gcsSpiMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+      locked = true;
+    }
+  }
+  ~GcsSpiGuard() {
+    if (locked && gcsSpiMutex) xSemaphoreGiveRecursive(gcsSpiMutex);
+  }
+};
 void applyIli9342StabilityPatch();
 void executeGcsMenuItem(int idx);
 void queueEmergencyStopNow();

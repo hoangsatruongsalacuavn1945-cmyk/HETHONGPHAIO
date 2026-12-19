@@ -196,11 +196,14 @@ class TestChemStationSuite(unittest.TestCase):
         self.assertEqual(gcs.calc_qcvn08_grade(5.7, 7.0, 5.0, 200.0), "D")
         self.assertEqual(gcs.calc_qcvn08_grade(8.8, 7.0, 5.0, 200.0), "D")
         self.assertEqual(gcs.calc_qcvn08_grade(7.2, 3.8, 5.0, 200.0), "D")
-        self.assertEqual(gcs.calc_qcvn08_grade(7.2, 7.0, 120.0, 200.0), "D")
-        self.assertEqual(gcs.calc_qcvn08_grade(7.2, 7.0, 10.0, 1300.0), "D")
+        self.assertEqual(gcs.calc_qcvn08_grade(7.2, 7.0, 120.0, 200.0), "A")
+        self.assertEqual(gcs.calc_tech_ref_grade(120.0, 200.0), "D")
+        self.assertEqual(gcs.calc_tech_ref_grade(10.0, 1300.0), "D")
         self.assertIn("MỨC A", gcs.evaluate_qcvn_status(7.2, 300.0, 10.0, 28.0, 6.8))
         self.assertIn("MỨC D", gcs.evaluate_qcvn_status(5.5, 300.0, 10.0, 28.0, 6.8))
+        self.assertIn("< 2.0 mg/L", gcs.evaluate_qcvn_status(7.2, 200.0, 5.0, 28.0, 1.6))
         self.assertGreaterEqual(gcs.calc_wqi(7.2, 7.5, 250.0, 5.0, 27.0), 85)
+        self.assertLessEqual(gcs.calc_wqi(4.5, 7.8, 120.0, 1.0, 25.0), 25)
 
     def test_05_battery_curve_and_rtca_bubble_rejection(self):
         self.assertEqual(gcs.calc_battery_percent(0.0), 0)
@@ -1479,7 +1482,7 @@ console.log('APPS_SCRIPT_VM_OK');
         checks = [
             (os.path.join("src", "esp32_cam", "main.cpp"), ['"/thumb"', '"/thermal"', "OV2640_RADIOMETRIC", "AMG8833"]),
             (os.path.join("public", "omni_vision_ai.js"), ["omniGlCanvas", "omniBtnCpl", "omniBtnThermal", "omniBtnSarSiren"]),
-            (os.path.join("public", "sw.js"), ["aqua-sentinel-v12"]),
+            (os.path.join("public", "sw.js"), ["aqua-sentinel-v15"]),
             (os.path.join("docs", "HO_SO_THIET_KE_PRO_VA_6_THUC_NGHIEM_KHKT.md"), ["TN1", "TN6", "UsvBinaryTelemetryV5"]),
         ]
         for rel, symbols in checks:
@@ -2204,7 +2207,7 @@ console.log('APPS_SCRIPT_VM_OK');
         for rel, markers in (
             (os.path.join("src", "esp32_cam", "main.cpp"), ["<WiFiClientSecure.h>", "secureClient.setInsecure()"]),
             (os.path.join("src", "ground_station", "gcs_web.cpp"), ["cfg_srv_url", "cfg_srv_key", r'\"srv_url\":\"%s\"']),
-            (os.path.join("public", "sw.js"), ["aqua-sentinel-v12", "/lidar3d"]),
+            (os.path.join("public", "sw.js"), ["aqua-sentinel-v15", "/lidar3d"]),
             (os.path.join("public", "omni_vision_ai.js"), ["omniBtnCloudCam", "startCloudPushFeed", "/api/cam/latest.jpg"]),
             (os.path.join("public", "diag.html"), ["kCloudSrv", "kCamPush", "downloadCloudCsv", "/lidar3d"]),
             (os.path.join("public", "cockpit.html"), ["/lidar3d"]),
@@ -2362,10 +2365,14 @@ console.log('APPS_SCRIPT_VM_OK');
             self.assertEqual((st_j.get("ai") or {}).get("algae_pct"), 42)
             self.assertTrue((st_j.get("ai") or {}).get("anomaly"))
 
-            c_lp_unauth, _, _ = _req("/api/lidar_pwm?val=225")
-            self.assertEqual(c_lp_unauth, 401)
+            c_lp_ro, _, raw_lp_ro = _req("/api/lidar_pwm?val=225")
+            self.assertEqual(c_lp_ro, 200)
+            self.assertTrue(json.loads(raw_lp_ro.decode("utf-8")).get("readonly"))
 
-            c_lp, _, raw_lp = _req("/api/lidar_pwm?val=225", headers={"X-GCS-Token": gcs.GCS_ADMIN_TOKEN})
+            c_lp_post_unauth, _, _ = _req("/api/lidar_pwm", method="POST", body={"val": 225}, headers={"Content-Type": "application/json"})
+            self.assertEqual(c_lp_post_unauth, 401)
+
+            c_lp, _, raw_lp = _req("/api/lidar_pwm", method="POST", body={"val": 225}, headers={"Content-Type": "application/json", "X-GCS-Token": gcs.GCS_ADMIN_TOKEN})
             self.assertEqual(c_lp, 200)
             lp_j = json.loads(raw_lp.decode("utf-8"))
             self.assertEqual(lp_j.get("pwm"), 225)
@@ -2669,7 +2676,10 @@ console.log('APPS_SCRIPT_VM_OK');
             self.assertEqual(st, 200)
             self.assertTrue(json.loads(raw.decode("utf-8")).get("ok"))
 
-            st, _, raw = req("/api/lidar_export_csv")
+            st_unauth, _, _ = req("/api/lidar_export_csv")
+            self.assertEqual(st_unauth, 401)
+
+            st, _, raw = req("/api/lidar_export_csv", headers={"X-GCS-Token": gcs.GCS_ADMIN_TOKEN})
             self.assertEqual(st, 200)
             self.assertIn("lat,lng,hdg,roll,pitch", raw.decode("utf-8"))
 
@@ -3159,7 +3169,8 @@ console.log('APPS_SCRIPT_VM_OK');
         # 3. Buoy sensors_water.cpp ADC saturation & 250us settle; ESP32-CAM JPEG SOF & framesize cap
         with open(os.path.join(ROOT_DIR, "src", "usv_buoy", "sensors_water.cpp"), encoding="utf-8") as fh:
             buoy_sen = fh.read()
-        self.assertIn("diagBAT.fault != ADC_SATURATED", buoy_sen)
+        self.assertNotIn("diagBAT.fault != ADC_SATURATED", buoy_sen)
+        self.assertIn("bool batSampleOk = batAdcOk && (mvBat >= 65.0f);", buoy_sen)
         self.assertIn("delayMicroseconds(250);", buoy_sen)
 
         with open(os.path.join(ROOT_DIR, "src", "esp32_cam", "main.cpp"), encoding="utf-8") as fh:
@@ -3311,7 +3322,8 @@ console.log('APPS_SCRIPT_VM_OK');
 
         with open(os.path.join(ROOT_DIR, "public", "sw.js"), "r", encoding="utf-8") as f:
             sw_js = f.read()
-        self.assertIn("aqua-sentinel-v12", sw_js)
+        self.assertIn("aqua-sentinel-v15", sw_js)
+        self.assertIn("CDN_CACHE_NAME", sw_js)
         self.assertIn("/icons/icon-512-maskable.png", sw_js)
 
         # 6. Buoy TDS prioritizes GPIO PIN_TDS before falling back to ADS1115 AIN1
@@ -3321,6 +3333,621 @@ console.log('APPS_SCRIPT_VM_OK');
         idx_tds_ads = sen_cpp.find("readAds1115MilliVolts(1, adsTdsMv)")
         self.assertGreater(idx_tds_gpio, 0)
         self.assertGreater(idx_tds_ads, idx_tds_gpio)
+
+    def test_77_sqlite_concurrent_threads_zero_fd_leak(self):
+        import concurrent.futures
+        import usv_cloud_db as cloud_db
+
+        tmp_db = os.path.join(ROOT_DIR, "tests", "_tmp_test77_fd.db")
+        for suffix in ("", "-wal", "-shm"):
+            p = tmp_db + suffix
+            if os.path.exists(p):
+                os.remove(p)
+        orig_db = cloud_db.DB_PATH
+        try:
+            cloud_db.init_db(tmp_db)
+            def _worker(i):
+                cloud_db.record_telemetry({"seq": i, "ph": 7.1}, device_id="FD-TEST")
+                return cloud_db.get_db_summary()["total_rows"]
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
+                res = list(pool.map(_worker, range(60)))
+            self.assertEqual(max(res), 60)
+            self.assertLessEqual(len(cloud_db._open_conns), 1)
+        finally:
+            cloud_db.close_all_connections()
+            cloud_db.init_db(orig_db)
+            for suffix in ("", "-wal", "-shm"):
+                p = tmp_db + suffix
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_78_qcvn08_2023_vnwqi_supersat_ph_gain_and_smbus_pec(self):
+        import usv_protocol as proto
+
+        self.assertLessEqual(proto.calc_wqi(4.5, 8.2, 120.0, 1.0, 25.0), 25)
+        self.assertLess(proto.calc_wqi(7.2, 14.0, 100.0, 1.0, 25.0), 95)
+        self.assertEqual(proto.calc_tech_ref_grade(25.0, 200.0, water_body="river"), "B")
+        self.assertEqual(proto.calc_tech_ref_grade(25.0, 200.0, water_body="lake"), "C")
+        self.assertIn("công nghiệp", proto.evaluate_qcvn_status(7.0, 200.0, 5.0, 28.0, 4.4))
+        ph_diag = proto.diagnose_ph_electrode_health(2000.0, 2525.0, 2918.0, temp_c=25.0, opamp_gain=3.0)
+        self.assertEqual(ph_diag["opamp_gain"], 3.0)
+        self.assertEqual(proto.calc_smbus_pec_crc8(bytes([0xB4, 0x07, 0xB5, 0x7A, 0x3A])) & 0xFF, proto.calc_smbus_pec_crc8(bytes([0xB4, 0x07, 0xB5, 0x7A, 0x3A])))
+        self.assertEqual(proto.estimate_do_sat_ref(25.0, 200.0, 7.0, 5.0), proto.estimate_virtual_do(25.0, 200.0, 7.0, 5.0))
+
+    def test_79_bridge_bin_keys_dedup_and_forced_cells(self):
+        import chemstation_auto_healer as healer
+        import gsheets_live_bridge as bridge
+        import usv_protocol as proto
+
+        pkt = proto.pack_binary_telemetry_v5({"seq": 10, "ph": 7.2, "hwm": 15, "alr": 2, "adf": 1, "tgthdg": 123.0, "dist_l": 45.0, "dist_r": 55.0})
+        parsed = bridge.parse_bin_hex(pkt.hex())
+        self.assertEqual(parsed["hw"], 15)
+        self.assertEqual(parsed["alerts"], 2)
+        self.assertEqual(parsed["adcFault"], 1)
+        self.assertAlmostEqual(parsed["tgtHdg"], 123.0, places=1)
+        self.assertAlmostEqual(parsed["distL"], 45.0, places=0)
+        self.assertEqual(proto.calc_battery_cell_count(12.80, forced_cells=4), 4)
+
+        tmp_v = os.path.join(ROOT_DIR, "tests", "_tmp_test79_vault.db")
+        if os.path.exists(tmp_v):
+            os.remove(tmp_v)
+        vault = healer.LocalSqliteVault(tmp_v)
+        try:
+            tele = {"seq": 1, "ph": 7.1, "prf": {"s": {"v": True, "ph": 7.1, "do": 6.5, "tds": 200, "ntu": 5, "t": 28}}}
+            vault.archive_telemetry(tele)
+            vault.archive_telemetry(tele)
+            cnt = vault._conn.execute("SELECT COUNT(*) FROM profile_layers").fetchone()[0]
+            self.assertEqual(cnt, 1)
+        finally:
+            vault.close()
+            for suffix in ("", "-wal", "-shm"):
+                p = tmp_v + suffix
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_80_security_defaults_and_qcvn_labels(self):
+        import gcs_web_server as gcs
+        import gsheets_live_bridge as bridge
+        import usv_protocol as proto
+
+        if not os.environ.get("GAS_DEFAULT_URL"):
+            self.assertEqual(gcs.GAS_DEFAULT_URL, "")
+        if not os.environ.get("USV_SPREADSHEET_ID"):
+            self.assertEqual(bridge.DEFAULT_SPREADSHEET_ID, "")
+        signed = proto.sign_hmac_command("PING_USV", 42)
+        self.assertTrue(signed.startswith("PING_USV~42:"))
+        body, crc_hex = signed.rsplit("*", 1)
+        self.assertTrue(proto.verify_crc8(body, crc_hex))
+        _, grade_str = gcs._calc_point_pollution(7.1, 200.0, 5.0, 6.8, 92.0)
+        self.assertNotIn("A1", grade_str)
+        self.assertNotIn("B2", grade_str)
+
+    def test_81_mlx90614_and_firmware_safety_contracts(self):
+        checks = [
+            (os.path.join("include", "usv_common.h"), ["MLX90614_I2C_ADDR     0x5A", "score = min(score, 25)"]),
+            (os.path.join("src", "usv_buoy", "sensors_water.cpp"), ["calcSmbusCrc8", "MLX90614ESF-BCC", "bool batSampleOk = batAdcOk && (mvBat >= 65.0f);"]),
+            (os.path.join("src", "usv_buoy", "main.cpp"), ["AT+CPOWD=1", "gpio_deep_sleep_hold_en()"]),
+            (os.path.join("src", "ground_station", "gcs_config.h"), ["GcsSpiGuard", "esp_ota_ops.h"]),
+            (os.path.join("src", "ground_station", "main.cpp"), ["esp_ota_mark_app_valid_cancel_rollback()"]),
+            (os.path.join("src", "esp32_cam", "main.cpp"), ["activeMjpegClients"]),
+        ]
+        for rel_p, needles in checks:
+            with open(os.path.join(ROOT_DIR, rel_p), "r", encoding="utf-8", errors="ignore") as f:
+                txt = f.read()
+            for needle in needles:
+                self.assertIn(needle, txt, f"Missing {needle!r} in {rel_p}")
+
+    def test_82_mobile_multinode_zero_login_and_s3_gcs_cloud_push(self):
+        import copy
+        from html.parser import HTMLParser
+        import gcs_web_server as gcs
+
+        class _DupIdCheck(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.ids = []
+            def handle_starttag(self, tag, attrs):
+                for k, v in attrs:
+                    if k == "id" and v:
+                        self.ids.append(v)
+
+        mob_path = os.path.join(ROOT_DIR, "public", "cloud_dashboard_mobile.html")
+        with open(mob_path, "r", encoding="utf-8") as fh:
+            mob_html = fh.read()
+        p = _DupIdCheck()
+        p.feed(mob_html)
+        self.assertEqual(len(p.ids), len(set(p.ids)), "Duplicate HTML IDs in cloud_dashboard_mobile.html")
+        for needle in ("/api/stream", "/api/nodes", "pillNodeS3", "pillNodeGcs", "pillNodeCam", "MLX90614", "/lidar3d", "/lcd", "btnBrief", "visibilitychange", "pagehide", "stopCloudPoll"):
+            self.assertIn(needle, mob_html)
+
+        with open(os.path.join(ROOT_DIR, "src", "usv_buoy", "comms_lora_4g.cpp"), "r", encoding="utf-8", errors="ignore") as fh:
+            buoy_cpp = fh.read()
+        self.assertIn("buildUsvCloudIngestJson", buoy_cpp)
+        self.assertIn("cloudServerUrl", buoy_cpp)
+        with open(os.path.join(ROOT_DIR, "src", "ground_station", "gcs_comms.cpp"), "r", encoding="utf-8", errors="ignore") as fh:
+            gcs_cpp = fh.read()
+        self.assertIn("heartbeat_only", gcs_cpp)
+        self.assertIn("s3_online", gcs_cpp)
+
+        with gcs.telemetry_lock:
+            orig_tele = copy.deepcopy(gcs.latest_telemetry)
+            orig_rx_mono = gcs.last_usv_rx_mono
+            orig_wifi_ts = gcs.last_wifi_rx_ts
+            orig_nodes = copy.deepcopy(gcs._node_registry)
+        with gcs._buoy_diag_cache_lock:
+            orig_bdiag = copy.deepcopy(gcs._buoy_diag_cache_data)
+            orig_bdiag_mono = gcs._buoy_diag_cache_mono
+
+        try:
+            def _run(_req):
+                # 1. Zero-login read of /api/nodes & /api/telemetry & /app alias
+                c_nodes, _, raw_nodes = _req("/api/nodes")
+                self.assertEqual(c_nodes, 200)
+                nodes_j = json.loads(raw_nodes.decode("utf-8"))
+                self.assertTrue(nodes_j.get("ok"))
+                for key in ("esp32_s3", "esp32_gcs", "esp32_cam", "server"):
+                    self.assertIn(key, nodes_j)
+
+                c_app, _, _ = _req("/app")
+                self.assertEqual(c_app, 200)
+
+                hdrs = {"Content-Type": "application/json", "X-USV-Key": gcs.GCS_ADMIN_TOKEN}
+
+                # Reset node states cleanly before testing isolation
+                with gcs.telemetry_lock:
+                    gcs.last_usv_rx_mono = 0.0
+                    gcs.last_wifi_rx_ts = 0.0
+                    for role in ("esp32_s3", "esp32_gcs"):
+                        gcs._node_registry[role]["last_seen_mono"] = 0.0
+                    gcs.latest_telemetry["ph"] = 7.33
+
+                # 2. GCS heartbeat-only ingest when S3 is offline must NOT mark S3 online or clobber Buoy pH
+                c_hb, _, raw_hb = _req("/api/ingest", method="POST", headers=hdrs, body={
+                    "device_id": "USV-GCS-01",
+                    "node_role": "gcs_esp32",
+                    "heartbeat_only": True,
+                    "gcs_online": True,
+                    "s3_online": False,
+                    "gcs_rssi": -58,
+                    "gcs_diag": {"tft_page": 2, "gcs_temp": 41.5, "gcs_heap": 142000, "pkt_drop": 1},
+                })
+                self.assertEqual(c_hb, 200)
+                hb_j = json.loads(raw_hb.decode("utf-8"))
+                self.assertTrue(hb_j.get("heartbeat"))
+                self.assertTrue(hb_j["nodes"]["esp32_gcs"]["online"])
+                self.assertFalse(hb_j["nodes"]["esp32_s3"]["online"])
+
+                _, _, raw_tele_after_hb = _req("/api/telemetry")
+                tele_hb = json.loads(raw_tele_after_hb.decode("utf-8"))
+                self.assertAlmostEqual(tele_hb["ph"], 7.33, places=2)
+                self.assertIn("nodes", tele_hb)
+                self.assertTrue(tele_hb["nodes"]["esp32_gcs"]["online"])
+                self.assertFalse(tele_hb["nodes"]["esp32_s3"]["online"])
+
+                # 3. Direct Buoy S3 ingest with MLX90614 thermal brings S3 online & populates /api/thermal
+                c_s3, _, _ = _req("/api/ingest", method="POST", headers=hdrs, body={
+                    "device_id": "USV-S3-01",
+                    "node_role": "buoy_s3",
+                    "link_tier": "SIM4G_LTE",
+                    "seq": 321,
+                    "ph": 7.18, "do": 6.95, "tds": 270, "ntu": 7.5, "temp": 27.4,
+                    "bat": 12.15, "batpct": 87, "sats": 9, "spd": 1.2,
+                    "thermal_obj_c": 31.4, "thermal_amb_c": 26.8, "thermal_max_c": 31.4,
+                    "thermal_delta_water_c": 4.0, "thermal_sensor": "MLX90614ESF-BCC",
+                    "s3_temp": 43.2, "s3_heap": 195000, "rssi": -66,
+                })
+                self.assertEqual(c_s3, 200)
+
+                _, _, raw_nodes2 = _req("/api/nodes")
+                nodes2 = json.loads(raw_nodes2.decode("utf-8"))
+                self.assertTrue(nodes2["esp32_s3"]["online"])
+                self.assertTrue(nodes2["esp32_gcs"]["online"])
+                self.assertEqual(nodes2["esp32_s3"]["link_tier"], "SIM4G_LTE")
+
+                c_th, _, raw_th = _req("/api/thermal")
+                self.assertEqual(c_th, 200)
+                th_j = json.loads(raw_th.decode("utf-8"))
+                self.assertAlmostEqual(th_j["obj_c"], 31.4, places=1)
+                self.assertAlmostEqual(th_j["amb_c"], 26.8, places=1)
+
+            self._with_server(_run)
+        finally:
+            with gcs.telemetry_lock:
+                gcs.latest_telemetry.clear()
+                gcs.latest_telemetry.update(orig_tele)
+                gcs.last_usv_rx_mono = orig_rx_mono
+                gcs.last_wifi_rx_ts = orig_wifi_ts
+                gcs._node_registry.clear()
+                gcs._node_registry.update(orig_nodes)
+            with gcs._buoy_diag_cache_lock:
+                gcs._buoy_diag_cache_data.clear()
+                gcs._buoy_diag_cache_data.update(orig_bdiag)
+                gcs._buoy_diag_cache_mono = orig_bdiag_mono
+
+    def test_83_global_firebase_rtdb_rules_web_and_firmware_contracts(self):
+        from html.parser import HTMLParser
+        import gcs_web_server as gcs
+
+        rules_path = os.path.join(ROOT_DIR, "database.rules.json")
+        self.assertTrue(os.path.exists(rules_path))
+        with open(rules_path, "r", encoding="utf-8") as fh:
+            rules_j = json.load(fh)
+        root_rules = rules_j["rules"]
+        self.assertIs(root_rules[".read"], False)
+        self.assertIs(root_rules[".write"], False)
+        self.assertIs(root_rules["_secrets"][".read"], False)
+        self.assertIs(root_rules["_secrets"][".write"], False)
+        node_rules = root_rules["live"]["$node"]
+        self.assertIs(node_rules["data"][".read"], True)
+        self.assertIs(node_rules["_k"][".read"], False)
+        self.assertIn("server_ts", node_rules[".write"])
+        self.assertIn("=== now", node_rules[".write"])
+
+        with open(os.path.join(ROOT_DIR, "firebase.json"), "r", encoding="utf-8") as fh:
+            fb_j = json.load(fh)
+        self.assertEqual(fb_j["database"]["rules"], "database.rules.json")
+        csp = fb_j["hosting"]["headers"][0]["headers"][-1]["value"]
+        self.assertIn("*.firebasedatabase.app", csp)
+
+        with open(os.path.join(ROOT_DIR, "public", "usv_core.js"), "r", encoding="utf-8") as fh:
+            core_js = fh.read()
+        for sym in ("FIREBASE_RTDB_URLS", "getFirebaseRtdbBase", "setFirebaseRtdbBase"):
+            self.assertIn(sym, core_js)
+
+        class _DupIdCheck(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.ids = []
+            def handle_starttag(self, tag, attrs):
+                for k, v in attrs:
+                    if k == "id" and v:
+                        self.ids.append(v)
+
+        with open(os.path.join(ROOT_DIR, "public", "cloud_dashboard_mobile.html"), "r", encoding="utf-8") as fh:
+            mob_html = fh.read()
+        p = _DupIdCheck()
+        p.feed(mob_html)
+        self.assertEqual(len(p.ids), len(set(p.ids)), "Duplicate HTML IDs in cloud_dashboard_mobile.html")
+        for sym in ("/live/${nodeName}/data.json", "server_ts", "Firebase Cloud Live", "rtdbUrlInput", "applyFirebaseRtdbUrl"):
+            self.assertIn(sym, mob_html)
+
+        with open(os.path.join(ROOT_DIR, "include", "usv_common.h"), "r", encoding="utf-8") as fh:
+            common_h = fh.read()
+        for sym in ("isFirebaseRtdbUrl", "buildFirebaseRtdbNodeUrl", "wrapFirebaseRtdbPayload"):
+            self.assertIn(sym, common_h)
+
+        with open(os.path.join(ROOT_DIR, "src", "usv_buoy", "comms_lora_4g.cpp"), "r", encoding="utf-8", errors="ignore") as fh:
+            buoy_cpp = fh.read()
+        for sym in ("isFirebaseRtdbUrl", "X-HTTP-Method-Override: PUT", '"esp32_s3"'):
+            self.assertIn(sym, buoy_cpp)
+
+        with open(os.path.join(ROOT_DIR, "src", "ground_station", "gcs_comms.cpp"), "r", encoding="utf-8", errors="ignore") as fh:
+            gcs_cpp = fh.read()
+        for sym in ("isFirebaseRtdbUrl", '"esp32_gcs"', '"esp32_s3"'):
+            self.assertIn(sym, gcs_cpp)
+
+        self.assertTrue(callable(getattr(gcs, "firebase_rtdb_sync_worker", None)))
+
+    def test_84_cloud_server_docker_render_and_cmd_piggyback(self):
+        import gcs_web_server as gcs
+        import provision_esp32_cloud as prov
+
+        with open(os.path.join(ROOT_DIR, "Dockerfile"), "r", encoding="utf-8") as fh:
+            dockerfile = fh.read()
+        self.assertIn("GCS_CLOUD_ONLY=1", dockerfile)
+        self.assertIn("PYTHONUNBUFFERED=1", dockerfile)
+        self.assertIn("os.environ.get('PORT', '8080')", dockerfile)
+        self.assertIn('"--no-browser"', dockerfile)
+
+        with open(os.path.join(ROOT_DIR, "render.yaml"), "r", encoding="utf-8") as fh:
+            render_yml = fh.read()
+        for sym in (
+            "region: singapore",
+            "GCS_CLOUD_ONLY",
+            "FIREBASE_RTDB_URL",
+            "USV_INGEST_KEY",
+            "GCS_ADMIN_TOKEN",
+            "CHEM_HMAC_KEY",
+        ):
+            self.assertIn(sym, render_yml)
+
+        orig_env = os.environ.get("GCS_CLOUD_ONLY")
+        try:
+            os.environ["GCS_CLOUD_ONLY"] = "1"
+            self.assertTrue(gcs.is_cloud_only_mode())
+            os.environ["GCS_CLOUD_ONLY"] = "0"
+            self.assertFalse(gcs.is_cloud_only_mode())
+        finally:
+            if orig_env is None:
+                os.environ.pop("GCS_CLOUD_ONLY", None)
+            else:
+                os.environ["GCS_CLOUD_ONLY"] = orig_env
+
+        gcs.drain_cloud_pending_cmds(max_items=32)
+        self.assertTrue(gcs.enqueue_cloud_cmd("CMD:40,90,0"))
+        self.assertTrue(gcs.enqueue_cloud_cmd("GEAR:2"))
+        drained = gcs.drain_cloud_pending_cmds(max_items=8)
+        self.assertEqual(drained, ["CMD:40,90,0", "GEAR:2"])
+        self.assertEqual(gcs.get_cloud_cmd_queue_len(), 0)
+
+        gcs.enqueue_cloud_cmd("GEAR:1")
+        gcs.enqueue_cloud_cmd("CMD:0,90,8", priority=True)
+        self.assertEqual(gcs.drain_cloud_pending_cmds(max_items=8), ["CMD:0,90,8"])
+
+        self.assertEqual(
+            prov.normalize_target_url("https://usv-gcs.onrender.com", role="buoy"),
+            "https://usv-gcs.onrender.com/api/ingest",
+        )
+        self.assertEqual(
+            prov.normalize_target_url("https://usv-gcs.onrender.com/api/ingest", role="gcs"),
+            "https://usv-gcs.onrender.com/api/ingest",
+        )
+        self.assertEqual(
+            prov.normalize_target_url("https://usv-gcs.onrender.com", role="cam"),
+            "https://usv-gcs.onrender.com/api/cam_upload",
+        )
+        self.assertEqual(
+            prov.normalize_target_url(
+                "https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app/api/ingest",
+                role="buoy",
+            ),
+            "https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app",
+        )
+
+    def test_85_stage1_hydrology_advanced_ai_engines(self):
+        import math
+        import hydrology_advanced_ai as hai
+
+        # U43: Ordinary Kriging + Active Learning
+        pts = [
+            {"lat": 10.77680, "lng": 106.70080, "wqi": 88, "tds": 260, "thermal_delta_water_c": 0.2},
+            {"lat": 10.77710, "lng": 106.70080, "wqi": 82, "tds": 310, "thermal_delta_water_c": 0.4},
+            {"lat": 10.77710, "lng": 106.70120, "wqi": 61, "tds": 640, "thermal_delta_water_c": 2.4},
+            {"lat": 10.77680, "lng": 106.70120, "wqi": 55, "tds": 780, "thermal_delta_water_c": 3.1},
+            {"lat": 10.77695, "lng": 106.70100, "wqi": 70, "tds": 490, "thermal_delta_water_c": 1.6},
+        ]
+        krig = hai.compute_kriging_uncertainty_grid(pts, metric="wqi", grid_n=6)
+        self.assertTrue(krig["ok"])
+        self.assertEqual(len(krig["cells"]), 36)
+        wp = hai.recommend_active_learning_waypoint(pts, current_lat=10.77680, current_lng=106.70080)
+        self.assertTrue(wp["ok"])
+        self.assertTrue(math.isfinite(wp["target_lat"]) and math.isfinite(wp["target_lng"]))
+
+        # U44: Inverse 2D Advection-Diffusion PDE Plume Source Localization (+ MLX90614 Thermal)
+        pde = hai.localize_discharge_source(pts, metric="tds", flow_speed_ms=0.25, flow_heading_deg=90.0)
+        self.assertTrue(pde["ok"])
+        self.assertTrue(pde["thermal_confirmed"])
+        self.assertGreater(pde["confidence_pct"], 15)
+
+        # U46: Multi-point NIST/ISO Calibration
+        cal = hai.evaluate_nist_calibration(
+            ph_points=[{"ph": 4.01, "mv": 3020.0}, {"ph": 6.86, "mv": 2500.0}, {"ph": 9.18, "mv": 2095.0}],
+            ec_std_uscm=1413.0,
+            ec_meas_uscm=1400.0,
+            temp_c=25.0,
+            ntu_points=[{"mv": 3080.0, "ntu": 0.0}, {"mv": 2250.0, "ntu": 5.0}, {"mv": 1400.0, "ntu": 250.0}],
+        )
+        self.assertTrue(cal["ok"])
+        self.assertEqual(cal["ph"]["status"], "PASS")
+        self.assertAlmostEqual(cal["ec"]["k_cell"], 1413.0 / 1400.0, places=3)
+        self.assertEqual(cal["ntu"]["status"], "PASS")
+
+        # U47: Environmental Law RAG Citations
+        law = hai.evaluate_environmental_law_citations({"ph": 5.2, "do": 3.1, "temp": 41.5, "ntu": 85.0, "tds": 900.0}, water_body="lake")
+        self.assertEqual(law["qcvn_grade"], "D")
+        self.assertGreaterEqual(law["violation_count"], 2)
+
+        # U48: Mekong Delta Saltwater Wedge & Brunt-Vaisala N^2
+        hal = hai.analyze_halocline_saltwater_wedge({
+            "surface": {"tds": 300.0, "temp": 29.0},
+            "mid": {"tds": 950.0, "temp": 28.5},
+            "bottom": {"tds": 2400.0, "temp": 28.0},
+        })
+        self.assertTrue(hal["ok"])
+        self.assertTrue(hal["saltwater_wedge_intrusion"])
+        self.assertGreater(hal["brunt_vaisala_n2_s2"], 0.0)
+        self.assertLess(hal["max_safe_intake_depth_m"], 1.0)
+
+        # U50: Industrial Shock Fingerprinting
+        shk = hai.classify_industrial_shock({"ph": 4.2, "ec": 1600.0, "ntu": 12.0, "do": 6.0, "thermal_delta_water_c": 0.5})
+        self.assertEqual(shk["shock_type"], "ACID_PLATING_HEAVY_METAL")
+
+        # U51: Emerson 1975 NH3 Aquaculture Advisor
+        aq_hi = hai.evaluate_aquaculture_advisory(ph=8.8, temp_c=31.0, do_val=4.8, tds=500.0, tan_mgl=2.0, species="shrimp")
+        aq_lo = hai.evaluate_aquaculture_advisory(ph=7.2, temp_c=26.0, do_val=6.5, tds=500.0, tan_mgl=2.0, species="shrimp")
+        self.assertGreater(aq_hi["nh3_fraction_pct"], aq_lo["nh3_fraction_pct"])
+        self.assertEqual(aq_hi["risk"], "NGUY_HIEM")
+
+        # U52: Mann-Kendall + Pettitt
+        mk = hai.compute_mann_kendall_pettitt([92, 91, 89, 88, 65, 62, 58, 55, 53])
+        self.assertTrue(mk["ok"])
+        self.assertEqual(mk["trend"], "GIAM_CO_Y_NGHIA")
+        self.assertGreater(mk["sen_slope"], -20.0)
+
+        # U54: FAIR Bundle
+        fair = hai.build_fair_science_bundle(pts)
+        self.assertEqual(fair["conventions"], "CF-1.8, ACDD-1.3, QARTOD")
+        self.assertEqual(fair["record_count"], len(pts))
+
+    def test_86_stage1_shadow_hashchain_and_frontend_pro_contracts(self):
+        import sqlite3
+        import tempfile
+        import usv_cloud_db as db
+        import gcs_web_server as gcs
+
+        orig_db = db.DB_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmpd:
+                tmp_db = os.path.join(tmpd, "stage1_test.db")
+                db.init_db(tmp_db)
+                db.record_telemetry({"ph": 7.12, "tds": 240, "ntu": 8.0, "temp": 28.0, "do": 6.4, "wqi": 90, "qcvn": "A", "seq": 1}, device_id="USV-S3-01")
+                db.record_telemetry({"ph": 7.15, "tds": 245, "ntu": 9.0, "temp": 28.1, "do": 6.3, "wqi": 89, "qcvn": "A", "seq": 2}, device_id="USV-S3-01")
+
+                v_ok = db.verify_evidence_chain(limit=50)
+                self.assertTrue(v_ok["valid"])
+                self.assertEqual(v_ok["checked_rows"], 2)
+
+                # Tamper with row 1 pH directly in SQLite and verify U35 catches it immediately
+                conn_raw = sqlite3.connect(tmp_db)
+                conn_raw.execute("UPDATE telemetry_records SET ph = 9.99 WHERE id = 1")
+                conn_raw.commit()
+                conn_raw.close()
+                v_bad = db.verify_evidence_chain(limit=50)
+                self.assertFalse(v_bad["valid"])
+                self.assertIn(1, v_bad["broken_ids"])
+
+                # U34: Device Shadow Desired/Reported/Delta & Command Ledger
+                db.update_shadow_desired("USV-S3-01", {"rth": True, "lidar_pwm": 200})
+                db.update_shadow_reported("USV-S3-01", {"rth": False, "lidar_pwm": 200})
+                sh = db.get_device_shadow("USV-S3-01")
+                self.assertEqual(sh["delta"], {"rth": True})
+
+                cid = db.record_command_queued("CMD:0,90,10", device_id="USV-S3-01")
+                self.assertEqual(db.mark_commands_delivered([cid]), 1)
+                self.assertEqual(db.ack_commands([cid]), 1)
+                recent = db.get_recent_commands(5)
+                self.assertEqual(recent[0]["status"], "ACKED")
+                db.close_all_connections()
+        finally:
+            db.init_db(orig_db)
+
+        # Verify cmd_id queue & Stage-1 endpoints wired in gcs_web_server.py
+        gcs.drain_cloud_pending_cmds_with_ids(max_items=32)
+        self.assertTrue(gcs.enqueue_cloud_cmd("CMD:40,90,0", cmd_id="cid-test-1"))
+        cmds_out, ids_out = gcs.drain_cloud_pending_cmds_with_ids(max_items=8)
+        self.assertEqual(cmds_out, ["CMD:40,90,0"])
+        self.assertEqual(ids_out, ["cid-test-1"])
+
+        with open(os.path.join(ROOT_DIR, "gcs_web_server.py"), "r", encoding="utf-8") as fh:
+            srv_src = fh.read()
+        for ep in ("/api/science/intelligence", "/api/legal_citations", "/api/audit/verify_chain", "/api/shadow/desired", "/api/calibration/nist", "/api/export/fair_bundle"):
+            self.assertIn(ep, srv_src)
+
+        panel_path = os.path.join(ROOT_DIR, "public", "science_pro_panel.js")
+        self.assertTrue(os.path.isfile(panel_path))
+        with open(os.path.join(ROOT_DIR, "public", "cloud_dashboard_mobile.html"), "r", encoding="utf-8") as fh:
+            self.assertIn("/science_pro_panel.js", fh.read())
+        with open(os.path.join(ROOT_DIR, "public", "index.html"), "r", encoding="utf-8") as fh:
+            self.assertIn("/science_pro_panel.js", fh.read())
+
+    def test_87_v7_odum_hab_tsi_ghg_dod_cusum_and_nextgen_edge(self):
+        import hydrology_advanced_ai as hai
+        import tools.train_sar_nextgen_export as sar_nx
+
+        # U45: Odum 24h Diel DO Metabolism & Pre-Dawn Hypoxia Risk
+        od = hai.forecast_odum_diel_do_hab(current_do=5.4, temp_c=31.0, tds=400.0, ph=8.4, algae_pct=42.0, start_hour=16.0, horizon_hours=24)
+        self.assertTrue(od["ok"])
+        self.assertEqual(len(od["forecast"]), 24)
+        self.assertLess(od["min_predawn_do"], 5.4)
+        self.assertIn(od["hab_level"], ("AN_TOAN", "CANH_BAO", "NGUY_HIEM"))
+
+        # U49: Carlson TSI & GHG Flux
+        ghg = hai.estimate_tsi_and_ghg_flux(ntu=35.0, ph=7.0, temp_c=30.0, do_bot_mgl=1.2, depth_m=1.6, algae_pct=30.0)
+        self.assertTrue(ghg["ok"])
+        self.assertIn(ghg["trophic_state"], ("EUTROPHIC", "HYPEREUTROPHIC"))
+        self.assertGreater(ghg["ch4_flux_mg_m2_day"], 0.0)
+        self.assertGreater(ghg["co2e_g_m2_day"], 0.0)
+
+        # U53: Bathymetry DEM-of-Difference
+        base = [{"dep": 2.0}, {"dep": 2.2}, {"dep": 2.1}]
+        cur = [{"dep": 1.6}, {"dep": 1.8}, {"dep": 1.7}]
+        dod = hai.compute_bathymetry_volume_dod(cur, baseline_points=base, cell_area_m2=4.0, sigma_z_m=0.05)
+        self.assertTrue(dod["ok"])
+        self.assertTrue(dod["dod_available"])
+        self.assertEqual(dod["status"], "BOI_LANG")
+        self.assertGreater(dod["siltation_m3"], 0.0)
+
+        # U42: CUSUM Drift
+        drift = hai.compute_cusum_sensor_drift([7.0, 7.02, 6.98, 7.01, 7.0, 7.01, 7.35, 7.45, 7.55, 7.65, 7.75])
+        self.assertTrue(drift["ok"])
+        self.assertTrue(drift["drift_detected"])
+        self.assertEqual(drift["direction"], "UP")
+
+        # Next-Gen Edge Helpers (U27, U28, U30, U32)
+        nd = sar_nx.calc_ndci_ndwi(r665=0.12, r708=0.30, r_green=0.22, r_nir=0.14)
+        self.assertTrue(nd["algae_confirmed"])
+        mine = sar_nx.should_mine_hard_example(person_prob_pct=42.0, thermal_obj_c=36.0, ntu=15.0)
+        self.assertTrue(mine["mine"])
+        self.assertGreater(sar_nx.estimate_beer_lambert_red_gain(80.0, 0.8), 1.0)
+        self.assertEqual(sar_nx.classify_hydrophone_bands(0.1, 0.8, 0.1)["class"], "ILLEGAL_PUMP_CAVITATION")
+
+    def test_88_v7_cloud_ops_fleet_voronoi_ota_registry_metrics(self):
+        import tempfile
+        import cloud_ops_extensions as ops
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            reg = ops.PerDeviceRegistry(os.path.join(tmpd, "devs.json"))
+            created = reg.register_device("USV-S3-02", role="buoy")
+            self.assertEqual(reg.verify_device_key(created["token"]), "USV-S3-02")
+            self.assertTrue(reg.revoke_device("USV-S3-02"))
+            self.assertIsNone(reg.verify_device_key(created["token"]))
+
+            ota = ops.OtaReleaseRegistry(os.path.join(tmpd, "ota.json"))
+            ota.register_release("usv_buoy", "7.0.0", "a" * 64, "https://example.com/fw.bin", signature="sig123")
+            man = ota.get_manifest("usv_buoy")
+            self.assertTrue(man["ok"])
+            self.assertEqual(man["release"]["version"], "7.0.0")
+
+        lim = ops.TokenBucketLimiter(rate_per_sec=1.0, burst=2.0)
+        self.assertTrue(lim.allow("1.2.3.4"))
+        self.assertTrue(lim.allow("1.2.3.4"))
+        self.assertFalse(lim.allow("1.2.3.4"))
+        self.assertEqual(ops.extract_client_ip({"CF-Connecting-IP": "203.0.113.5"}, "10.0.0.1", trust_proxy=True), "203.0.113.5")
+
+        esc = ops.IncidentEscalator()
+        inc = esc.raise_incident("P1", "Ro nuoc khoang IP67", lat=10.77, lng=106.70, bat=11.8, dispatch_external=False)
+        self.assertEqual(inc["status"], "OPEN")
+        self.assertIn("maps.google.com", inc["sms_fallback"])
+        self.assertTrue(esc.ack_incident(inc["id"]))
+        self.assertEqual(esc.list_incidents(1)[0]["status"], "ACKED")
+
+        fleet = ops.MultiUsvFleetManager()
+        fleet.update_buoy("USV-S3-01", lat=10.7768, lng=106.7008, wqi=88)
+        fleet.update_buoy("USV-S3-02", lat=10.7772, lng=106.7012, wqi=79)
+        fsnap = fleet.get_fleet_snapshot()
+        self.assertEqual(fsnap["count"], 2)
+
+        part = ops.partition_polygon_for_fleet([[10.776, 106.700], [10.776, 106.703], [10.779, 106.703], [10.779, 106.700]], n_buoys=3)
+        self.assertTrue(part["ok"])
+        self.assertEqual(len(part["zones"]), 3)
+
+        prom = ops.render_prometheus_metrics({"ph": 7.2, "wqi": 88, "bat": 12.1}, {"uptime_s": 12, "ingest_rx_count": 5, "rss_mb": 42}, {"valid": True}, {"nodes": {"esp32_s3": {"online": True}}})
+        self.assertIn("chemstation_water_ph 7.20", prom)
+        self.assertIn('chemstation_node_online{node="esp32_s3"} 1', prom)
+
+    def test_89_v7_digital_twin_public_widget_edge_worker_and_hal_contracts(self):
+        for rel in (
+            os.path.join("public", "digital_twin_lab.html"),
+            os.path.join("public", "public_widget.html"),
+            os.path.join("edge", "cloudflare_worker.js"),
+            os.path.join("edge", "wrangler.toml"),
+            os.path.join("include", "usv_advanced_hal.h"),
+        ):
+            self.assertTrue(os.path.isfile(os.path.join(ROOT_DIR, rel)), f"Missing {rel}")
+
+        with open(os.path.join(ROOT_DIR, "include", "usv_advanced_hal.h"), "r", encoding="utf-8") as fh:
+            hal = fh.read()
+        for sym in (
+            "ENABLE_OPTICAL_DO_EZO 0",
+            "ENABLE_PERISTALTIC_4BOTTLE 0",
+            "calcOpticalDoSternVolmer",
+            "UsvEkf7State",
+            "computeDwaVelocity",
+            "LegalSampler4BottleFsm",
+            "encodeMavlinkNamedFloat",
+        ):
+            self.assertIn(sym, hal)
+
+        with open(os.path.join(ROOT_DIR, "firebase.json"), "r", encoding="utf-8") as fh:
+            fb_txt = fh.read()
+        for route in ('"/twin"', '"/ar"', '"/park"', '"/public_widget"'):
+            self.assertIn(route, fb_txt)
+
+        with open(os.path.join(ROOT_DIR, "public", "sw.js"), "r", encoding="utf-8") as fh:
+            sw_txt = fh.read()
+        self.assertIn("addEventListener('push'", sw_txt)
+        self.assertIn("addEventListener('notificationclick'", sw_txt)
 
 
 if __name__ == "__main__":

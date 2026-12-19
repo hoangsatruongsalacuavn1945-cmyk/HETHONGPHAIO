@@ -78,6 +78,7 @@ static uint8_t           flashDuty         = 0;
 static volatile uint32_t camFrameCounter   = 0;
 static volatile uint32_t camFailStreak     = 0;
 static volatile uint32_t streamGen         = 0;
+static volatile int      activeMjpegClients = 0;
 static float             camLastFps        = 0.0f;
 static uint32_t          lastFpsTickMs     = 0;
 static uint32_t          lastFpsFrameSnap  = 0;
@@ -898,7 +899,7 @@ static bool captureCompactJpegCopy(framesize_t targetFs, int targetQual,
   framesize_t prevFs = FRAMESIZE_HVGA;
   int prevQual = 16;
   bool switched = false;
-  if (s) {
+  if (s && activeMjpegClients <= 0) {
     prevFs   = (framesize_t)s->status.framesize;
     prevQual = (int)s->status.quality;
     if (prevFs != targetFs || prevQual < targetQual) {
@@ -928,7 +929,8 @@ static bool captureCompactJpegCopy(framesize_t targetFs, int targetQual,
     return false;
   }
 
-  bool oversizeFrame = ((uint32_t)fb->width * (uint32_t)fb->height > 320UL * 240UL);
+  size_t maxCompactPx = (activeMjpegClients > 0) ? (480UL * 320UL) : (320UL * 240UL);
+  bool oversizeFrame = ((uint32_t)fb->width * (uint32_t)fb->height > maxCompactPx);
   if (outW) *outW = (uint16_t)fb->width;
   if (outH) *outH = (uint16_t)fb->height;
 
@@ -1610,6 +1612,7 @@ static esp_err_t streamHandler(httpd_req_t* req) {
 
   uint32_t myGen = (uint32_t)(streamGen + 1);
   streamGen = myGen;
+  activeMjpegClients++;
 
   uint8_t* txBuf = nullptr;
   size_t   txCap = 0;
@@ -1698,6 +1701,7 @@ static esp_err_t streamHandler(httpd_req_t* req) {
     free(txBuf);
     txBuf = nullptr;
   }
+  if (activeMjpegClients > 0) activeMjpegClients--;
   return res;
 }
 
@@ -1986,8 +1990,6 @@ static void pollCamSerialCommands() {
 }
 
 void setup() {
-  uint32_t savedBrownout = READ_PERI_REG(RTC_CNTL_BROWN_OUT_REG);
-  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // Tam tat brownout chi trong luc khoi dong Wi-Fi/cam
   Serial.begin(115200);
   delay(200);
 
@@ -2004,7 +2006,10 @@ void setup() {
   camAiBufMutex   = xSemaphoreCreateMutex();
   camThermalMutex = xSemaphoreCreateMutex();
   camCfgMutex     = xSemaphoreCreateMutex();
-  loadCamConfig();
+  loadCamConfig(); // Doc/ghi NVS truoc khi tam ha brownout khi khoi dong CAM & Wi-Fi
+
+  uint32_t savedBrownout = READ_PERI_REG(RTC_CNTL_BROWN_OUT_REG);
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // Tam tat brownout chi trong luc khoi dong Wi-Fi/cam
   initCameraHardware();
   probeCamAmg8833();
   setupWifiDualMode();

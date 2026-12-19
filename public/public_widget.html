@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChemStation AI - Bảng Minh bạch Chất lượng Nước Cộng đồng</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+      background: #020617;
+      color: #f8fafc;
+      padding: 18px;
+    }
+    .wrap { max-width: 640px; margin: 0 auto; }
+    .card {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 18px;
+      padding: 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.45);
+    }
+    .wqi-ring {
+      width: 112px;
+      height: 112px;
+      border-radius: 50%;
+      border: 8px solid #10b981;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      margin: 0 auto;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .kpi {
+      background: #1e293b;
+      border-radius: 12px;
+      padding: 12px;
+      text-align: center;
+    }
+    .kpi b { display: block; font-size: 20px; color: #38bdf8; margin-top: 4px; }
+    .pill {
+      display: inline-block;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+      margin: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card" style="text-align:center">
+      <div style="font-size:12px;color:#38bdf8;font-weight:700;letter-spacing:0.06em">TRẠM QUAN TRẮC TỰ HÀNH CÔNG CỘNG</div>
+      <h1 style="margin:6px 0 14px 0;font-size:20px">CHẤT LƯỢNG NƯỚC TRỰC TIẾP</h1>
+      <div id="wqiRing" class="wqi-ring">
+        <span id="pwWqi" style="font-size:30px">--</span>
+        <span style="font-size:11px;opacity:0.8">VN-WQI</span>
+      </div>
+      <div id="pwQcvn" style="margin-top:12px;font-size:15px;font-weight:700">Đang kết nối Firebase Cloud...</div>
+      <div id="pwSafety" style="margin-top:10px"></div>
+    </div>
+
+    <div class="card">
+      <div class="grid">
+        <div class="kpi">pH Nước <b id="pwPh">--</b></div>
+        <div class="kpi">Oxy hòa tan DO <b id="pwDo">--</b></div>
+        <div class="kpi">Nhiệt độ nước <b id="pwTemp">--</b></div>
+        <div class="kpi">Độ đục / TDS <b id="pwNtuTds">--</b></div>
+      </div>
+      <div id="pwMeta" style="margin-top:12px;font-size:12px;text-align:center;opacity:0.8">Chế độ chỉ đọc cộng đồng (Zero-Login)</div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const URL = 'https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app/live/esp32_s3/data.json';
+      async function refresh() {
+        try {
+          const r = await fetch(URL, { cache: 'no-store' });
+          if (!r.ok) return;
+          const d = await r.json();
+          if (!d) return;
+          const wqi = Number(d.wqi || 0);
+          const grade = String(d.qcvn || '--');
+          document.getElementById('pwWqi').textContent = wqi > 0 ? Math.round(wqi) : '--';
+          document.getElementById('pwPh').textContent = d.ph > 0.1 ? Number(d.ph).toFixed(2) : 'CHƯA CẮM';
+          document.getElementById('pwDo').textContent = d.do > 0.1 ? Number(d.do).toFixed(2) + ' mg/L' : '--';
+          document.getElementById('pwTemp').textContent = d.temp > 0.1 ? Number(d.temp).toFixed(1) + ' C' : 'CHƯA CẮM';
+          document.getElementById('pwNtuTds').textContent = `${Math.round(d.ntu || 0)} NTU / ${Math.round(d.tds || 0)} ppm`;
+          document.getElementById('pwQcvn').textContent = `QCVN 08:2023/BTNMT: Mức ${grade}`;
+
+          const ring = document.getElementById('wqiRing');
+          ring.style.borderColor = wqi >= 76 ? '#10b981' : (wqi >= 51 ? '#f59e0b' : '#ef4444');
+
+          const okSwim = grade === 'A' || (wqi >= 76 && grade !== 'D');
+          const okFish = grade === 'A' || grade === 'B' || wqi >= 55;
+          const okIrrig = grade !== 'D' && Number(d.tds || 0) < 1000;
+          document.getElementById('pwSafety').innerHTML = [
+            `<span class="pill" style="background:${okSwim ? '#065f46' : '#7f1d1d'}">Bơi lội: ${okSwim ? 'An toàn' : 'Hạn chế'}</span>`,
+            `<span class="pill" style="background:${okFish ? '#065f46' : '#7f1d1d'}">Nuôi cá: ${okFish ? 'Phù hợp' : 'Cảnh báo'}</span>`,
+            `<span class="pill" style="background:${okIrrig ? '#065f46' : '#7f1d1d'}">Tưới tiêu: ${okIrrig ? 'Đạt' : 'Kiểm tra mặn'}</span>`
+          ].join('');
+          document.getElementById('pwMeta').textContent = `Cập nhật trực tiếp từ ${d.device_id || 'USV-S3-01'} (Gói #${d.seq ?? '--'})`;
+        } catch (_) {}
+      }
+      refresh();
+      setInterval(refresh, 4000);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+name: ChemStation AI CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+      - name: Syntax check Python modules
+        run: |
+          python -m py_compile usv_cloud_db.py usv_protocol.py gcs_web_server.py gsheets_live_bridge.py chemstation_auto_healer.py water_analytics_ai.py tests/test_all_suite.py
+      - name: Run full unit test suite
+        run: |
+          python -m unittest tests.test_all_suite -v
+
+  firmware-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini') }}
+      - name: Install PlatformIO
+        run: pip install -U platformio
+      - name: Build Buoy, GCS, and ESP32-CAM firmwares
+        run: |
+          pio run -e esp32-s3-devkitc-1
+          pio run -e esp32dev_gcs
+          pio run -e esp32cam

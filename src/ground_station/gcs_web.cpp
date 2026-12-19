@@ -1829,7 +1829,7 @@ void setupWebServer() {
       "\"adc_mv\":[%u,%u,%u,%u,%u],\"joy_mv\":[%.0f,%.0f,%.0f],\"sw_mask\":%u,\"btn_mask\":%u,"
       "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,"
       "\"hcsr04_cm\":%.1f,\"hcsr04_ok\":%s,\"lidar_cm\":%.1f,\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"ads_mask\":%u,"
-      "\"lidar_pwm\":%u,\"wifi_stack_free\":%u,\"max_alloc_heap\":%u,\"cam_ai\":{\"ok\":%s,\"class\":%u,\"label\":\"%s\",\"algae\":%u,\"mud\":%u,\"oil\":%u,\"debris\":%u,\"bright\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
+      "\"lidar_pwm\":%u,\"wifi_stack_free\":%u,\"max_alloc_heap\":%u,\"cam_ai\":{\"ok\":%s,\"class\":%u,\"class_id\":%u,\"label\":\"%s\",\"algae\":%u,\"algae_pct\":%u,\"mud\":%u,\"mud_pct\":%u,\"oil\":%u,\"oil_pct\":%u,\"debris\":%u,\"debris_pct\":%u,\"bright\":%u,\"bright_pct\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
       "\"srv_ok\":%lu,\"srv_fail\":%lu,\"srv_http\":%d}",
       dS3Online ? "true" : "false", dWifiBuoyOnline ? "true" : "false", bIp, (unsigned int)((unsigned long)dS3HeapKb * 1024UL),
       getActiveLinkTierName((uint8_t)gcsActiveLinkTier), (unsigned int)gcsTriLinkMode,
@@ -1858,10 +1858,10 @@ void setupWebServer() {
       (unsigned int)dLidarPwm,
       gsWifiTaskHandle ? (unsigned int)uxTaskGetStackHighWaterMark(gsWifiTaskHandle) : 0U,
       (unsigned int)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-      dCamOk ? "true" : "false", (unsigned int)dCamHdr.aiClass, getCamAiClassLabel(dCamHdr.aiClass),
-      (unsigned int)dCamHdr.algaePct, (unsigned int)dCamHdr.mudPct,
-      (unsigned int)dCamHdr.oilPct, (unsigned int)dCamHdr.debrisPct,
-      (unsigned int)dCamHdr.brightPct, (unsigned int)dCamHdr.fpsX10, (unsigned int)dCamHdr.flashDuty, (unsigned int)dCamHdr.flags,
+      dCamOk ? "true" : "false", (unsigned int)dCamHdr.aiClass, (unsigned int)dCamHdr.aiClass, getCamAiClassLabel(dCamHdr.aiClass),
+      (unsigned int)dCamHdr.algaePct, (unsigned int)dCamHdr.algaePct, (unsigned int)dCamHdr.mudPct, (unsigned int)dCamHdr.mudPct,
+      (unsigned int)dCamHdr.oilPct, (unsigned int)dCamHdr.oilPct, (unsigned int)dCamHdr.debrisPct, (unsigned int)dCamHdr.debrisPct,
+      (unsigned int)dCamHdr.brightPct, (unsigned int)dCamHdr.brightPct, (unsigned int)dCamHdr.fpsX10, (unsigned int)dCamHdr.flashDuty, (unsigned int)dCamHdr.flags,
       (dCamHdr.flags & 0x04U) ? "true" : "false",
       (((dCamHdr.flags & 0x08U) != 0) || (dCamHdr.aiClass == CAM_AI_PERSON)) ? "true" : "false",
       (unsigned long)dSrvOk, (unsigned long)dSrvFail, dSrvHttp
@@ -1955,7 +1955,7 @@ void setupWebServer() {
       "\"gsstat\":%d,\"gspush\":%lu,\"gsfail\":%lu,\"gslast\":%lu,"
       "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,"
       "\"hcsr04_cm\":%.1f,\"hcsr04_ok\":%s,\"lidar_cm\":%.1f,\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"ads_mask\":%u,"
-      "\"lidar_pwm\":%u,\"tft_page\":%d,\"cam_ai\":{\"ok\":%s,\"class\":%u,\"label\":\"%s\",\"algae\":%u,\"mud\":%u,\"oil\":%u,\"debris\":%u,\"bright\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
+      "\"lidar_pwm\":%u,\"tft_page\":%d,\"cam_ai\":{\"ok\":%s,\"class\":%u,\"class_id\":%u,\"label\":\"%s\",\"algae\":%u,\"algae_pct\":%u,\"mud\":%u,\"mud_pct\":%u,\"oil\":%u,\"oil_pct\":%u,\"debris\":%u,\"debris_pct\":%u,\"bright\":%u,\"bright_pct\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
       "\"prf\":{\"s\":{\"v\":%s,\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.0f,\"t\":%.1f,\"do\":%.2f},"
       "\"m\":{\"v\":%s,\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.0f,\"t\":%.1f,\"do\":%.2f},"
       "\"b\":{\"v\":%s,\"ph\":%.2f,\"tds\":%.0f,\"ntu\":%.0f,\"t\":%.1f,\"do\":%.2f}},"
@@ -1995,10 +1995,10 @@ void setupWebServer() {
       safeJsonF(lSr04), lSr04Ok ? "true" : "false",
       safeJsonF(lLidar), safeJsonF(lLidarHz), (lLidarHz > 0.2f) ? (int)lroundf(lLidarHz * 60.0f) : 0, (unsigned int)lAdsMask,
       (unsigned int)lLidarPwm, lTftPage,
-      lCamOk ? "true" : "false", (unsigned int)lCamHdr.aiClass, getCamAiClassLabel(lCamHdr.aiClass),
-      (unsigned int)lCamHdr.algaePct, (unsigned int)lCamHdr.mudPct,
-      (unsigned int)lCamHdr.oilPct, (unsigned int)lCamHdr.debrisPct,
-      (unsigned int)lCamHdr.brightPct, (unsigned int)lCamHdr.fpsX10, (unsigned int)lCamHdr.flashDuty, (unsigned int)lCamHdr.flags,
+      lCamOk ? "true" : "false", (unsigned int)lCamHdr.aiClass, (unsigned int)lCamHdr.aiClass, getCamAiClassLabel(lCamHdr.aiClass),
+      (unsigned int)lCamHdr.algaePct, (unsigned int)lCamHdr.algaePct, (unsigned int)lCamHdr.mudPct, (unsigned int)lCamHdr.mudPct,
+      (unsigned int)lCamHdr.oilPct, (unsigned int)lCamHdr.oilPct, (unsigned int)lCamHdr.debrisPct, (unsigned int)lCamHdr.debrisPct,
+      (unsigned int)lCamHdr.brightPct, (unsigned int)lCamHdr.brightPct, (unsigned int)lCamHdr.fpsX10, (unsigned int)lCamHdr.flashDuty, (unsigned int)lCamHdr.flags,
       (lCamHdr.flags & 0x04U) ? "true" : "false",
       (((lCamHdr.flags & 0x08U) != 0) || (lCamHdr.aiClass == CAM_AI_PERSON)) ? "true" : "false",
       lSurf.valid ? "true" : "false", safeJsonF(lSurf.ph), safeJsonF(lSurf.tds), safeJsonF(lSurf.ntu), safeJsonF(lSurf.temp), safeJsonF(lSurf.doMgL),

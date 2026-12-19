@@ -1,5 +1,11 @@
-// USV Aqua-Sentinel PWA Service Worker v5.0
-const CACHE_NAME = 'aqua-sentinel-v12';
+// USV Aqua-Sentinel PWA Service Worker v5.1 (Offline Field + CDN Cache)
+const CACHE_NAME = 'aqua-sentinel-v15';
+const CDN_CACHE_NAME = 'aqua-sentinel-cdn-v2';
+const TRUSTED_CDN_HOSTS = new Set([
+  'unpkg.com',
+  'cdn.jsdelivr.net',
+  'cdnjs.cloudflare.com'
+]);
 const ASSETS_TO_CACHE = [
   '/',
   '/map',
@@ -15,10 +21,17 @@ const ASSETS_TO_CACHE = [
   '/ai_studio',
   '/ai_studio.html',
   '/cloud',
+  '/mobile',
+  '/app',
   '/console',
+  '/twin',
+  '/digital_twin_lab.html',
+  '/park',
+  '/public_widget.html',
   '/usv_core.js',
   '/omni_vision_ai.js',
   '/analytics_replay_panel.js',
+  '/science_pro_panel.js',
   '/manifest.json',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -36,7 +49,9 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(
+        keys.filter((k) => k !== CACHE_NAME && k !== CDN_CACHE_NAME).map((k) => caches.delete(k))
+      ))
       .then(() => self.clients.claim())
   );
 });
@@ -52,13 +67,37 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only cache same-origin non-API GET requests; never intercept /sw.js, /api/, or external GAS calls
+  // Never intercept /sw.js, local /api/ endpoints, Firebase RTDB, or Google Apps Script calls
   if (
-    url.origin !== self.location.origin ||
     url.pathname === '/sw.js' ||
-    url.pathname.startsWith('/api/') ||
+    (url.origin === self.location.origin && url.pathname.startsWith('/api/')) ||
+    url.hostname.endsWith('.firebasedatabase.app') ||
+    url.hostname.endsWith('.firebaseio.com') ||
     req.url.includes('/macros/s/')
   ) {
+    return;
+  }
+
+  // Cache-first with background revalidation for trusted UI/3D/Map CDNs so field offline works
+  if (url.origin !== self.location.origin) {
+    if (!TRUSTED_CDN_HOSTS.has(url.hostname)) return;
+    event.respondWith(
+      caches.open(CDN_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(req, { ignoreSearch: false });
+        const netPromise = fetch(req).then((res) => {
+          if (res && (res.ok || res.type === 'opaque')) {
+            cache.put(req, res.clone()).catch(() => {});
+          }
+          return res;
+        }).catch(() => null);
+        if (cached) {
+          event.waitUntil(netPromise);
+          return cached;
+        }
+        const netRes = await netPromise;
+        return netRes || new Response('', { status: 504, statusText: 'CDN Offline' });
+      })
+    );
     return;
   }
 
@@ -67,7 +106,7 @@ self.addEventListener('fetch', (event) => {
     const timer = setTimeout(() => {
       try { ctrl.abort(); } catch (_) {}
       reject(new Error('Network timeout'));
-    }, 3500);
+    }, 1500);
     fetch(req, { signal: ctrl.signal })
       .then((res) => {
         clearTimeout(timer);
@@ -102,4 +141,29 @@ self.addEventListener('fetch', (event) => {
         });
       })
   );
+});
+
+// U63: Background Web Push Alert Handler (Lock-screen notifications)
+self.addEventListener('push', (event) => {
+  let data = { title: 'ChemStation AI Khẩn cấp', body: 'Phát hiện cảnh báo mới từ Phao USV!', url: '/mobile' };
+  try {
+    if (event.data) data = Object.assign(data, event.data.json());
+  } catch (_) {
+    try { data.body = event.data.text(); } catch (__) {}
+  }
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      vibrate: [200, 100, 200],
+      data: { url: data.url || '/mobile' }
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/mobile';
+  event.waitUntil(clients.openWindow(targetUrl));
 });

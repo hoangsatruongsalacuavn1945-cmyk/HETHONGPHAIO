@@ -117,6 +117,7 @@ class LocalSqliteVault:
     def __init__(self, db_path: str = SQLITE_VAULT_PATH):
         self.db_path = db_path
         self._lock = threading.Lock()
+        self._last_profile_sig = None
         parent = os.path.dirname(os.path.abspath(db_path))
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -215,25 +216,31 @@ class LocalSqliteVault:
                 prf = tele_dict.get("prf")
                 if isinstance(prf, dict):
                     depth_map = {"s": ("surface", 0.3), "m": ("mid", 1.0), "b": ("bottom", 1.8)}
+                    sig_items = []
+                    valid_layers = []
                     for key, (layer_name, depth_m) in depth_map.items():
                         layer = prf.get(key)
                         if isinstance(layer, dict) and layer.get("v"):
+                            vals = (
+                                round(float(layer.get("ph") or 0.0), 2),
+                                round(float(layer.get("do") or 0.0), 2),
+                                round(float(layer.get("tds") or 0.0), 1),
+                                round(float(layer.get("ntu") or 0.0), 1),
+                                round(float(layer.get("t", layer.get("temp", 0.0)) or 0.0), 2),
+                            )
+                            sig_items.append((layer_name, vals))
+                            valid_layers.append((layer_name, depth_m, vals))
+                    prof_sig = tuple(sig_items)
+                    if valid_layers and prof_sig != self._last_profile_sig:
+                        self._last_profile_sig = prof_sig
+                        for layer_name, depth_m, (v_ph, v_do, v_tds, v_ntu, v_temp) in valid_layers:
                             cur.execute(
                                 """
                                 INSERT INTO profile_layers
                                 (ts, layer, depth_m, ph, do_mgl, tds, ntu, temp)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                                 """,
-                                (
-                                    now_str,
-                                    layer_name,
-                                    depth_m,
-                                    float(layer.get("ph") or 0.0),
-                                    float(layer.get("do") or 0.0),
-                                    float(layer.get("tds") or 0.0),
-                                    float(layer.get("ntu") or 0.0),
-                                    float(layer.get("t", layer.get("temp", 0.0)) or 0.0),
-                                ),
+                                (now_str, layer_name, depth_m, v_ph, v_do, v_tds, v_ntu, v_temp),
                             )
                 self._conn.commit()
                 return True
@@ -648,9 +655,10 @@ def check_and_heal_hardware_telemetry(tele: dict = None):
     flags2 = int(t.get("flags2", 0) or 0)
     s3_bflags = int(t.get("s3_bflags", 0) or 0)
     samp_val = float(t.get("samp", 0.0) or 0.0)
-    cells = calc_battery_cell_count(bat_val)
+    forced_cells = int(t.get("bat_cells") or os.environ.get("USV_BATTERY_CELLS", "0") or 0)
+    cells = calc_battery_cell_count(bat_val, forced_cells=forced_cells)
     v_cell = (bat_val / cells) if cells > 0 else 0.0
-    is_low_bat = (cells > 0 and v_cell < 3.26) or bool(alr & 0x02) or (bat_val > 1.0 and 0 < bat_pct <= 15)
+    is_low_bat = (cells > 0 and v_cell < 3.26) or bool(alr & 0x02) or (bat_val > 1.0 and 0 <= bat_pct <= 15)
 
     if is_low_bat and (now - _last_rth_cmd_ts > 60.0):
         if not (flags2 & 0x0001):

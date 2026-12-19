@@ -119,6 +119,7 @@ static uint32_t fnv1aBytes(const void* data, size_t len, uint32_t h = 2166136261
 }
 
 void applyIli9342StabilityPatch() {
+  GcsSpiGuard spiLock;
   selectTFT();
   tft.startWrite();
   tft.writecommand(0xB1); // Normal Mode Frame Rate (~70Hz stable, reduces flicker)
@@ -175,6 +176,7 @@ static void drawStaticShellCore() {
 }
 
 void drawStaticShell() {
+  GcsSpiGuard spiLock;
   selectTFT();
   tft.startWrite();
   drawStaticShellCore();
@@ -276,6 +278,7 @@ void drawStaticScreenPage7() {
 }
 
 void drawCurrentStaticPage() {
+  GcsSpiGuard spiLock;
   int pg = 0;
   portENTER_CRITICAL(&gcsDataMux);
   pg = currentPage;
@@ -1830,6 +1833,7 @@ void drawRealtimeSparklineGraph() {
 }
 
 void refreshScreenValues(int mPWM, int rAng, int wCmd) {
+  GcsSpiGuard spiLock;
   unsigned long now = millis();
   if (gcsTftRecoveryReq) {
     gcsTftRecoveryReq = false;

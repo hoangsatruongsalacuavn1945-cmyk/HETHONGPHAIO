@@ -288,6 +288,9 @@ enum SystemFlags2 : uint16_t {
 #define AMG8833_I2C_ADDR      0x69 // Camera nhiệt IR Array 8x8 Grid-EYE AMG8833 (mặc định)
 #define AMG8833_ALT_I2C_ADDR  0x68 // Camera nhiệt AMG8833 địa chỉ phụ (nếu AD0=GND & không trùng MPU6050)
 #define MLX90640_I2C_ADDR     0x33 // Camera nhiệt IR Array 32x24 MLX90640 (tùy chọn I2C)
+#define MLX90614_I2C_ADDR     0x5A // Cảm biến nhiệt hồng ngoại 1 điểm MLX90614ESF-BCC (FOV 35°, 3.3V)
+#define MLX90614_REG_TA       0x06 // Thanh ghi nhiệt độ môi trường TA
+#define MLX90614_REG_TOBJ1    0x07 // Thanh ghi nhiệt độ bề mặt vật thể TOBJ1
 
 
 // Bitmask 16 linh kiện phần cứng độc lập trên Phao ESP32-S3 (Tuyệt đối không gộp ảo!)
@@ -780,7 +783,11 @@ inline int calcWaterQualityIndex(float ph, float doMgL, float tds, float ntu, fl
     else if (doPct < 50)  wqiDO = 25.0f + (doPct - 20) * (25.0f / 30.0f);
     else if (doPct < 75)  wqiDO = 50.0f + (doPct - 50) * (25.0f / 25.0f);
     else if (doPct < 88)  wqiDO = 75.0f + (doPct - 75) * (25.0f / 13.0f);
-    else                  wqiDO = 100.0f;
+    else if (doPct <= 112) wqiDO = 100.0f;
+    else if (doPct <= 125) wqiDO = 100.0f - (doPct - 112) * (25.0f / 13.0f);
+    else if (doPct <= 150) wqiDO = 75.0f - (doPct - 125);
+    else if (doPct <= 175) wqiDO = 50.0f - (doPct - 150);
+    else                   wqiDO = 10.0f;
   }
 
   float wqiNTU = 100.0f;
@@ -810,7 +817,11 @@ inline int calcWaterQualityIndex(float ph, float doMgL, float tds, float ntu, fl
   // Chuan hoa lai trong so theo dung cac cam bien thuc te dang co.
   // Neu khong chuan hoa, cam bien chua cam (mac dinh 100 diem) se keo WQI len sai.
   if (weightSum <= 0.0f) return 0;
-  return constrain((int)((total / weightSum) + 0.5f), 10, 100);
+  int score = (int)((total / weightSum) + 0.5f);
+  if (ph > 0.1f && (ph < 5.5f || ph > 9.0f)) {
+    score = min(score, 25);
+  }
+  return constrain(score, 10, 100);
 }
 
 inline const char* getWqiRankText(int wqi) {
@@ -827,15 +838,17 @@ enum Qcvn08Grade : uint8_t {
   QCVN_UNRANKED = 0,
   QCVN_GRADE_A  = 1, // Nước chất lượng tốt — Mục đích sinh hoạt
   QCVN_GRADE_B  = 2, // Nước chất lượng trung bình — Thủy sản & nông nghiệp
-  QCVN_GRADE_C  = 3, // Nước chất lượng xấu — Giao thông thủy & tưới tiêu hạn chế
+  QCVN_GRADE_C  = 3, // Nước chất lượng xấu — Sản xuất công nghiệp sau xử lý phù hợp
   QCVN_GRADE_D  = 4  // Nước ô nhiễm nặng — Cần xử lý khẩn
 };
 
-// Tính mức phân hạng tệ nhất (Worst-Parameter) chuẩn QCVN 08:2023/BTNMT
+// Tính mức phân hạng tệ nhất (Worst-Parameter) chuẩn QCVN 08:2023/BTNMT (pH & DO)
 // pH Mức A: 6.5-8.5; B-C: 6.0-8.5; D: <6.0 hoặc >8.5
-// DO Mức A: >=6.0; B: >=5.0; C: >=4.0; D: <4.0 (hoặc >=2.0/D) mg/L
+// DO Mức A: >=6.0; B: >=5.0; C: >=4.0; D: <4.0 (<2.0 ô nhiễm rất nặng) mg/L
 inline uint8_t calcQcvn08Grade(float ph, float doMgL, float ntu, float tds) {
-  if (ph <= 0.1f && tds <= 0.1f && ntu <= 0.1f && doMgL <= 0.1f) return QCVN_UNRANKED;
+  (void)ntu;
+  (void)tds;
+  if (ph <= 0.1f && doMgL <= 0.1f) return QCVN_UNRANKED;
   uint8_t worst = QCVN_GRADE_A;
   if (ph > 0.1f) {
     if (ph < 6.0f || ph > 8.5f)        worst = max<uint8_t>(worst, QCVN_GRADE_D);
@@ -845,16 +858,6 @@ inline uint8_t calcQcvn08Grade(float ph, float doMgL, float ntu, float tds) {
     if (doMgL < 4.0f)                  worst = max<uint8_t>(worst, QCVN_GRADE_D);
     else if (doMgL < 5.0f)             worst = max<uint8_t>(worst, QCVN_GRADE_C);
     else if (doMgL < 6.0f)             worst = max<uint8_t>(worst, QCVN_GRADE_B);
-  }
-  if (ntu > 0.1f) {
-    if (ntu > 100.0f)                  worst = max<uint8_t>(worst, QCVN_GRADE_D);
-    else if (ntu > 50.0f)              worst = max<uint8_t>(worst, QCVN_GRADE_C);
-    else if (ntu > 20.0f)              worst = max<uint8_t>(worst, QCVN_GRADE_B);
-  }
-  if (tds > 0.1f) {
-    if (tds > 1200.0f)                 worst = max<uint8_t>(worst, QCVN_GRADE_D);
-    else if (tds > 750.0f)             worst = max<uint8_t>(worst, QCVN_GRADE_C);
-    else if (tds > 450.0f)             worst = max<uint8_t>(worst, QCVN_GRADE_B);
   }
   return worst;
 }
@@ -871,12 +874,15 @@ inline const char* getQcvn08RankCode(uint8_t grade) {
 
 // Phân loại chất lượng nước theo Quy chuẩn Kỹ thuật Quốc gia QCVN 08:2023/BTNMT
 inline const char* getQcvn08Classification(int wqi, float ph, float tds, float ntu, float doMgL = -1.0f) {
-  float effDo = (doMgL > 0.0f) ? doMgL : ((ph > 0.1f || tds > 0.1f || ntu > 0.1f) ? estimateVirtualDO(28.0f, tds, ph, ntu) : -1.0f);
-  uint8_t grade = calcQcvn08Grade(ph, effDo, ntu, tds);
+  (void)wqi;
+  uint8_t grade = calcQcvn08Grade(ph, doMgL, ntu, tds);
   if (grade == QCVN_UNRANKED) return "CHUA CAM CAM BIEN";
-  if (grade == QCVN_GRADE_D || wqi < 51) return "MUC D: O NHIEM NANG (CAN XL)";
-  if (grade == QCVN_GRADE_C || wqi < 76) return "MUC C: GIAO THONG THUY";
-  if (grade == QCVN_GRADE_B || wqi < 91) return "MUC B: THUY SAN & NONG NGHIEP";
+  if (grade == QCVN_GRADE_D) {
+    if (doMgL > 0.1f && doMgL < 2.0f) return "MUC D (<2.0): O NHIEM RAT NANG!";
+    return "MUC D: O NHIEM NANG (CAN XL)";
+  }
+  if (grade == QCVN_GRADE_C) return "MUC C: CN SAU XU LY PHU HOP";
+  if (grade == QCVN_GRADE_B) return "MUC B: THUY SAN & NONG NGHIEP";
   return "MUC A: CAP NUOC SINH HOAT";
 }
 
@@ -1255,3 +1261,46 @@ struct CamTftFrameHdr {
 #pragma pack(pop)
 
 static_assert(sizeof(CamTftFrameHdr) == 16, "CamTftFrameHdr must be exact 16 bytes");
+
+inline bool isFirebaseRtdbUrl(const char* u) {
+  if (!u) return false;
+  return (strncmp(u, "https://", 8) == 0) &&
+         (strstr(u, ".firebasedatabase.app") != nullptr || strstr(u, ".firebaseio.com") != nullptr);
+}
+
+inline bool buildFirebaseRtdbNodeUrl(const char* baseUrl, const char* nodeName, char* outBuf, size_t maxLen) {
+  if (!baseUrl || !nodeName || !outBuf || maxLen < 32) return false;
+  char base[180];
+  size_t i = 0;
+  for (; i + 1 < sizeof(base) && baseUrl[i] != '\0'; i++) {
+    base[i] = baseUrl[i];
+  }
+  base[i] = '\0';
+  char* livePos = strstr(base, "/live/");
+  if (livePos) *livePos = '\0';
+  size_t len = strlen(base);
+  while (len > 0 && base[len - 1] == '/') base[--len] = '\0';
+  int n = snprintf(outBuf, maxLen, "%s/live/%s.json", base, nodeName);
+  return (n > 0 && (size_t)n < maxLen);
+}
+
+inline bool wrapFirebaseRtdbPayload(const char* rawJson, const char* key, char* outBuf, size_t maxLen) {
+  if (!rawJson || !outBuf || maxLen < 64) return false;
+  size_t rawLen = strlen(rawJson);
+  while (rawLen > 0 && (rawJson[rawLen - 1] == ' ' || rawJson[rawLen - 1] == '\r' || rawJson[rawLen - 1] == '\n')) {
+    rawLen--;
+  }
+  if (rawLen < 2 || rawJson[0] != '{' || rawJson[rawLen - 1] != '}') return false;
+  size_t innerLen = rawLen - 1;
+  const char* safeKey = (key && key[0] != '\0') ? key : "";
+  int n = snprintf(
+    outBuf, maxLen,
+    "{\"_k\":\"%s\",\"data\":%.*s,\"server_ts\":{\".sv\":\"timestamp\"}}}",
+    safeKey, (int)innerLen, rawJson
+  );
+  return (n > 0 && (size_t)n < maxLen);
+}
+
+#ifdef __cplusplus
+  #include "usv_advanced_hal.h"
+#endif

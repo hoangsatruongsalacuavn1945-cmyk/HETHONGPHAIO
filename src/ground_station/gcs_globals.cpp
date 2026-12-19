@@ -335,3 +335,4 @@ char gcsSysLog[4][42] = {{0}};
 uint8_t gcsBinTeleModeReq = 0;
 uint32_t gcsBinRxCount = 0;
 bool gcsLoraReady = true;
+SemaphoreHandle_t gcsSpiMutex = nullptr;

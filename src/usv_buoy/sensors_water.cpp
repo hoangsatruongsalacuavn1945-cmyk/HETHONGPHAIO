@@ -1066,6 +1066,71 @@ static bool initAmg8833At(uint8_t addr) {
   return true;
 }
 
+static uint8_t calcSmbusCrc8(const uint8_t* data, size_t len) {
+  uint8_t crc = 0;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (uint8_t b = 0; b < 8; b++) {
+      crc = (crc & 0x80U) ? (uint8_t)((crc << 1) ^ 0x07U) : (uint8_t)(crc << 1);
+    }
+  }
+  return crc;
+}
+
+struct MlxSmbusClockGuard {
+  MlxSmbusClockGuard()  { Wire.setClock(50000); }
+  ~MlxSmbusClockGuard() { Wire.setClock(100000); }
+};
+
+static bool readMlx90614SingleTempC(uint8_t reg, float& outTempC) {
+  MlxSmbusClockGuard smbusGuard;
+  Wire.beginTransmission(MLX90614_I2C_ADDR);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom((uint8_t)MLX90614_I2C_ADDR, (size_t)3, true) != 3) return false;
+  uint8_t lsb = Wire.read();
+  uint8_t msb = Wire.read();
+  uint8_t pec = Wire.read();
+  uint8_t pkt[5] = {
+    (uint8_t)(MLX90614_I2C_ADDR << 1),
+    reg,
+    (uint8_t)((MLX90614_I2C_ADDR << 1) | 0x01U),
+    lsb,
+    msb
+  };
+  if (calcSmbusCrc8(pkt, sizeof(pkt)) != pec) return false;
+  uint16_t raw = ((uint16_t)msb << 8) | lsb;
+  if (raw & 0x8000U) return false; // MLX90614 error flag bit
+  float c = ((float)raw * 0.02f) - 273.15f;
+  if (!isfinite(c) || c < -40.0f || c > 125.0f) return false;
+  outTempC = c;
+  return true;
+}
+
+static bool readMlx90614MedianTempC(uint8_t reg, float& outTempC) {
+  float s[5] = {0};
+  uint8_t cnt = 0;
+  for (uint8_t i = 0; i < 5; i++) {
+    float v = 0.0f;
+    if (readMlx90614SingleTempC(reg, v)) {
+      s[cnt++] = v;
+    }
+    if (i < 4) delayMicroseconds(250);
+  }
+  if (cnt == 0) return false;
+  for (uint8_t i = 0; i + 1 < cnt; i++) {
+    for (uint8_t j = i + 1; j < cnt; j++) {
+      if (s[i] > s[j]) {
+        float tmp = s[i];
+        s[i] = s[j];
+        s[j] = tmp;
+      }
+    }
+  }
+  outTempC = s[cnt / 2];
+  return true;
+}
+
 void autoDetectThermalCamera() {
   hasThermalCam     = false;
   thermalSensorKind = 0;
@@ -1094,17 +1159,89 @@ void autoDetectThermalCamera() {
     hasThermalCam     = true;
     thermalSensorKind = 2;
     Serial.println(F("[USV-THERMAL] Phat hien Camera nhiet MLX90640 tai 0x33!"));
+    return;
+  }
+  float taTest = 0.0f, tobjTest = 0.0f;
+  if (readMlx90614SingleTempC(MLX90614_REG_TA, taTest) &&
+      readMlx90614SingleTempC(MLX90614_REG_TOBJ1, tobjTest)) {
+    hasThermalCam     = true;
+    thermalSensorKind = 3;
+    portENTER_CRITICAL(&dataMux);
+    thermalAmbC = taTest;
+    thermalObjC = tobjTest;
+    thermalMinC = min(taTest, tobjTest);
+    thermalMaxC = tobjTest;
+    thermalAvgC = tobjTest;
+    portEXIT_CRITICAL(&dataMux);
+    Serial.printf("[USV-THERMAL] Phat hien Cam bien nhiet IR MLX90614ESF-BCC (0x5A, FOV 35): Obj=%.2fC Amb=%.2fC\n",
+                  tobjTest, taTest);
   }
 }
 
 void updateThermalCamera() {
   static unsigned long lastThermalReadMs = 0;
+  static unsigned long lastThermalReprobeMs = 0;
   static uint8_t thermalErrCnt = 0;
   unsigned long now = millis();
   if (now - lastThermalReadMs < 250UL) return;
   lastThermalReadMs = now;
 
-  if (!hasThermalCam || thermalSensorKind != 1 || amg8833Addr == 0) return;
+  if (!hasThermalCam) {
+    if (now - lastThermalReprobeMs >= 5000UL) {
+      lastThermalReprobeMs = now;
+      autoDetectThermalCamera();
+    }
+    return;
+  }
+
+  if (thermalSensorKind == 3) {
+    float tObj = 0.0f, tAmb = 0.0f;
+    if (!readMlx90614MedianTempC(MLX90614_REG_TOBJ1, tObj) ||
+        !readMlx90614MedianTempC(MLX90614_REG_TA, tAmb)) {
+      if (++thermalErrCnt >= 5) {
+        thermalErrCnt = 0;
+        hasThermalCam     = false;
+        thermalSensorKind = 0;
+        portENTER_CRITICAL(&dataMux);
+        thermalObjC        = 0.0f;
+        thermalAmbC        = 0.0f;
+        thermalDeltaWaterC = 0.0f;
+        thermalMinC        = 0.0f;
+        thermalMaxC        = 0.0f;
+        thermalAvgC        = 0.0f;
+        thermalHotspotPct  = 0;
+        memset(thermalGrid8x8, 0, sizeof(thermalGrid8x8));
+        portEXIT_CRITICAL(&dataMux);
+      }
+      return;
+    }
+    thermalErrCnt = 0;
+    float dWater = ds18b20Valid ? (tObj - valTemp) : 0.0f;
+    bool isHotspot = (tObj >= 33.5f && tObj <= 43.0f) || (ds18b20Valid && dWater >= 3.0f);
+    uint8_t hpPct = isHotspot ? 100U : 0U;
+    float grid[64];
+    for (int r = 0; r < 8; r++) {
+      for (int c = 0; c < 8; c++) {
+        float dr = (float)r - 3.5f;
+        float dc = (float)c - 3.5f;
+        float weight = max(0.0f, 1.0f - (sqrtf(dr * dr + dc * dc) / 5.0f));
+        grid[r * 8 + c] = tAmb + (tObj - tAmb) * (0.25f + 0.75f * weight);
+      }
+    }
+    portENTER_CRITICAL(&dataMux);
+    thermalObjC        = tObj;
+    thermalAmbC        = tAmb;
+    thermalDeltaWaterC = dWater;
+    thermalMinC        = min(tAmb, tObj);
+    thermalMaxC        = tObj;
+    thermalAvgC        = tObj;
+    thermalHotspotPct  = hpPct;
+    memcpy(thermalGrid8x8, grid, sizeof(grid));
+    portEXIT_CRITICAL(&dataMux);
+    return;
+  }
+
+  if (thermalSensorKind != 1 || amg8833Addr == 0) return;
 
   float grid[64];
   float tMin = 999.0f;
@@ -1638,7 +1775,7 @@ void updateAllSensors() {
   // ĐIỀU KIỆN PIN HỢP LỆ (Hỗ trợ cả Pin 1S, 2S, 3S qua cầu phân áp):
   // 1. Phải có điện áp thực tế >= 65mV (tránh nhầm với áp trôi nổi khi rút pin).
   // 2. Kể cả khi kẹp trần bão hòa (>3.07V khi pin đầy hoặc sạc), vẫn ghi nhận pin đang cắm và đo chính xác!
-  bool batSampleOk = batAdcOk && (mvBat >= 65.0f) && (diagBAT.fault != ADC_SATURATED);
+  bool batSampleOk = batAdcOk && (mvBat >= 65.0f);
   bool nextBatValid = updateAdcPresence(diagBAT, batSampleOk);
   bool doBatReset = false;
   float resetBatVal = 0.0f;
@@ -2249,13 +2386,15 @@ static bool readAds1115SingleSampleMv(uint8_t channel, float &outMv) {
 bool readAds1115MilliVolts(uint8_t channel, float &outMv) {
   if (!hasADS1115 || channel > 3) return false;
   static uint8_t adsConsecErr = 0;
-  float s[3] = {0.0f, 0.0f, 0.0f};
+  // Lay 5 mau cach nhau ~4.5ms (tong ~20ms = tron 1 chu ky luoi 50Hz) de bat nhieu ho chan
+  float s[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   uint8_t okCnt = 0;
-  for (uint8_t k = 0; k < 3; k++) {
+  for (uint8_t k = 0; k < 5; k++) {
     float v = 0.0f;
     if (readAds1115SingleSampleMv(channel, v)) {
       s[okCnt++] = v;
     }
+    if (k < 4) delay(4);
   }
   if (okCnt == 0) {
     adsChanValidMask &= (uint8_t)~(1U << channel);
@@ -2269,18 +2408,22 @@ bool readAds1115MilliVolts(uint8_t channel, float &outMv) {
     }
     return false;
   }
-  float spanMv = 0.0f;
-  if (okCnt == 1) {
-    outMv = s[0];
-  } else if (okCnt == 2) {
-    outMv = 0.5f * (s[0] + s[1]);
-    spanMv = fabsf(s[0] - s[1]);
-  } else {
-    float mn = min(s[0], min(s[1], s[2]));
-    float mx = max(s[0], max(s[1], s[2]));
-    spanMv = mx - mn;
-    outMv = max(min(s[0], s[1]), min(max(s[0], s[1]), s[2]));
+  float mn = s[0], mx = s[0];
+  for (uint8_t i = 1; i < okCnt; i++) {
+    if (s[i] < mn) mn = s[i];
+    if (s[i] > mx) mx = s[i];
   }
+  for (uint8_t i = 0; i + 1 < okCnt; i++) {
+    for (uint8_t j = i + 1; j < okCnt; j++) {
+      if (s[i] > s[j]) {
+        float tmp = s[i];
+        s[i] = s[j];
+        s[j] = tmp;
+      }
+    }
+  }
+  float spanMv = (okCnt >= 2) ? (mx - mn) : 0.0f;
+  outMv = s[okCnt / 2];
   adsConsecErr = 0;
   valAdsMv[channel] = outMv;
   valAdsSpanMv[channel] = spanMv;

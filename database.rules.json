@@ -1,0 +1,21 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "_secrets": {
+      ".read": false,
+      ".write": false
+    },
+    "live": {
+      "$node": {
+        ".write": "($node === 'esp32_s3' || $node === 'esp32_gcs' || $node === 'esp32_cam') && root.child('_secrets/ingest_key').isString() && newData.child('_k').val() === root.child('_secrets/ingest_key').val() && newData.child('data/server_ts').val() === now",
+        "data": {
+          ".read": true
+        },
+        "_k": {
+          ".read": false
+        }
+      }
+    }
+  }
+}

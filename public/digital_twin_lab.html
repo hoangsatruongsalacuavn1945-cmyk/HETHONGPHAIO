@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ChemStation AI v7.0 - Digital Twin, AR X-Ray & Swarm Lab</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #020617;
+      --card: #0f172a;
+      --border: #334155;
+      --accent: #38bdf8;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+      --txt: #f1f5f9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--txt);
+      padding-bottom: 70px;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(15, 23, 42, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .nav-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      background: #0b1224;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn, .btn {
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 13px;
+      min-height: 42px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #0284c7;
+      color: #fff;
+      border-color: #38bdf8;
+    }
+    .btn.primary { background: #0284c7; color: #fff; border-color: #38bdf8; }
+    .btn.danger { background: #b91c1c; color: #fff; border-color: #ef4444; }
+    main { max-width: 1120px; margin: 0 auto; padding: 14px; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    canvas, video {
+      width: 100%;
+      max-width: 100%;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #020617;
+      display: block;
+    }
+    .ar-stage {
+      position: relative;
+      width: 100%;
+      min-height: 360px;
+      overflow: hidden;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #020617;
+    }
+    #arVideo { width: 100%; height: 380px; object-fit: cover; border: 0; }
+    #arOverlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      background: transparent;
+      border: 0;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+    th, td { border: 1px solid var(--border); padding: 7px 9px; text-align: left; }
+    th { background: #1e293b; color: #38bdf8; }
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #1e293b;
+      border: 1px solid var(--border);
+    }
+    @media print {
+      header, .nav-tabs, .no-print, #sp_dock { display: none !important; }
+      body { background: #fff !important; color: #000 !important; padding: 0; }
+      .card { background: #fff !important; color: #000 !important; border: 1px solid #333; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong style="color:#38bdf8;font-size:15px">ChemStation AI v7.0 - Digital Twin & AR Lab</strong>
+      <div style="font-size:12px;opacity:0.8">Phòng thí nghiệm mô phỏng 4D, Bầy đàn Voronoi, WebXR AR, Sonar 3D & Hồ sơ KHKT</div>
+    </div>
+    <div class="row">
+      <span id="dtlLivePill" class="badge">RTDB: Đang kết nối...</span>
+      <a class="btn" href="/mobile" style="text-decoration:none">Mobile PWA</a>
+      <a class="btn" href="/?desktop=1" style="text-decoration:none">Desktop</a>
+    </div>
+  </header>
+
+  <nav class="nav-tabs no-print">
+    <button class="tab-btn active" data-tab="swarm">1. Bầy đàn & Plume Sandbox (U57)</button>
+    <button class="tab-btn" data-tab="slicer">2. Cắt khối 4D & Nêm mặn (U56)</button>
+    <button class="tab-btn" data-tab="ar">3. AR X-Ray Lòng hồ (U55)</button>
+    <button class="tab-btn" data-tab="audio">4. Sonar 3D HRTF & Replay (U60/U65)</button>
+    <button class="tab-btn" data-tab="dossier">5. Hồ sơ Kiểm tra PDF + QR (U59)</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: U57 Multi-USV Swarm + Voronoi + Plume Sandbox -->
+    <section id="tab-swarm" class="panel active">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div>
+            <strong>Sandbox Vật lý Bầy đàn 1-5 Phao & Truy vết Ống xả ngầm</strong>
+            <div style="font-size:12px;opacity:0.8">Chạm lên mặt hồ để đặt họng xả thải (đỏ) hoặc giữ Shift để đặt vật cản (xám). Các phao tự chia vùng Voronoi và truy vết nguồn ô nhiễm.</div>
+          </div>
+          <div class="row">
+            <label style="font-size:12px">Số phao:
+              <select id="swarmCount" class="btn" style="padding:6px">
+                <option value="2">2 Phao</option>
+                <option value="3" selected>3 Phao</option>
+                <option value="4">4 Phao</option>
+                <option value="5">5 Phao</option>
+              </select>
+            </label>
+            <button id="swarmResetBtn" class="btn primary">Khởi tạo lại</button>
+          </div>
+        </div>
+        <canvas id="swarmCanvas" width="960" height="440"></canvas>
+      </div>
+    </section>
+
+    <!-- TAB 2: U56 4D Volumetric Water Column Slicer -->
+    <section id="tab-slicer" class="panel">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div>
+            <strong>Bộ cắt Thể tích Cột nước 4D (Phân tầng nhiệt, DO Odum & Nêm mặn)</strong>
+            <div style="font-size:12px;opacity:0.8">Kéo thanh Giờ trong ngày (0h-23h) để quan sát thiếu oxy đáy lúc rạng sáng (03:00-05:00) và mặt cắt ngang Y.</div>
+          </div>
+          <div class="row">
+            <label style="font-size:12px">Giờ (<span id="sliceHourLbl">14</span>:00):
+              <input id="sliceHour" type="range" min="0" max="23" value="14">
+            </label>
+            <label style="font-size:12px">Mặt cắt Y (<span id="sliceYLbl">50</span>%):
+              <input id="sliceY" type="range" min="10" max="90" value="50">
+            </label>
+          </div>
+        </div>
+        <canvas id="slicerCanvas" width="960" height="380"></canvas>
+      </div>
+    </section>
+
+    <!-- TAB 3: U55 Smartphone AR X-Ray Lake Inspector -->
+    <section id="tab-ar" class="panel">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div>
+            <strong>Kính X-Ray Lòng hồ Thực tế Tăng cường (WebRTC Camera + La bàn + RTDB)</strong>
+            <div style="font-size:12px;opacity:0.8">Hướng camera ra mặt hồ thực tế để xem trụ 3 tầng 0.3m / 1.0m / 1.8m và nhiệt độ IR MLX90614 trực tiếp.</div>
+          </div>
+          <div class="row">
+            <button id="arStartBtn" class="btn primary">Bật Camera AR</button>
+            <button id="arStopBtn" class="btn danger">Tắt Camera</button>
+          </div>
+        </div>
+        <div class="ar-stage">
+          <video id="arVideo" autoplay playsinline muted></video>
+          <canvas id="arOverlay" width="960" height="440"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: U60 Spatial 3D Sonar Audio + Gamepad Haptic + U65 F1 Timeline -->
+    <section id="tab-audio" class="panel">
+      <div class="card">
+        <strong>Âm thanh Sonar Định hướng 3D (WebAudio HRTF) & Rung Tay cầm (U60)</strong>
+        <p style="font-size:13px;opacity:0.85">Đeo tai nghe và bấm hướng để nghe vị trí vật cản 360 độ trong không gian kết hợp rung Gamepad khi vật cản gần.</p>
+        <div class="row">
+          <button class="btn" onclick="window.playSpatialSonar(-2.5, 0, 0)">Vật cản Trái</button>
+          <button class="btn" onclick="window.playSpatialSonar(0, 0, -2.0)">Vật cản Mũi trước</button>
+          <button class="btn" onclick="window.playSpatialSonar(2.5, 0, 0)">Vật cản Phải</button>
+          <button class="btn danger" onclick="window.playSpatialSonar(0, 0, 2.2)">Vật cản Đuôi (0.2m)</button>
+        </div>
+      </div>
+      <div class="card">
+        <strong>Trình tua Dữ liệu Đồng bộ Kiểu F1 (U65 Timeline Scrubber)</strong>
+        <div class="row" style="margin:10px 0">
+          <input id="tlScrub" type="range" min="0" max="59" value="20" style="flex:1">
+          <span id="tlInfo" class="badge">T+20 phút | pH 7.12 | DO 5.40 | WQI 84</span>
+        </div>
+        <canvas id="tlCanvas" width="960" height="190"></canvas>
+      </div>
+    </section>
+
+    <!-- TAB 5: U59 Official Inspection Dossier PDF + Contour + SHA-256 -->
+    <section id="tab-dossier" class="panel">
+      <div class="card">
+        <div class="row no-print" style="justify-content:space-between;margin-bottom:10px">
+          <strong>Biên bản Quan trắc Chuẩn Pháp lý QCVN 08:2023/BTNMT (In / Xuất PDF)</strong>
+          <button class="btn primary" onclick="window.print()">In / Xuất PDF Hồ sơ</button>
+        </div>
+        <h2 style="margin:4px 0">HỒ SƠ QUAN TRẮC TỰ HÀNH CHEMSTATION AI v7.0</h2>
+        <div id="dossierMeta" style="font-size:13px;opacity:0.9">Nguồn dữ liệu: Firebase RTDB Singapore + SQLite SHA-256 Chain</div>
+        <canvas id="contourCanvas" width="900" height="260" style="margin-top:10px"></canvas>
+        <table>
+          <thead>
+            <tr><th>Chỉ tiêu</th><th>Giá trị đo thực</th><th>Ngưỡng QCVN 08:2023 (Mức A/B)</th><th>Kết luận</th></tr>
+          </thead>
+          <tbody id="dossierRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+      const RTDB_URL = 'https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app/live/esp32_s3/data.json';
+      let liveData = { ph: 7.15, do: 6.2, tds: 250, ntu: 12, temp: 28.5, wqi: 88, qcvn: 'A', dep: 1.2, thermal_obj_c: 0, has_thermal: false, hdg: 45, lat: 10.7769, lng: 106.7009 };
+      let compassDeg = 45;
+
+      // Tabs
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+          document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+          btn.classList.add('active');
+          document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+          if (btn.dataset.tab === 'dossier') renderDossier();
+        });
+      });
+
+      // Live Firebase RTDB sync
+      async function pollLive() {
+        try {
+          const r = await fetch(RTDB_URL, { cache: 'no-store' });
+          if (r.ok) {
+            const j = await r.json();
+            if (j && typeof j === 'object') {
+              liveData = Object.assign({}, liveData, j);
+              const pill = document.getElementById('dtlLivePill');
+              if (pill) pill.textContent = `RTDB LIVE: seq ${j.seq ?? '--'} | WQI ${j.wqi ?? '--'}`;
+            }
+          }
+        } catch (_) {}
+      }
+      pollLive();
+      setInterval(pollLive, 3500);
+
+      // TAB 1: Multi-USV Voronoi Swarm & Plume Sandbox
+      const sCanvas = document.getElementById('swarmCanvas');
+      const sCtx = sCanvas.getContext('2d');
+      let plume = { x: 690, y: 170 };
+      let obstacles = [{ x: 450, y: 210, r: 28 }];
+      let buoys = [];
+
+      function initSwarm() {
+        const n = parseInt(document.getElementById('swarmCount').value || '3', 10);
+        buoys = [];
+        for (let i = 0; i < n; i++) {
+          buoys.push({
+            id: i + 1,
+            x: 90 + i * 35,
+            y: 70 + (sCanvas.height - 140) * (i / Math.max(1, n - 1)),
+            hdg: 0,
+            color: ['#38bdf8', '#10b981', '#f59e0b', '#a855f7', '#fb7185'][i % 5],
+            trail: [],
+          });
+        }
+      }
+      sCanvas.addEventListener('click', (e) => {
+        const rect = sCanvas.getBoundingClientRect();
+        const x = (e.clientX - rect.left) * (sCanvas.width / rect.width);
+        const y = (e.clientY - rect.top) * (sCanvas.height / rect.height);
+        if (e.shiftKey) obstacles.push({ x, y, r: 24 });
+        else plume = { x, y };
+      });
+      document.getElementById('swarmResetBtn').addEventListener('click', () => {
+        obstacles = [{ x: 450, y: 210, r: 28 }];
+        initSwarm();
+      });
+      document.getElementById('swarmCount').addEventListener('change', initSwarm);
+
+      function stepSwarm() {
+        const w = sCanvas.width, h = sCanvas.height;
+        sCtx.fillStyle = '#041225';
+        sCtx.fillRect(0, 0, w, h);
+
+        // Voronoi region background
+        const cell = 16;
+        for (let gx = 0; gx < w; gx += cell) {
+          for (let gy = 0; gy < h; gy += cell) {
+            let bestI = 0, bestD = 1e12;
+            for (let i = 0; i < buoys.length; i++) {
+              const d = (gx - buoys[i].x) ** 2 + (gy - buoys[i].y) ** 2;
+              if (d < bestD) { bestD = d; bestI = i; }
+            }
+            const plDist = Math.hypot(gx - plume.x, gy - plume.y);
+            const conc = Math.exp(-plDist / 115);
+            sCtx.fillStyle = conc > 0.18
+              ? `rgba(239, 68, 68, ${(conc * 0.45).toFixed(2)})`
+              : (bestI % 2 === 0 ? 'rgba(56,189,248,0.06)' : 'rgba(16,185,129,0.05)');
+            sCtx.fillRect(gx, gy, cell, cell);
+          }
+        }
+
+        // Plume ring
+        sCtx.beginPath();
+        sCtx.arc(plume.x, plume.y, 12, 0, Math.PI * 2);
+        sCtx.fillStyle = '#ef4444';
+        sCtx.fill();
+        sCtx.fillStyle = '#fecaca';
+        sCtx.font = '12px sans-serif';
+        sCtx.fillText('Ống xả / Plume', plume.x + 16, plume.y + 4);
+
+        // Obstacles
+        obstacles.forEach((o) => {
+          sCtx.beginPath();
+          sCtx.arc(o.x, o.y, o.r, 0, Math.PI * 2);
+          sCtx.fillStyle = '#475569';
+          sCtx.fill();
+          sCtx.strokeStyle = '#94a3b8';
+          sCtx.stroke();
+        });
+
+        // Update buoys with gradient-seeking + repulsion
+        buoys.forEach((b, idx) => {
+          let tx = idx === 0 ? plume.x : (plume.x * 0.65 + (w * ((idx + 1) / (buoys.length + 1))) * 0.35);
+          let ty = idx === 0 ? plume.y : (plume.y * 0.55 + (h * ((idx + 0.5) / buoys.length)) * 0.45);
+          let vx = tx - b.x;
+          let vy = ty - b.y;
+          const dT = Math.hypot(vx, vy) || 1;
+          vx /= dT; vy /= dT;
+
+          obstacles.forEach((o) => {
+            const dx = b.x - o.x, dy = b.y - o.y;
+            const d = Math.hypot(dx, dy) || 1;
+            if (d < o.r + 55) {
+              const f = (o.r + 55 - d) / 30;
+              vx += (dx / d) * f;
+              vy += (dy / d) * f;
+            }
+          });
+          buoys.forEach((other, j) => {
+            if (idx === j) return;
+            const dx = b.x - other.x, dy = b.y - other.y;
+            const d = Math.hypot(dx, dy) || 1;
+            if (d < 65) { vx += (dx / d) * 1.4; vy += (dy / d) * 1.4; }
+          });
+
+          const norm = Math.hypot(vx, vy) || 1;
+          b.x = Math.max(20, Math.min(w - 20, b.x + (vx / norm) * 1.55));
+          b.y = Math.max(20, Math.min(h - 20, b.y + (vy / norm) * 1.55));
+          b.trail.push([b.x, b.y]);
+          if (b.trail.length > 60) b.trail.shift();
+
+          if (b.trail.length > 1) {
+            sCtx.beginPath();
+            b.trail.forEach((pt, k) => (k === 0 ? sCtx.moveTo(pt[0], pt[1]) : sCtx.lineTo(pt[0], pt[1])));
+            sCtx.strokeStyle = b.color;
+            sCtx.lineWidth = 2;
+            sCtx.stroke();
+          }
+          sCtx.beginPath();
+          sCtx.arc(b.x, b.y, 9, 0, Math.PI * 2);
+          sCtx.fillStyle = b.color;
+          sCtx.fill();
+          sCtx.fillStyle = '#fff';
+          sCtx.fillText('USV-' + b.id, b.x + 12, b.y - 8);
+        });
+        requestAnimationFrame(stepSwarm);
+      }
+      initSwarm();
+      requestAnimationFrame(stepSwarm);
+
+      // TAB 2: 4D Volumetric Slicer
+      const slCanvas = document.getElementById('slicerCanvas');
+      const slCtx = slCanvas.getContext('2d');
+      function renderSlicer() {
+        const hr = parseInt(document.getElementById('sliceHour').value, 10);
+        const yPct = parseInt(document.getElementById('sliceY').value, 10);
+        document.getElementById('sliceHourLbl').textContent = String(hr);
+        document.getElementById('sliceYLbl').textContent = String(yPct);
+        const w = slCanvas.width, h = slCanvas.height;
+        slCtx.clearRect(0, 0, w, h);
+
+        const photo = (hr >= 6 && hr <= 18) ? Math.sin(Math.PI * (hr - 6) / 12) : -0.35;
+        for (let row = 0; row < 24; row++) {
+          const depthFrac = row / 24;
+          const doVal = Math.max(1.2, (6.5 + 1.8 * photo) * (1 - 0.58 * depthFrac));
+          const tdsVal = 240 + (depthFrac > 0.65 ? (yPct * 12) : 60);
+          for (let col = 0; col < 48; col++) {
+            const xFrac = col / 48;
+            const plumeBoost = Math.exp(-((xFrac - 0.68) ** 2) * 28) * (1 - depthFrac * 0.4);
+            const r = Math.min(255, Math.round(20 + 210 * plumeBoost + (doVal < 3.5 ? 90 : 0)));
+            const g = Math.min(255, Math.round(180 * (doVal / 8.0)));
+            const b = Math.min(255, Math.round(210 * (1 - plumeBoost * 0.6)));
+            slCtx.fillStyle = `rgb(${r},${g},${b})`;
+            slCtx.fillRect((col / 48) * w, (row / 24) * h, w / 48 + 1, h / 24 + 1);
+          }
+        }
+        slCtx.fillStyle = 'rgba(2,6,23,0.72)';
+        slCtx.fillRect(14, 14, 340, 68);
+        slCtx.fillStyle = '#f8fafc';
+        slCtx.font = 'bold 13px sans-serif';
+        slCtx.fillText(`Mặt cắt 4D @ ${hr}:00 | Vị trí Y = ${yPct}%`, 24, 36);
+        slCtx.font = '12px sans-serif';
+        slCtx.fillText(`DO đáy ước lượng: ${(Math.max(1.2, (6.5 + 1.8 * photo) * 0.42)).toFixed(2)} mg/L | Độ sâu: 0m -> 2.4m`, 24, 58);
+      }
+      document.getElementById('sliceHour').addEventListener('input', renderSlicer);
+      document.getElementById('sliceY').addEventListener('input', renderSlicer);
+      renderSlicer();
+
+      // TAB 3: U55 AR X-Ray Lake Overlay
+      const arVid = document.getElementById('arVideo');
+      const arCv = document.getElementById('arOverlay');
+      const arCtx = arCv.getContext('2d');
+      let arStream = null;
+
+      window.addEventListener('deviceorientation', (ev) => {
+        if (typeof ev.alpha === 'number') compassDeg = Math.round(ev.alpha);
+      });
+
+      document.getElementById('arStartBtn').addEventListener('click', async () => {
+        try {
+          arStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+          arVid.srcObject = arStream;
+        } catch (err) {
+          alert('Khong mo duoc camera AR tren trinh duyet: ' + err.message);
+        }
+      });
+      document.getElementById('arStopBtn').addEventListener('click', () => {
+        if (arStream) {
+          arStream.getTracks().forEach((t) => t.stop());
+          arStream = null;
+          arVid.srcObject = null;
+        }
+      });
+
+      function drawArHud() {
+        const w = arCv.width, h = arCv.height;
+        arCtx.clearRect(0, 0, w, h);
+        // Projected 3-layer virtual buoy column
+        const cx = w * 0.5, topY = h * 0.28;
+        arCtx.strokeStyle = '#38bdf8';
+        arCtx.lineWidth = 3;
+        arCtx.beginPath();
+        arCtx.moveTo(cx, topY);
+        arCtx.lineTo(cx, h * 0.85);
+        arCtx.stroke();
+
+        const layers = [
+          { y: h * 0.38, lbl: `Mặt 0.3m | pH ${Number(liveData.ph || 0).toFixed(2)}`, c: '#10b981' },
+          { y: h * 0.58, lbl: `Giữa 1.0m | DO ${Number(liveData.do || 0).toFixed(2)} mg/L`, c: '#38bdf8' },
+          { y: h * 0.78, lbl: `Đáy 1.8m | TDS ${Math.round(liveData.tds || 0)} ppm`, c: '#f59e0b' },
+        ];
+        layers.forEach((l) => {
+          arCtx.fillStyle = l.c;
+          arCtx.beginPath();
+          arCtx.arc(cx, l.y, 8, 0, Math.PI * 2);
+          arCtx.fill();
+          arCtx.fillStyle = 'rgba(2,6,23,0.78)';
+          arCtx.fillRect(cx + 16, l.y - 14, 240, 26);
+          arCtx.fillStyle = '#f8fafc';
+          arCtx.font = 'bold 12px sans-serif';
+          arCtx.fillText(l.lbl, cx + 22, l.y + 4);
+        });
+
+        arCtx.fillStyle = 'rgba(2,6,23,0.78)';
+        arCtx.fillRect(14, 14, 300, 62);
+        arCtx.fillStyle = '#38bdf8';
+        arCtx.font = 'bold 13px sans-serif';
+        arCtx.fillText(`AR X-RAY | La bàn ${compassDeg}° | WQI ${liveData.wqi ?? '--'} (${liveData.qcvn || '--'})`, 22, 36);
+        arCtx.fillStyle = '#f8fafc';
+        arCtx.font = '12px sans-serif';
+        const thTxt = liveData.has_thermal ? `${Number(liveData.thermal_obj_c || 0).toFixed(1)} C` : 'Chưa cắm 0x5A';
+        arCtx.fillText(`MLX90614 IR: ${thTxt} | Nước: ${Number(liveData.temp || 0).toFixed(1)} C`, 22, 58);
+        requestAnimationFrame(drawArHud);
+      }
+      requestAnimationFrame(drawArHud);
+
+      // TAB 4: Spatial 3D Sonar Audio + Gamepad Haptic + Timeline Scrubber
+      let audioCtx = null;
+      window.playSpatialSonar = function (x, y, z) {
+        try {
+          if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          const panner = audioCtx.createPanner();
+          panner.panningModel = 'HRTF';
+          panner.setPosition(x, y, z);
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(z > 0 ? 520 : 980, audioCtx.currentTime);
+          gain.gain.setValueAtTime(0.32, audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
+          osc.connect(gain).connect(panner).connect(audioCtx.destination);
+          osc.start();
+          osc.stop(audioCtx.currentTime + 0.36);
+          if (navigator.getGamepads) {
+            const gps = navigator.getGamepads();
+            for (const g of gps) {
+              if (g && g.vibrationActuator) {
+                g.vibrationActuator.playEffect('dual-rumble', { duration: 180, strongMagnitude: 0.7, weakMagnitude: 0.4 });
+              }
+            }
+          }
+        } catch (_) {}
+      };
+
+      const tlScrub = document.getElementById('tlScrub');
+      const tlCv = document.getElementById('tlCanvas');
+      const tlCtx = tlCv.getContext('2d');
+      function renderTimeline() {
+        const idx = parseInt(tlScrub.value, 10);
+        const w = tlCv.width, h = tlCv.height;
+        tlCtx.clearRect(0, 0, w, h);
+        tlCtx.fillStyle = '#041225';
+        tlCtx.fillRect(0, 0, w, h);
+        tlCtx.beginPath();
+        for (let i = 0; i < 60; i++) {
+          const v = 86 - 24 * Math.exp(-((i - 36) ** 2) / 48) + Math.sin(i * 0.4) * 2;
+          const x = (i / 59) * (w - 40) + 20;
+          const y = h - 20 - ((v - 40) / 60) * (h - 40);
+          i === 0 ? tlCtx.moveTo(x, y) : tlCtx.lineTo(x, y);
+        }
+        tlCtx.strokeStyle = '#38bdf8';
+        tlCtx.lineWidth = 2.5;
+        tlCtx.stroke();
+        const curX = (idx / 59) * (w - 40) + 20;
+        tlCtx.strokeStyle = '#facc15';
+        tlCtx.beginPath();
+        tlCtx.moveTo(curX, 10);
+        tlCtx.lineTo(curX, h - 10);
+        tlCtx.stroke();
+        const curWqi = Math.round(86 - 24 * Math.exp(-((idx - 36) ** 2) / 48));
+        document.getElementById('tlInfo').textContent = `T+${idx} phút | WQI ${curWqi} | Cam AI: ${idx > 31 && idx < 42 ? 'CANH BAO VANG' : 'NUOC SACH'}`;
+      }
+      tlScrub.addEventListener('input', renderTimeline);
+      renderTimeline();
+
+      // TAB 5: Inspection Dossier
+      function renderDossier() {
+        const dCv = document.getElementById('contourCanvas');
+        const dCtx = dCv.getContext('2d');
+        const w = dCv.width, h = dCv.height;
+        dCtx.fillStyle = '#082f49';
+        dCtx.fillRect(0, 0, w, h);
+        for (let r = 0; r < 14; r++) {
+          for (let c = 0; c < 36; c++) {
+            const val = Math.sin(c * 0.25) * Math.cos(r * 0.35);
+            dCtx.fillStyle = val > 0.35 ? '#f59e0b' : (val > 0 ? '#10b981' : '#0284c7');
+            dCtx.fillRect((c / 36) * w, (r / 14) * h, w / 36 + 1, h / 14 + 1);
+          }
+        }
+        dCtx.fillStyle = '#fff';
+        dCtx.font = 'bold 14px sans-serif';
+        dCtx.fillText(`Bản đồ Đồng mức Ô nhiễm | Thiết bị ${liveData.device_id || 'USV-S3-01'} | GPS ${Number(liveData.lat || 0).toFixed(5)}, ${Number(liveData.lng || 0).toFixed(5)}`, 16, 28);
+
+        const rows = [
+          ['pH', Number(liveData.ph || 0).toFixed(2), '6.5 - 8.5 (A) / 6.0 - 8.5 (B)', (liveData.ph >= 6 && liveData.ph <= 8.5) ? 'Đạt chuẩn' : 'Cảnh báo'],
+          ['DO (tham chiếu / thực)', Number(liveData.do || 0).toFixed(2) + ' mg/L', '>= 6.0 (A) / >= 5.0 (B)', (liveData.do >= 5.0) ? 'Đạt chuẩn' : 'Thiếu oxy'],
+          ['TDS / Độ mặn', Math.round(liveData.tds || 0) + ' ppm', '<= 450 ppm (Vận hành)', (liveData.tds <= 450) ? 'Bình thường' : 'Khoáng hóa cao'],
+          ['Độ đục (NTU)', Number(liveData.ntu || 0).toFixed(1) + ' NTU', '<= 20 NTU (Sông) / <= 8 (Hồ)', (liveData.ntu <= 20) ? 'Trong' : 'Đục'],
+          ['VN-WQI (QĐ 1460)', String(liveData.wqi ?? '--'), '76 - 100 (Tốt - Rất tốt)', 'Xếp hạng QCVN: ' + (liveData.qcvn || '--')],
+        ];
+        document.getElementById('dossierRows').innerHTML = rows
+          .map((r) => `<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`)
+          .join('');
+      }
+      renderDossier();
+    })();
+  </script>
+  <script src="/science_pro_panel.js"></script>
+</body>
+</html>

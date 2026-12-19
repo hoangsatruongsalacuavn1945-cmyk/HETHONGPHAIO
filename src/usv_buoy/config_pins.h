@@ -537,7 +537,7 @@ extern double lastVictimLng;
 extern volatile bool reqSarRescuePulse;
 extern uint8_t simInitStep;
 extern unsigned long simInitTick;
-extern bool simNetOpen;
+extern volatile bool simNetOpen;
 extern TaskHandle_t core0TaskHandle;
 extern bool hasMPU6050;
 extern uint8_t mpuAddr;
@@ -552,10 +552,10 @@ extern bool virtualAnchorActive;
 extern double virtualAnchorLat;
 extern double virtualAnchorLng;
 extern bool loraReady;
-extern bool simModemOnline;
+extern volatile bool simModemOnline;
 extern unsigned long lastSimOkMs;
 extern volatile unsigned long last4gCloudOkMs;
-extern bool is4GFallback;
+extern volatile bool is4GFallback;
 extern uint16_t hwHealthMask;
 extern unsigned long lastDiagPrintMs;
 extern volatile uint32_t core0LoopCnt;
@@ -639,6 +639,12 @@ extern char usbRxLine[180];
 extern size_t usbRxIdx;
 extern bool emergencyAlertSent;
 extern char googleScriptUrl[180];
+extern char cloudServerUrl[180];
+extern char cloudApiKey[64];
+extern unsigned long usvSrvPushOkCnt;
+extern unsigned long usvSrvPushFailCnt;
+extern int usvSrvLastHttp;
+extern volatile bool reqSaveCloudCfg;
 enum SimGSheetsState : uint8_t {
   SIM_GS_IDLE = 0,
   SIM_GS_TERM_PREV,
@@ -647,6 +653,9 @@ enum SimGSheetsState : uint8_t {
   SIM_GS_HTTPSSL,
   SIM_GS_HTTPPARA_REDIR,
   SIM_GS_HTTPPARA_URL,
+  SIM_GS_HTTPPARA_POST_HDR,
+  SIM_GS_HTTPDATA_CMD,
+  SIM_GS_HTTPDATA_BODY,
   SIM_GS_HTTPACTION,
   SIM_GS_WAIT_RESPONSE,
   SIM_GS_HTTPREAD,
@@ -764,7 +773,7 @@ extern volatile uint32_t usvWifiCloudPushCount;
 extern volatile int usvWifiCloudLastHttp;
 bool sendUsvWifiUdpRaw(const char* pkt);
 uint8_t scanUsvI2cBusMask();
-extern ActiveLinkTier usvActiveLinkTier;
+extern volatile ActiveLinkTier usvActiveLinkTier;
 extern TriLinkMode usvTriLinkMode;
 extern bool sim4gTurboEnabled;
 extern uint32_t usvWifiUdpRxCnt;
@@ -781,6 +790,7 @@ extern unsigned long gpsLostForDrMs;
 extern bool hasThermalCam;
 extern uint8_t thermalSensorKind;
 extern float thermalMinC, thermalMaxC, thermalAvgC;
+extern float thermalObjC, thermalAmbC, thermalDeltaWaterC;
 extern uint8_t thermalHotspotPct;
 extern float thermalGrid8x8[64];
 extern uint8_t usvBinaryTeleMode;

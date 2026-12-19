@@ -88,6 +88,7 @@ static void updateGcsLoraAdr(unsigned long now) {
 // 9. SETUP & VÒNG LẶP CHÍNH
 // =========================================================================
 void setup() {
+  if (!gcsSpiMutex) gcsSpiMutex = xSemaphoreCreateRecursiveMutex();
   setCpuFrequencyMhz(160); // Hạ xung từ 240->160MHz giúp giảm đáng kể nhiệt chip ESP32 Trạm Bờ (giữ nguyên APB 80MHz)
   gcsCpuMhz = getCpuFrequencyMhz();
   lastWebActivityMs = millis();
@@ -243,6 +244,7 @@ void setup() {
 
   lastEnergyCalcMs = millis();
   refreshScreenValues(0, 90, 0);
+  esp_ota_mark_app_valid_cancel_rollback();
 }
 
 static void checkAndLogTelemetryAlerts(unsigned int alerts, uint16_t bflags, float thMaxC, float s3T) {
@@ -794,6 +796,7 @@ static bool processIncomingBuoyPacket(char* recv, int packetSize, int rxRssi, fl
 }
 
 void pollGcsLoRaRxTick() {
+  GcsSpiGuard spiLock;
   if (pollGcsLoRaTxDone()) return;
   if (pendingDeferredLoraProfile >= 0 && loraHardwareOk && gcsLoraReady) {
     uint8_t dp = (uint8_t)pendingDeferredLoraProfile;
@@ -1411,7 +1414,8 @@ void loop() {
     showGcsToast("LINK: CHUYEN SANG LORA!", C_AMBER);
     gcsPushLog("LINK: -> LoRa (%s)", gcsLastHandoverReason);
     Serial.printf("[GCS-TRILINK] HANDOVER WIFI_20HZ -> LORA_RF (%s)\n", gcsLastHandoverReason);
-  } else if (gcsActiveLinkTier == LINK_LORA_RF && rxPacketCount > 0 && ((long)(now - lastRxFromBuoy) > (long)LORA_FALLBACK_4G_MS)) {
+  } else if (gcsActiveLinkTier == LINK_LORA_RF && rxPacketCount > 0 && ((long)(now - lastRxFromBuoy) > (long)LORA_FALLBACK_4G_MS) &&
+             ((uHwHealth & HW_OK_SIM4G) != 0 || lastGsheetTriggerMs > 0)) {
     gcsActiveLinkTier = LINK_SIM4G_LTE;
     gcsHandoverCount++;
     copyStringSafe(gcsLastHandoverReason, sizeof(gcsLastHandoverReason), "LORA_TO_4G");

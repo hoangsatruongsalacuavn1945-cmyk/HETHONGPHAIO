@@ -246,7 +246,7 @@ volatile bool reqSarRescuePulse = false;
 // Khởi tạo module SIM 4G (APN + NETOPEN) theo từng bước Non-blocking
 uint8_t simInitStep       = 0;
 unsigned long simInitTick = 0;
-bool simNetOpen           = false;
+volatile bool simNetOpen           = false;
 TaskHandle_t core0TaskHandle = nullptr;
 
 // Cờ nhận diện từng linh kiện phần cứng thực tế 100% (Tuyệt đối không báo ảo!)
@@ -263,10 +263,10 @@ bool virtualAnchorActive = false;
 double virtualAnchorLat  = 0.0;
 double virtualAnchorLng  = 0.0;
 bool loraReady       = false;
-bool simModemOnline  = false;
+volatile bool simModemOnline  = false;
 unsigned long lastSimOkMs = 0;
 volatile unsigned long last4gCloudOkMs = 0;
-bool is4GFallback    = false;
+volatile bool is4GFallback    = false;
 uint16_t hwHealthMask = 0;
 unsigned long lastDiagPrintMs = 0;
 
@@ -362,6 +362,12 @@ bool emergencyAlertSent = false;
 
 // Cấu hình & Máy trạng thái đẩy dữ liệu Google Sheets qua SIM 4G A7680C
 char googleScriptUrl[180] = DEFAULT_GOOGLE_SCRIPT_URL;
+char cloudServerUrl[180]  = "";
+char cloudApiKey[64]      = DEFAULT_GCS_ADMIN_TOKEN;
+unsigned long usvSrvPushOkCnt   = 0;
+unsigned long usvSrvPushFailCnt = 0;
+int usvSrvLastHttp              = 0;
+volatile bool reqSaveCloudCfg   = false;
 SimGSheetsState simGsState       = SIM_GS_IDLE;
 unsigned long   simGsStepTick    = 0;
 volatile bool   pendingGsProfile = false;
@@ -440,7 +446,7 @@ uint8_t gridWpCount = 0;
 uint8_t gridWpIdx = 0;
 bool gridMissionActive = false;
 
-ActiveLinkTier usvActiveLinkTier = LINK_LORA_RF;
+volatile ActiveLinkTier usvActiveLinkTier = LINK_LORA_RF;
 TriLinkMode usvTriLinkMode = TRILINK_AUTO;
 bool sim4gTurboEnabled = true;
 uint32_t usvWifiUdpRxCnt = 0;
@@ -457,6 +463,7 @@ unsigned long gpsLostForDrMs = 0;
 bool hasThermalCam = false;
 uint8_t thermalSensorKind = 0;
 float thermalMinC = 0.0f, thermalMaxC = 0.0f, thermalAvgC = 0.0f;
+float thermalObjC = 0.0f, thermalAmbC = 0.0f, thermalDeltaWaterC = 0.0f;
 uint8_t thermalHotspotPct = 0;
 float thermalGrid8x8[64] = {0};
 uint8_t usvBinaryTeleMode = 0;

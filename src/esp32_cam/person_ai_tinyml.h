@@ -126,17 +126,17 @@ inline bool tinymlInferPersonFromBgr888(const uint8_t* bgr, uint16_t srcW, uint1
   static int8_t bufB[16 * 6 * 6];     //   576 B (shared DW/PW scratch)
   static int8_t bufC[24 * 3 * 3];     //   216 B
 
-  // Area-averaged resize BGR888 -> RGB888 24x24 INT8 (matching cv2.INTER_AREA + (x - 128))
-  const uint16_t binW = max<uint16_t>(1, srcW / PERSON_INPUT_W);
-  const uint16_t binH = max<uint16_t>(1, srcH / PERSON_INPUT_H);
+  // True box-average resize BGR888 -> RGB888 24x24 INT8 (matching cv2.INTER_AREA without stride aliasing)
   for (uint16_t ty = 0; ty < PERSON_INPUT_H; ty++) {
     uint16_t yStart = (uint16_t)(((uint32_t)ty * srcH) / PERSON_INPUT_H);
-    uint16_t yEnd   = min<uint16_t>(srcH, yStart + binH);
-    uint16_t stepY  = max<uint16_t>(1, (yEnd - yStart) / 2);
+    uint16_t yEnd   = max<uint16_t>(yStart + 1, (uint16_t)(((uint32_t)(ty + 1U) * srcH) / PERSON_INPUT_H));
+    uint16_t binH   = (uint16_t)(yEnd - yStart);
+    uint16_t stepY  = (binH > 8U) ? (uint16_t)(binH / 4U) : 1U;
     for (uint16_t tx = 0; tx < PERSON_INPUT_W; tx++) {
       uint16_t xStart = (uint16_t)(((uint32_t)tx * srcW) / PERSON_INPUT_W);
-      uint16_t xEnd   = min<uint16_t>(srcW, xStart + binW);
-      uint16_t stepX  = max<uint16_t>(1, (xEnd - xStart) / 2);
+      uint16_t xEnd   = max<uint16_t>(xStart + 1, (uint16_t)(((uint32_t)(tx + 1U) * srcW) / PERSON_INPUT_W));
+      uint16_t binW   = (uint16_t)(xEnd - xStart);
+      uint16_t stepX  = (binW > 8U) ? (uint16_t)(binW / 4U) : 1U;
       uint32_t sR = 0, sG = 0, sB = 0, cnt = 0;
       for (uint16_t sy = yStart; sy < yEnd; sy += stepY) {
         for (uint16_t sx = xStart; sx < xEnd; sx += stepX) {

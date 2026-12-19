@@ -9,11 +9,21 @@ static bool usvWebServerStarted = false;
 static bool usvDnsStarted = false;
 static bool wifiDirectActive = false;
 static bool usvStaJoinedGcs = false;
+static volatile unsigned long lastWifiCloudServerOkMs = 0;
 static unsigned long lastUdpPeerRxMs = 0;
 static unsigned long lastUdpTxMs = 0;
 static unsigned long usvWifiWeakSinceMs = 0;
 static unsigned long usvLastGcsAutoScanMs = 0;
 static uint8_t userLoraTxPower = LORA_TX_POWER_DBM;
+
+static bool isValidCloudServerUrl(const char* u) {
+  if (!u) return false;
+  size_t len = strlen(u);
+  if (len < 12 || len >= 180) return false;
+  return (strncmp(u, "http://", 7) == 0 || strncmp(u, "https://", 8) == 0);
+}
+
+static bool buildUsvCloudIngestJson(char* outBuf, size_t maxLen);
 
 uint8_t scanUsvI2cBusMask() {
   static const uint8_t kAddrs[8] = {0x0D, 0x10, 0x36, 0x40, 0x41, 0x48, 0x68, 0x76};
@@ -436,6 +446,16 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
     }
   }
 
+  if (strncmp(cmdClean, "PING_USV", 8) == 0) {
+    lastCmdRxTime = now;
+    if (strcmp(srcTag, "WIFI") == 0 && wifiDirectPeerIp != IPAddress(0, 0, 0, 0)) {
+      usvUdp.beginPacket(wifiDirectPeerIp, wifiDirectPeerPort ? wifiDirectPeerPort : 4210);
+      usvUdp.print("PONG");
+      usvUdp.endPacket();
+    }
+    return true;
+  }
+
   if (strncmp(cmdClean, "PING:", 5) == 0) {
     pendingPongId   = strtoul(cmdClean + 5, nullptr, 10);
     pendingPongRssi = rssi;
@@ -458,6 +478,36 @@ bool applyIncomingCommand(const char* rawCmd, int rssi, float snr, const char* s
     portEXIT_CRITICAL(&dataMux);
     lastCmdRxTime = now;
     Serial.printf("[USV-GSHEETS] Da cap nhat Google Script URL moi: %s\n", googleScriptUrl);
+    return true;
+  }
+
+  if (strncmp(cmdClean, "CFG:SRV=", 8) == 0) {
+    const char* newUrl = cmdClean + 8;
+    if (newUrl[0] != '\0' && (!isSafeAtString(newUrl) || !isValidCloudServerUrl(newUrl))) {
+      Serial.println(F("[USV-SEC] Tu choi CFG:SRV khong hop le!"));
+      return false;
+    }
+    portENTER_CRITICAL(&dataMux);
+    copyStringSafe(cloudServerUrl, sizeof(cloudServerUrl), newUrl);
+    reqSaveCloudCfg = true;
+    portEXIT_CRITICAL(&dataMux);
+    lastCmdRxTime = now;
+    Serial.printf("[USV-CLOUD] Da cap nhat Cloud Server URL: %s\n", cloudServerUrl[0] ? cloudServerUrl : "(empty)");
+    return true;
+  }
+
+  if (strncmp(cmdClean, "CFG:KEY=", 8) == 0) {
+    const char* newKey = cmdClean + 8;
+    if (newKey[0] != '\0' && !isSafeAtString(newKey)) {
+      Serial.println(F("[USV-SEC] Tu choi CFG:KEY chua ky tu nguy hiem!"));
+      return false;
+    }
+    portENTER_CRITICAL(&dataMux);
+    copyStringSafe(cloudApiKey, sizeof(cloudApiKey), newKey[0] ? newKey : DEFAULT_GCS_ADMIN_TOKEN);
+    reqSaveCloudCfg = true;
+    portEXIT_CRITICAL(&dataMux);
+    lastCmdRxTime = now;
+    Serial.println(F("[USV-CLOUD] Da cap nhat Cloud API Key."));
     return true;
   }
 
@@ -1501,6 +1551,8 @@ void updateSim4GDualLink() {
 
   // Sao chép cấu hình & mẫu 3 tầng sang bản cục bộ để tránh race condition giữa Core 0 và Core 1
   char urlLocal[180];
+  char srvUrlLocal[180];
+  char srvKeyLocal[64];
   WaterLayerSample s1, s2, s3;
   float vPH, vTDS, vNTU, vTemp, vAmp, vBat, vRoll, vPitch, vHdg, vDO;
   int vWQI;
@@ -1513,6 +1565,8 @@ void updateSim4GDualLink() {
   uint8_t vPwrSt;
   portENTER_CRITICAL(&dataMux);
   copyStringSafe(urlLocal, sizeof(urlLocal), googleScriptUrl);
+  copyStringSafe(srvUrlLocal, sizeof(srvUrlLocal), cloudServerUrl);
+  copyStringSafe(srvKeyLocal, sizeof(srvKeyLocal), cloudApiKey);
   s1 = layerSurface; s2 = layerMiddle; s3 = layerBottom;
   vPH = valPH; vTDS = valTDS; vNTU = valNTU; vTemp = valTemp;
   vAmp = valAmp; vBat = valVolt3S; vRoll = valRoll; vPitch = valPitch;
@@ -1546,6 +1600,10 @@ void updateSim4GDualLink() {
   static int      simActiveTxPin = SIM_TX2_PIN;
 
   static bool   currentGsIsBlackbox = false;
+  static bool   currentGsIsCloudPost = false;
+  static unsigned long lastSimCloudPostMs = 0;
+  static bool   simHttpDataDownloadSeen = false;
+  static char   simCloudJsonBuf[1536] = "";
   static char   bbQueryBuf[180]     = "";
   static size_t bbPendingNextOffset = 0;
   static bool   bbCommitPending     = false;
@@ -1567,6 +1625,11 @@ void updateSim4GDualLink() {
           simGsState  = SIM_GS_IDLE;
           simSmsState = SMS_IDLE;
           bbCommitPending = false;
+          currentGsIsCloudPost = false;
+          simHttpDataDownloadSeen = false;
+        }
+        if (simGsState == SIM_GS_HTTPDATA_BODY && strstr(simRxLine, "DOWNLOAD") != nullptr) {
+          simHttpDataDownloadSeen = true;
         }
         if (strstr(simRxLine, "OK") != nullptr || strstr(simRxLine, "+CSQ:") != nullptr ||
             strstr(simRxLine, "RDY") != nullptr || strstr(simRxLine, "+CPIN") != nullptr ||
@@ -1583,31 +1646,49 @@ void updateSim4GDualLink() {
         if (simGsState == SIM_GS_WAIT_RESPONSE && strncmp(simRxLine, "+HTTPACTION:", 12) == 0) {
           int method = 0, status = 0, dataLen = 0;
           if (sscanf(simRxLine + 12, "%d,%d,%d", &method, &status, &dataLen) >= 2) {
-            simLastHttpCode = status;
-            simLastDataLen  = dataLen;
-            if (status == 200) {
-              if (dataLen > 0) {
-                simGsState    = SIM_GS_HTTPREAD;
-                simGsStepTick = now;
-              } else {
-                simGsSuccessCnt++;
+            if (currentGsIsCloudPost) {
+              portENTER_CRITICAL(&dataMux);
+              usvSrvLastHttp = status;
+              if (status >= 200 && status < 300) usvSrvPushOkCnt++;
+              else usvSrvPushFailCnt++;
+              portEXIT_CRITICAL(&dataMux);
+              if (status >= 200 && status < 300) {
                 last4gCloudOkMs = now;
-                if (bbCommitPending) {
-                  commitBlackboxPop(bbPendingNextOffset);
-                  bbCommitPending = false;
+                Serial.printf("[SIM4G-CLOUD] POST OK (HTTP %d, Tong: #%lu)\n",
+                              status, (unsigned long)usvSrvPushOkCnt);
+              } else {
+                Serial.printf("[SIM4G-CLOUD] POST ERR (HTTP %d, Loi: #%lu)\n",
+                              status, (unsigned long)usvSrvPushFailCnt);
+              }
+              simGsState    = SIM_GS_HTTPTERM;
+              simGsStepTick = now;
+            } else {
+              simLastHttpCode = status;
+              simLastDataLen  = dataLen;
+              if (status == 200) {
+                if (dataLen > 0) {
+                  simGsState    = SIM_GS_HTTPREAD;
+                  simGsStepTick = now;
+                } else {
+                  simGsSuccessCnt++;
+                  last4gCloudOkMs = now;
+                  if (bbCommitPending) {
+                    commitBlackboxPop(bbPendingNextOffset);
+                    bbCommitPending = false;
+                  }
+                  Serial.printf("[SIM4G-GSHEET] Day du lieu len Google Sheets THANH CONG (HTTP %d, Tong: #%lu)!\n",
+                                status, (unsigned long)simGsSuccessCnt);
+                  simGsState    = SIM_GS_HTTPTERM;
+                  simGsStepTick = now;
                 }
-                Serial.printf("[SIM4G-GSHEET] Day du lieu len Google Sheets THANH CONG (HTTP %d, Tong: #%lu)!\n",
-                              status, (unsigned long)simGsSuccessCnt);
+              } else {
+                simGsFailCnt++;
+                bbCommitPending = false;
+                Serial.printf("[SIM4G-GSHEET] Day that bai (HTTP %d, Loi: #%lu). Kiem tra SSL/REDIR/APN/URL.\n",
+                              status, (unsigned long)simGsFailCnt);
                 simGsState    = SIM_GS_HTTPTERM;
                 simGsStepTick = now;
               }
-            } else {
-              simGsFailCnt++;
-              bbCommitPending = false;
-              Serial.printf("[SIM4G-GSHEET] Day that bai (HTTP %d, Loi: #%lu). Kiem tra SSL/REDIR/APN/URL.\n",
-                            status, (unsigned long)simGsFailCnt);
-              simGsState    = SIM_GS_HTTPTERM;
-              simGsStepTick = now;
             }
           }
         } else if (simGsState == SIM_GS_WAIT_READ) {
@@ -1651,6 +1732,28 @@ void updateSim4GDualLink() {
             reqSaveNvsUrl = true;
             portEXIT_CRITICAL(&dataMux);
             Serial.printf("[USV-CFG] Da luu Google Script URL moi: %s\n", newUrl);
+          }
+        } else if (strncmp(usbRxLine, "CFG:SRV=", 8) == 0) {
+          const char* newUrl = usbRxLine + 8;
+          if (newUrl[0] != '\0' && (!isSafeAtString(newUrl) || !isValidCloudServerUrl(newUrl))) {
+            Serial.println(F("[USV-SEC] Tu choi CFG:SRV khong hop le!"));
+          } else {
+            portENTER_CRITICAL(&dataMux);
+            copyStringSafe(cloudServerUrl, sizeof(cloudServerUrl), newUrl);
+            reqSaveCloudCfg = true;
+            portEXIT_CRITICAL(&dataMux);
+            Serial.printf("[USV-CLOUD] Da luu Cloud Server URL: %s\n", newUrl[0] ? newUrl : "(empty)");
+          }
+        } else if (strncmp(usbRxLine, "CFG:KEY=", 8) == 0) {
+          const char* newKey = usbRxLine + 8;
+          if (newKey[0] != '\0' && !isSafeAtString(newKey)) {
+            Serial.println(F("[USV-SEC] Tu choi CFG:KEY chua ky tu nguy hiem!"));
+          } else {
+            portENTER_CRITICAL(&dataMux);
+            copyStringSafe(cloudApiKey, sizeof(cloudApiKey), newKey[0] ? newKey : DEFAULT_GCS_ADMIN_TOKEN);
+            reqSaveCloudCfg = true;
+            portEXIT_CRITICAL(&dataMux);
+            Serial.println(F("[USV-CLOUD] Da luu Cloud API Key."));
           }
         } else if (strncmp(usbRxLine, "AT:", 3) == 0) {
           Serial.printf("[SIM4G-TX] Gui lenh AT: %s\n", usbRxLine + 3);
@@ -2002,6 +2105,11 @@ void updateSim4GDualLink() {
                              (is4GFallback ? max(6000UL, simActivePushIntervalMs) : simActivePushIntervalMs);
 
   bool urlConfigured = isValidGoogleScriptUrl(urlLocal);
+  bool cloudUrlConfigured = isValidCloudServerUrl(srvUrlLocal);
+  unsigned long wifiCloudOkSnap = lastWifiCloudServerOkMs;
+  bool wifiStaCloudPushing = (WiFi.status() == WL_CONNECTED) && !usvStaJoinedGcs &&
+                             !otaInProgress && !batTier3CutoffActive &&
+                             (wifiCloudOkSnap != 0 && (now - wifiCloudOkSnap < 10000UL));
 
   if (simModemOnline && simNetOpen && simSmsState == SMS_IDLE) {
   static bool bbDrainToggle = false;
@@ -2012,10 +2120,32 @@ void updateSim4GDualLink() {
       pendPrfSnap = pendingGsProfile;
       portEXIT_CRITICAL(&dataMux);
       unsigned long bbMinGap = turboActive ? 1800UL : 2600UL;
-      if (pendPrfSnap || (now - lastSimTx >= gsInterval) ||
-          (urlConfigured && hasBlackboxRecords() && (now - lastSimTx >= bbMinGap))) {
+      bool gsBbDue = (urlConfigured && hasBlackboxRecords() && (now - lastSimTx >= bbMinGap));
+      bool cloudPostDue = cloudUrlConfigured && !wifiStaCloudPushing &&
+                          (lastSimCloudPostMs == 0 || (now - lastSimCloudPostMs >= 4000UL));
+
+      if (!pendPrfSnap && !gsBbDue && cloudPostDue) {
+        static char simRawJsonTmp[1280];
+        bool builtOk = buildUsvCloudIngestJson(simRawJsonTmp, sizeof(simRawJsonTmp));
+        if (builtOk && isFirebaseRtdbUrl(srvUrlLocal)) {
+          builtOk = wrapFirebaseRtdbPayload(simRawJsonTmp, srvKeyLocal, simCloudJsonBuf, sizeof(simCloudJsonBuf));
+        } else if (builtOk) {
+          copyStringSafe(simCloudJsonBuf, sizeof(simCloudJsonBuf), simRawJsonTmp);
+        }
+        if (builtOk) {
+          lastSimCloudPostMs      = now;
+          currentGsIsCloudPost    = true;
+          currentGsIsPrf          = false;
+          currentGsIsBlackbox     = false;
+          bbCommitPending         = false;
+          simHttpDataDownloadSeen = false;
+          simGsState              = SIM_GS_TERM_PREV;
+          simGsStepTick           = now;
+        }
+      } else if (pendPrfSnap || (now - lastSimTx >= gsInterval) || gsBbDue) {
         unsigned long prevSimTx = lastSimTx;
         lastSimTx           = now;
+        currentGsIsCloudPost = false;
         portENTER_CRITICAL(&dataMux);
         currentGsIsPrf      = pendingGsProfile;
         pendingGsProfile    = false;
@@ -2053,13 +2183,17 @@ void updateSim4GDualLink() {
     case SIM_GS_HTTPINIT:
       if (now - simGsStepTick >= 250) {
         Serial2.println("AT+HTTPINIT");
-        simGsState    = SIM_GS_SSL_CFG;
+        if (currentGsIsCloudPost && strncmp(srvUrlLocal, "https://", 8) != 0) {
+          simGsState = SIM_GS_HTTPSSL;
+        } else {
+          simGsState = SIM_GS_SSL_CFG;
+        }
         simGsStepTick = now;
       }
       break;
 
     case SIM_GS_SSL_CFG:
-      // S-04: Cấu hình SSL/TLS 1.2 & bỏ qua xác thực CA cho SIM A7680C khi gọi HTTPS Google Apps Script
+      // S-04: Cấu hình SSL/TLS 1.2 & bỏ qua xác thực CA cho SIM A7680C khi gọi HTTPS
       if (now - simGsStepTick >= 150) {
         Serial2.println("AT+CSSLCFG=\"sslversion\",0,3");
         Serial2.println("AT+CSSLCFG=\"authmode\",0,0");
@@ -2070,8 +2204,9 @@ void updateSim4GDualLink() {
 
     case SIM_GS_HTTPSSL:
       if (now - simGsStepTick >= 150) {
-        Serial2.println("AT+HTTPSSL=1");
-        simGsState    = SIM_GS_HTTPPARA_REDIR;
+        bool useSsl = !currentGsIsCloudPost || (strncmp(srvUrlLocal, "https://", 8) == 0);
+        Serial2.println(useSsl ? "AT+HTTPSSL=1" : "AT+HTTPSSL=0");
+        simGsState    = currentGsIsCloudPost ? SIM_GS_HTTPPARA_URL : SIM_GS_HTTPPARA_REDIR;
         simGsStepTick = now;
       }
       break;
@@ -2087,6 +2222,21 @@ void updateSim4GDualLink() {
 
     case SIM_GS_HTTPPARA_URL:
       if (now - simGsStepTick >= 300) {
+        if (currentGsIsCloudPost) {
+          if (isFirebaseRtdbUrl(srvUrlLocal)) {
+            char rtdbUrl[220];
+            if (buildFirebaseRtdbNodeUrl(srvUrlLocal, "esp32_s3", rtdbUrl, sizeof(rtdbUrl))) {
+              Serial2.printf("AT+HTTPPARA=\"URL\",\"%s\"\r\n", rtdbUrl);
+            } else {
+              Serial2.printf("AT+HTTPPARA=\"URL\",\"%s\"\r\n", srvUrlLocal);
+            }
+          } else {
+            Serial2.printf("AT+HTTPPARA=\"URL\",\"%s\"\r\n", srvUrlLocal);
+          }
+          simGsState    = SIM_GS_HTTPPARA_POST_HDR;
+          simGsStepTick = now;
+          break;
+        }
         char fullUrl[760];
         bool alarmNow = ((vAlerts & (ALERT_MOTOR_JAM | ALERT_HIGH_TILT | ALERT_WATER_QUAL | ALERT_LOW_BATTERY)) != 0) &&
                         (now - lastAlarmPushMs >= GSHEETS_ALARM_COOLDOWN_MS);
@@ -2140,9 +2290,47 @@ void updateSim4GDualLink() {
       }
       break;
 
+    case SIM_GS_HTTPPARA_POST_HDR:
+      if (now - simGsStepTick >= 150) {
+        Serial2.println("AT+HTTPPARA=\"CONTENT\",\"application/json\"");
+        if (isFirebaseRtdbUrl(srvUrlLocal)) {
+          Serial2.println("AT+HTTPPARA=\"USERDATA\",\"X-HTTP-Method-Override: PUT\"");
+        } else if (srvKeyLocal[0] != '\0' && isSafeAtString(srvKeyLocal)) {
+          Serial2.printf("AT+HTTPPARA=\"USERDATA\",\"X-USV-Key: %s\"\r\n", srvKeyLocal);
+        }
+        simGsState    = SIM_GS_HTTPDATA_CMD;
+        simGsStepTick = now;
+      }
+      break;
+
+    case SIM_GS_HTTPDATA_CMD:
+      if (now - simGsStepTick >= 250) {
+        simHttpDataDownloadSeen = false;
+        Serial2.printf("AT+HTTPDATA=%u,5000\r\n", (unsigned int)strlen(simCloudJsonBuf));
+        simGsState    = SIM_GS_HTTPDATA_BODY;
+        simGsStepTick = now;
+      }
+      break;
+
+    case SIM_GS_HTTPDATA_BODY:
+      if (simHttpDataDownloadSeen) {
+        Serial2.print(simCloudJsonBuf);
+        simHttpDataDownloadSeen = false;
+        simGsState    = SIM_GS_HTTPACTION;
+        simGsStepTick = now;
+      } else if (now - simGsStepTick >= 2000) {
+        portENTER_CRITICAL(&dataMux);
+        usvSrvLastHttp = -2;
+        usvSrvPushFailCnt++;
+        portEXIT_CRITICAL(&dataMux);
+        simGsState    = SIM_GS_HTTPTERM;
+        simGsStepTick = now;
+      }
+      break;
+
     case SIM_GS_HTTPACTION:
       if (now - simGsStepTick >= 350) {
-        Serial2.println("AT+HTTPACTION=0");
+        Serial2.println(currentGsIsCloudPost ? "AT+HTTPACTION=1" : "AT+HTTPACTION=0");
         simGsState    = SIM_GS_WAIT_RESPONSE;
         simGsStepTick = now;
       }
@@ -2150,8 +2338,15 @@ void updateSim4GDualLink() {
 
     case SIM_GS_WAIT_RESPONSE:
       if (now - simGsStepTick >= SIM_HTTP_TIMEOUT_MS) {
-        simGsFailCnt++;
-        bbCommitPending = false;
+        if (currentGsIsCloudPost) {
+          portENTER_CRITICAL(&dataMux);
+          usvSrvLastHttp = -1;
+          usvSrvPushFailCnt++;
+          portEXIT_CRITICAL(&dataMux);
+        } else {
+          simGsFailCnt++;
+          bbCommitPending = false;
+        }
         simGsState    = SIM_GS_HTTPTERM;
         simGsStepTick = now;
       }
@@ -2178,11 +2373,13 @@ void updateSim4GDualLink() {
     case SIM_GS_HTTPTERM:
       if (now - simGsStepTick >= 200) {
         Serial2.println("AT+HTTPTERM");
+        currentGsIsCloudPost = false;
         simGsState = SIM_GS_IDLE;
       }
       break;
   }
   } else {
+    currentGsIsCloudPost = false;
     simGsState = SIM_GS_IDLE;
   }
 
@@ -2850,13 +3047,23 @@ void setupUsvWebRoutes() {
     chemJsonEscapeInto(reasonEsc, sizeof(reasonEsc), usvLastHandoverReason);
     float slopePctSnap = phElectrodeSlopePct;
     float thermMaxSnap = thermalMaxC;
-    char json[2688];
+    bool srvUrlSetSnap = false;
+    unsigned long srvOkSnap = 0, srvFailSnap = 0;
+    int srvHttpSnap = 0;
+    portENTER_CRITICAL(&dataMux);
+    srvUrlSetSnap = isValidCloudServerUrl(cloudServerUrl);
+    srvOkSnap     = usvSrvPushOkCnt;
+    srvFailSnap   = usvSrvPushFailCnt;
+    srvHttpSnap   = usvSrvLastHttp;
+    portEXIT_CRITICAL(&dataMux);
+    char json[2816];
     snprintf(
       json, sizeof(json),
       "{\"ok\":true,\"active_link\":\"%s\",\"trilink_mode\":%u,\"handover_cnt\":%lu,\"last_handover\":\"%s\","
       "\"wifi_rx\":%lu,\"wifi_tx\":%lu,\"wifi_rssi\":%d,\"sta_ssid\":\"%s\",\"sta_ip\":\"%s\",\"ap_ip\":\"%s\","
       "\"lora_prof\":%u,\"lora_tx_ok\":%lu,\"lora_crc_err\":%lu,\"rf_auth_fail\":%lu,"
       "\"sim4g_online\":%s,\"sim4g_net\":%s,\"sim4g_turbo\":%s,\"sim4g_ok\":%lu,\"sim4g_fail\":%lu,\"sim4g_http\":%d,"
+      "\"srv_url_set\":%s,\"srv_ok\":%lu,\"srv_fail\":%lu,\"srv_http\":%d,"
       "\"hw_mask\":%u,\"i2c_mask\":%u,\"adc_mv\":[%u,%u,%u,%u,%u],\"adc_fault\":%u,\"ads1115\":%d,"
       "\"ads_mv\":[%.1f,%.1f,%.1f,%.1f],\"ads_span_mv\":[%.1f,%.1f,%.1f,%.1f],\"ads_mask\":%u,"
       "\"ph_slope_acid\":%.4f,\"ph_slope_alk\":%.4f,\"ph_drift_mv\":%.1f,\"ph_drift_warn\":%s,\"rtca_anom\":%d,"
@@ -2875,6 +3082,7 @@ void setupUsvWebRoutes() {
       (unsigned int)currentLoraProfile, (unsigned long)loraTxOkCnt, (unsigned long)loraHwCrcErrCnt, (unsigned long)rfAuthFailCount,
       simModemOnline ? "true" : "false", simNetOpen ? "true" : "false", sim4gTurboEnabled ? "true" : "false",
       (unsigned long)simGsSuccessCnt, (unsigned long)simGsFailCnt, simLastHttpCode,
+      srvUrlSetSnap ? "true" : "false", srvOkSnap, srvFailSnap, srvHttpSnap,
       (unsigned int)hwM, (unsigned int)usvI2cFoundMask,
       (unsigned int)diagPH.mv, (unsigned int)diagTDS.mv, (unsigned int)diagNTU.mv, (unsigned int)diagACS.mv, (unsigned int)diagBAT.mv,
       (unsigned int)adfM, hasADS1115 ? 1 : 0,
@@ -2895,7 +3103,7 @@ void setupUsvWebRoutes() {
   });
 
   usvWebServer.on("/api/thermal", HTTP_GET, []() {
-    float tMin = 0.0f, tMax = 0.0f, tAvg = 0.0f;
+    float tMin = 0.0f, tMax = 0.0f, tAvg = 0.0f, tObj = 0.0f, tAmb = 0.0f, tDt = 0.0f;
     uint8_t hpPct = 0, kind = 0;
     bool hasT = false;
     float gridSnap[64] = {0};
@@ -2905,17 +3113,21 @@ void setupUsvWebRoutes() {
     tMin  = thermalMinC;
     tMax  = thermalMaxC;
     tAvg  = thermalAvgC;
+    tObj  = thermalObjC;
+    tAmb  = thermalAmbC;
+    tDt   = thermalDeltaWaterC;
     hpPct = thermalHotspotPct;
     memcpy(gridSnap, thermalGrid8x8, sizeof(gridSnap));
     portEXIT_CRITICAL(&dataMux);
 
-    const char* sName = (kind == 1) ? "AMG8833" : ((kind == 2) ? "MLX90640" : "NONE");
-    char json[896];
+    const char* sName = (kind == 1) ? "AMG8833" : ((kind == 2) ? "MLX90640" : ((kind == 3) ? "MLX90614" : "NONE"));
+    int fovDeg = (kind == 3) ? 35 : ((kind == 1) ? 60 : ((kind == 2) ? 55 : 0));
+    char json[1024];
     int pos = snprintf(
       json, sizeof(json),
       "{\"ok\":true,\"has_thermal\":%s,\"sensor\":\"%s\",\"rows\":8,\"cols\":8,"
-      "\"min_c\":%.2f,\"max_c\":%.2f,\"avg_c\":%.2f,\"hotspot_pct\":%u,\"grid\":[",
-      hasT ? "true" : "false", sName, tMin, tMax, tAvg, (unsigned int)hpPct
+      "\"min_c\":%.2f,\"max_c\":%.2f,\"avg_c\":%.2f,\"obj_c\":%.2f,\"amb_c\":%.2f,\"delta_water_c\":%.2f,\"fov_deg\":%d,\"hotspot_pct\":%u,\"grid\":[",
+      hasT ? "true" : "false", sName, tMin, tMax, tAvg, tObj, tAmb, tDt, fovDeg, (unsigned int)hpPct
     );
     if (pos < 0) pos = 0;
     else if ((size_t)pos >= sizeof(json)) pos = (int)sizeof(json) - 1;
@@ -3105,23 +3317,114 @@ void setupUsvWebRoutes() {
     }
     String newSsid = usvWebServer.arg("ssid");
     String newPass = usvWebServer.arg("pass");
-    if (newSsid.length() == 0 && usvWebServer.hasArg("plain")) {
+    String srvUrlStr = usvWebServer.arg("srv_url");
+    String srvKeyStr = usvWebServer.arg("srv_key");
+    bool hasSrvUrl = usvWebServer.hasArg("srv_url");
+    bool hasSrvKey = usvWebServer.hasArg("srv_key");
+    if (usvWebServer.hasArg("plain")) {
       String rawBody = usvWebServer.arg("plain");
-      extractJsonField(rawBody, "ssid", newSsid);
-      extractJsonField(rawBody, "pass", newPass);
+      if (newSsid.length() == 0) {
+        extractJsonField(rawBody, "ssid", newSsid);
+        extractJsonField(rawBody, "pass", newPass);
+      }
+      if (!hasSrvUrl) hasSrvUrl = extractJsonField(rawBody, "srv_url", srvUrlStr);
+      if (!hasSrvKey) hasSrvKey = extractJsonField(rawBody, "srv_key", srvKeyStr);
     }
     newSsid.trim();
     if (newSsid.length() == 0) {
       usvWebServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Thieu ten Wi-Fi (ssid)\"}");
       return;
     }
+    if (hasSrvUrl) {
+      srvUrlStr.trim();
+      if (srvUrlStr.length() > 0 && (!isSafeAtString(srvUrlStr.c_str()) || !isValidCloudServerUrl(srvUrlStr.c_str()))) {
+        usvWebServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Invalid srv_url\"}");
+        return;
+      }
+    }
+    if (hasSrvKey) {
+      srvKeyStr.trim();
+      if (srvKeyStr.length() > 0 && !isSafeAtString(srvKeyStr.c_str())) {
+        usvWebServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Invalid srv_key\"}");
+        return;
+      }
+    }
     copyStringSafe(usvStaSsid, sizeof(usvStaSsid), newSsid.c_str());
     copyStringSafe(usvStaPass, sizeof(usvStaPass), newPass.c_str());
     nvsPrefs.putString("sta_ssid", usvStaSsid);
     nvsPrefs.putString("sta_pass", usvStaPass);
+    if (hasSrvUrl || hasSrvKey) {
+      portENTER_CRITICAL(&dataMux);
+      if (hasSrvUrl) copyStringSafe(cloudServerUrl, sizeof(cloudServerUrl), srvUrlStr.c_str());
+      if (hasSrvKey) copyStringSafe(cloudApiKey, sizeof(cloudApiKey),
+                                    srvKeyStr.length() > 0 ? srvKeyStr.c_str() : DEFAULT_GCS_ADMIN_TOKEN);
+      reqSaveCloudCfg = true;
+      portEXIT_CRITICAL(&dataMux);
+    }
     applyUsvStaCredentialsSafe(usvStaSsid, usvStaPass);
     Serial.printf("[USV-OTA] Da luu NVS Wi-Fi STA='%s' va ket noi lai!\n", usvStaSsid);
     usvWebServer.send(200, "application/json", "{\"ok\":true,\"msg\":\"Da luu Wi-Fi va dang ket noi lai...\"}");
+  });
+
+  usvWebServer.on("/api/cloud_config", HTTP_POST, []() {
+    if (!isUsvOtaAuthenticated()) {
+      usvWebServer.send(401, "application/json", "{\"ok\":false,\"err\":\"Unauthorized: Sai ma token OTA\"}");
+      return;
+    }
+    String srvUrlStr = usvWebServer.arg("srv_url");
+    String srvKeyStr = usvWebServer.arg("srv_key");
+    String gsUrlStr  = usvWebServer.arg("gs_url");
+    bool hasSrvUrl = usvWebServer.hasArg("srv_url");
+    bool hasSrvKey = usvWebServer.hasArg("srv_key");
+    bool hasGsUrl  = usvWebServer.hasArg("gs_url");
+    if (usvWebServer.hasArg("plain")) {
+      const String& rawBody = usvWebServer.arg("plain");
+      if (!hasSrvUrl) hasSrvUrl = extractJsonField(rawBody, "srv_url", srvUrlStr);
+      if (!hasSrvKey) hasSrvKey = extractJsonField(rawBody, "srv_key", srvKeyStr);
+      if (!hasGsUrl)  hasGsUrl  = extractJsonField(rawBody, "gs_url",  gsUrlStr);
+    }
+    if (!hasSrvUrl && !hasSrvKey && !hasGsUrl) {
+      usvWebServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Missing srv_url, srv_key, or gs_url\"}");
+      return;
+    }
+    if (hasSrvUrl) {
+      srvUrlStr.trim();
+      if (srvUrlStr.length() > 0 && (!isSafeAtString(srvUrlStr.c_str()) || !isValidCloudServerUrl(srvUrlStr.c_str()))) {
+        usvWebServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Invalid srv_url\"}");
+        return;
+      }
+    }
+    if (hasSrvKey) {
+      srvKeyStr.trim();
+      if (srvKeyStr.length() > 0 && !isSafeAtString(srvKeyStr.c_str())) {
+        usvWebServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Invalid srv_key\"}");
+        return;
+      }
+    }
+    if (hasGsUrl) {
+      gsUrlStr.trim();
+      if (gsUrlStr.length() > 0 && (!isSafeAtString(gsUrlStr.c_str()) || !isValidGoogleScriptUrl(gsUrlStr.c_str()))) {
+        usvWebServer.send(400, "application/json", "{\"ok\":false,\"err\":\"Invalid gs_url\"}");
+        return;
+      }
+    }
+    bool srvSetSnap = false, gsSetSnap = false;
+    portENTER_CRITICAL(&dataMux);
+    if (hasSrvUrl) copyStringSafe(cloudServerUrl, sizeof(cloudServerUrl), srvUrlStr.c_str());
+    if (hasSrvKey) copyStringSafe(cloudApiKey, sizeof(cloudApiKey),
+                                  srvKeyStr.length() > 0 ? srvKeyStr.c_str() : DEFAULT_GCS_ADMIN_TOKEN);
+    if (hasSrvUrl || hasSrvKey) reqSaveCloudCfg = true;
+    if (hasGsUrl) {
+      copyStringSafe(googleScriptUrl, sizeof(googleScriptUrl), gsUrlStr.c_str());
+      reqSaveNvsUrl = true;
+    }
+    srvSetSnap = isValidCloudServerUrl(cloudServerUrl);
+    gsSetSnap  = isValidGoogleScriptUrl(googleScriptUrl);
+    portEXIT_CRITICAL(&dataMux);
+    char resp[128];
+    snprintf(resp, sizeof(resp), "{\"ok\":true,\"srv_url_set\":%s,\"gs_url_set\":%s}",
+             srvSetSnap ? "true" : "false", gsSetSnap ? "true" : "false");
+    usvWebServer.send(200, "application/json", resp);
   });
 
   usvWebServer.on("/update", HTTP_POST,
@@ -3772,6 +4075,110 @@ static const char USV_ROOT_CA_PEM[] PROGMEM =
 "-----END CERTIFICATE-----\n";
 
 static TaskHandle_t usvWifiCloudTaskHandle = nullptr;
+static bool buildUsvCloudIngestJson(char* outBuf, size_t maxLen) {
+  if (!outBuf || maxLen < 64) return false;
+  auto sf = [](float v) -> float { return isfinite(v) ? v : 0.0f; };
+  auto sd = [](double v) -> double { return isfinite(v) ? v : 0.0; };
+
+  float vPH, vDO, vTDS, vNTU, vTemp, vAmp, vBat, vRoll, vPitch, vHdg;
+  float vSolV, vSolW, vBstV, vSpd, vDep, vDistF, vDistL, vDistR;
+  float vSonarF, vLidarCm, vHcsr04, vAirT, vAirH;
+  float vThermObj, vThermAmb, vThermMax, vThermDelta, vS3Temp, vSnr;
+  double vLat, vLng;
+  int vWQI, vRssi;
+  uint8_t vSats, vAlerts, vLinkTier, vThermKind, vForcedCells;
+  uint16_t vHw, vBFlags;
+  bool vDhtOk, vAdsOk, vBatValid;
+  uint32_t seqSnap;
+
+  portENTER_CRITICAL(&dataMux);
+  vLinkTier    = (uint8_t)usvActiveLinkTier;
+  seqSnap      = usvTxSeq;
+  vPH          = valPH;
+  vDO          = valDO;
+  vTDS         = valTDS;
+  vNTU         = valNTU;
+  vTemp        = valTemp;
+  vWQI         = valWQI;
+  vBat         = valVolt3S;
+  vBatValid    = batValid;
+  vForcedCells = forcedBatteryCells;
+  vAmp         = (valSignedAmp != 0.0f) ? valSignedAmp : valAmp;
+  vSolV        = valSolarVolt;
+  vSolW        = valSolarWatt;
+  vBstV        = valBoostVolt;
+  vLat         = gpsLat;
+  vLng         = gpsLng;
+  vHdg         = valHeading;
+  vRoll        = valRoll;
+  vPitch       = valPitch;
+  vSats        = gpsSats;
+  vSpd         = gpsSpeedKmph;
+  vDep         = winchDepthM;
+  vDistF       = distFrontValid ? valDistFrontCm : (distValid ? valDistCm : 0.0f);
+  vDistL       = distLeftValid  ? valDistLeftCm  : 0.0f;
+  vDistR       = distRightValid ? valDistRightCm : 0.0f;
+  vSonarF      = sonarFrontRawValid ? valSonarFrontCm : 0.0f;
+  vLidarCm     = valLidarFrontCm;
+  vHcsr04      = hcsr04Valid ? valHcsr04Cm : 0.0f;
+  vDhtOk       = dht11Valid;
+  vAirT        = vDhtOk ? valAirTemp : 0.0f;
+  vAirH        = vDhtOk ? valAirHum  : 0.0f;
+  vThermObj    = thermalObjC;
+  vThermAmb    = thermalAmbC;
+  vThermMax    = thermalMaxC;
+  vThermDelta  = thermalDeltaWaterC;
+  vThermKind   = thermalSensorKind;
+  vAdsOk       = hasADS1115;
+  vHw          = hwHealthMask;
+  vAlerts      = systemAlertFlags;
+  vS3Temp      = valS3ChipTemp;
+  vRssi        = pendingPongRssi;
+  vSnr         = pendingPongSnr;
+  vBFlags      = (wifiOtaActive ? USV_BFLAG_WIFI_OTA_ON : 0U) |
+                 (obstacleAvoidEnabled ? USV_BFLAG_OBS_AVOID : 0U) |
+                 (solarEcoMode ? USV_BFLAG_SOLAR_ECO : 0U) |
+                 (leakAlertActive ? USV_BFLAG_LEAK_ALERT : 0U) |
+                 (camCutoffActive ? USV_BFLAG_CAM_CUTOFF : 0U) |
+                 (gridMissionActive ? USV_BFLAG_GRID_ACTIVE : 0U) |
+                 (hasBlackboxRecords() ? USV_BFLAG_BLACKBOX_PENDING : 0U) |
+                 (hasADS1115 ? USV_BFLAG_ADS1115_ACTIVE : 0U) |
+                 ((uint16_t)constrain(abs(curMotor), 0, 255) << 8);
+  portEXIT_CRITICAL(&dataMux);
+
+  float lidarHz = sf(getYds2mdScanHz());
+  float chipT   = sf((isfinite(vS3Temp) && vS3Temp > 1.0f) ? vS3Temp : temperatureRead());
+  int batPct    = (vBatValid && isfinite(vBat) && vBat > 1.0f)
+                    ? calcBattery3SPercent(vBat, vForcedCells)
+                    : 0;
+  int rssiOut   = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : (vRssi != 0 ? vRssi : -100);
+  const char* thermName = (vThermKind == 1) ? "AMG8833"
+                        : ((vThermKind == 2) ? "MLX90640"
+                        : ((vThermKind == 3) ? "MLX90614" : "NONE"));
+
+  int n = snprintf(
+    outBuf, maxLen,
+    "{\"device_id\":\"USV-S3-01\",\"node_role\":\"buoy_s3\",\"link_tier\":\"%s\",\"seq\":%lu,"
+    "\"ph\":%.2f,\"do\":%.2f,\"tds\":%.0f,\"ntu\":%.1f,\"temp\":%.2f,\"wqi\":%d,"
+    "\"bat\":%.2f,\"batpct\":%d,\"amp\":%.2f,\"solv\":%.2f,\"solw\":%.1f,\"bstv\":%.2f,"
+    "\"lat\":%.6f,\"lng\":%.6f,\"hdg\":%.1f,\"roll\":%.1f,\"pitch\":%.1f,\"sats\":%u,\"spd\":%.2f,\"dep\":%.2f,"
+    "\"dist_f\":%.1f,\"dist_l\":%.1f,\"dist_r\":%.1f,\"sonar_f_cm\":%.1f,\"lidar_cm\":%.1f,\"lidar_hz\":%.1f,\"hcsr04_cm\":%.1f,"
+    "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dht_ok\":%s,"
+    "\"has_thermal\":%s,\"thermal_obj_c\":%.2f,\"thermal_amb_c\":%.2f,\"thermal_max_c\":%.2f,\"thermal_delta_water_c\":%.2f,\"thermal_sensor\":\"%s\","
+    "\"ads1115\":%d,\"hwm\":%u,\"alr\":%u,\"s3_bflags\":%u,\"s3_temp\":%.1f,\"s3_heap\":%lu,\"rssi\":%d,\"snr\":%.1f,\"fw\":\"%s\"}",
+    getActiveLinkTierName(vLinkTier), (unsigned long)seqSnap,
+    sf(vPH), sf(vDO), sf(vTDS), sf(vNTU), sf(vTemp), vWQI,
+    sf(vBat), batPct, sf(vAmp), sf(vSolV), sf(vSolW), sf(vBstV),
+    sd(vLat), sd(vLng), sf(vHdg), sf(vRoll), sf(vPitch), (unsigned int)vSats, sf(vSpd), sf(vDep),
+    sf(vDistF), sf(vDistL), sf(vDistR), sf(vSonarF), sf(vLidarCm), lidarHz, sf(vHcsr04),
+    sf(vAirT), sf(vAirH), vDhtOk ? "true" : "false",
+    (vThermKind > 0) ? "true" : "false", sf(vThermObj), sf(vThermAmb), sf(vThermMax), sf(vThermDelta), thermName,
+    vAdsOk ? 1 : 0, (unsigned int)vHw, (unsigned int)vAlerts, (unsigned int)vBFlags,
+    chipT, (unsigned long)ESP.getFreeHeap(), rssiOut, sf(vSnr), FW_VERSION
+  );
+  return (n > 0 && (size_t)n < maxLen);
+}
+
 static bool buildUsvWifiCloudUrl(char* outBuf, size_t maxLen) {
   char baseUrl[180];
   float vPH, vDO, vTDS, vNTU, vTemp, vAmp, vBat, vRoll, vPitch, vHdg;
@@ -3829,12 +4236,27 @@ static bool buildUsvWifiCloudUrl(char* outBuf, size_t maxLen) {
 static void taskUsvWifiCloud(void* pvParam) {
   (void)pvParam;
   unsigned long lastPushMs = 0;
+  unsigned long lastCloudPostMs = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     if (otaInProgress || batTier3CutoffActive || usvWifiTransitionPaused) continue;
     unsigned long now = millis();
-    if (lastPushMs != 0 && (now - lastPushMs < 10000UL)) continue;
-    if (ESP.getMaxAllocHeap() < 40000) continue;
+
+    char srvUrlLocal[180], srvKeyLocal[64];
+    portENTER_CRITICAL(&dataMux);
+    copyStringSafe(srvUrlLocal, sizeof(srvUrlLocal), cloudServerUrl);
+    copyStringSafe(srvKeyLocal, sizeof(srvKeyLocal), cloudApiKey);
+    portEXIT_CRITICAL(&dataMux);
+
+    bool srvValid = isValidCloudServerUrl(srvUrlLocal);
+    bool srvIsHttps = srvValid && (strncmp(srvUrlLocal, "https://", 8) == 0);
+    bool dueCloudPost = srvValid &&
+                        (lastCloudPostMs == 0 || (now - lastCloudPostMs >= 3000UL)) &&
+                        (ESP.getMaxAllocHeap() >= (srvIsHttps ? 40000U : 20000U));
+    bool dueGsheet = !dueCloudPost &&
+                     (lastPushMs == 0 || (now - lastPushMs >= 10000UL)) &&
+                     (ESP.getMaxAllocHeap() >= 40000U);
+    if (!dueCloudPost && !dueGsheet) continue;
 
     bool took = lockUsvWifiCtrl(false, pdMS_TO_TICKS(150));
     if (!took) continue;
@@ -3845,6 +4267,88 @@ static void taskUsvWifiCloud(void* pvParam) {
     }
     unlockUsvWifiCtrl(took, false);
     if (!canPush) continue;
+
+    if (dueCloudPost) {
+      static char jsonBuf[1280];
+      static char rtdbBuf[1536];
+      static char targetUrl[220];
+      bool srvIsRtdb = isFirebaseRtdbUrl(srvUrlLocal);
+      if (!buildUsvCloudIngestJson(jsonBuf, sizeof(jsonBuf))) {
+        bool tookClr = lockUsvWifiCtrl(false, pdMS_TO_TICKS(100));
+        usvWifiCloudBusy = false;
+        unlockUsvWifiCtrl(tookClr, false);
+        continue;
+      }
+      const char* sendBody = jsonBuf;
+      const char* sendUrl  = srvUrlLocal;
+      if (srvIsRtdb) {
+        if (!buildFirebaseRtdbNodeUrl(srvUrlLocal, "esp32_s3", targetUrl, sizeof(targetUrl)) ||
+            !wrapFirebaseRtdbPayload(jsonBuf, srvKeyLocal, rtdbBuf, sizeof(rtdbBuf))) {
+          bool tookClr = lockUsvWifiCtrl(false, pdMS_TO_TICKS(100));
+          usvWifiCloudBusy = false;
+          unlockUsvWifiCtrl(tookClr, false);
+          continue;
+        }
+        sendBody = rtdbBuf;
+        sendUrl  = targetUrl;
+      }
+      lastCloudPostMs = now;
+
+      HTTPClient http;
+      http.setReuse(false);
+      http.setTimeout(3500);
+      http.setConnectTimeout(2500);
+      int httpCode = -1;
+      bool ok = false;
+      if (!usvWifiTransitionPaused) {
+        if (srvIsHttps) {
+          WiFiClientSecure secClient;
+          secClient.setCACert(USV_ROOT_CA_PEM);
+          secClient.setHandshakeTimeout(5);
+          secClient.setTimeout(4000);
+          if (http.begin(secClient, sendUrl)) {
+            http.addHeader("Content-Type", "application/json");
+            if (!srvIsRtdb && srvKeyLocal[0] != '\0') http.addHeader("X-USV-Key", srvKeyLocal);
+            httpCode = srvIsRtdb ? http.PUT((uint8_t*)sendBody, strlen(sendBody)) : http.POST((uint8_t*)sendBody, strlen(sendBody));
+            ok = (httpCode >= 200 && httpCode < 300);
+            http.end();
+          }
+        } else {
+          WiFiClient plainClient;
+          plainClient.setTimeout(4000);
+          if (http.begin(plainClient, sendUrl)) {
+            http.addHeader("Content-Type", "application/json");
+            if (!srvIsRtdb && srvKeyLocal[0] != '\0') http.addHeader("X-USV-Key", srvKeyLocal);
+            httpCode = srvIsRtdb ? http.PUT((uint8_t*)sendBody, strlen(sendBody)) : http.POST((uint8_t*)sendBody, strlen(sendBody));
+            ok = (httpCode >= 200 && httpCode < 300);
+            http.end();
+          }
+        }
+      }
+
+      portENTER_CRITICAL(&dataMux);
+      usvSrvLastHttp = httpCode;
+      if (ok) {
+        usvSrvPushOkCnt++;
+        lastWifiCloudServerOkMs = millis();
+      } else {
+        usvSrvPushFailCnt++;
+      }
+      portEXIT_CRITICAL(&dataMux);
+
+      bool tookEnd = lockUsvWifiCtrl(false, pdMS_TO_TICKS(150));
+      usvWifiCloudBusy = false;
+      int rssiNow = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -100;
+      unlockUsvWifiCtrl(tookEnd, false);
+
+      if (ok) {
+        Serial.printf("[USV-WIFI-SRV] POST OK (HTTP %d, Tong=%lu, RSSI=%d)\n",
+                      httpCode, (unsigned long)usvSrvPushOkCnt, rssiNow);
+      } else {
+        Serial.printf("[USV-WIFI-SRV] POST ERR (HTTP %d)\n", httpCode);
+      }
+      continue;
+    }
 
     static char url[960];
     if (!buildUsvWifiCloudUrl(url, sizeof(url))) {

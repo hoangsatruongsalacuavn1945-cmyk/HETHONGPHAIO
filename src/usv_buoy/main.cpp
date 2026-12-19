@@ -1,4 +1,5 @@
 #include "config_pins.h"
+#include <driver/gpio.h>
 
 void sensorAndCloudTaskCore0(void* pvParameters) {
   (void)pvParameters;
@@ -25,6 +26,21 @@ void sensorAndCloudTaskCore0(void* pvParameters) {
 // 10. SETUP & VÒNG LẶP THỜI GIAN THỰC CORE 1 (LORA RF, MOTOR PID & WINCH FSM)
 // =========================================================================
 void setup() {
+  // Nhả trạng thái giữ mức từ Deep Sleep trước khi cấu hình chân công suất
+  gpio_deep_sleep_hold_dis();
+  gpio_hold_dis((gpio_num_t)PIN_CO2_TRIGGER);
+  gpio_hold_dis((gpio_num_t)PIN_SIREN_BUZZER);
+  gpio_hold_dis((gpio_num_t)PIN_MOTOR_PWM);
+  gpio_hold_dis((gpio_num_t)PIN_MOTOR_IN1);
+  gpio_hold_dis((gpio_num_t)PIN_MOTOR_IN2);
+#if USE_DUAL_MOTOR_L298N
+  gpio_hold_dis((gpio_num_t)PIN_MOTOR_R_PWM);
+  gpio_hold_dis((gpio_num_t)PIN_MOTOR_R_IN3);
+  gpio_hold_dis((gpio_num_t)PIN_MOTOR_R_IN4);
+#endif
+  if (PIN_CLEAN_PUMP >= 0)  gpio_hold_dis((gpio_num_t)PIN_CLEAN_PUMP);
+  if (PIN_SAMPLE_PUMP >= 0) gpio_hold_dis((gpio_num_t)PIN_SAMPLE_PUMP);
+
   // H-05: Ép tất cả chân công suất & chân strapping (GPIO 45/46/40/41/42) xuống LOW ngay lập tức tại dòng 1 của setup()
   // trước khi khởi tạo bất kỳ ngoại vi nào để chống giật cơ cấu chấp hành / kích nổ nhầm van CO2 khi cấp nguồn!
   pinMode(PIN_CO2_TRIGGER, OUTPUT);
@@ -162,6 +178,16 @@ void setup() {
   if (nvsPrefs.isKey("gs_url")) {
     String savedUrl = nvsPrefs.getString("gs_url", DEFAULT_GOOGLE_SCRIPT_URL);
     copyStringSafe(googleScriptUrl, sizeof(googleScriptUrl), savedUrl.c_str());
+  }
+  if (nvsPrefs.isKey("srv_url")) {
+    String savedSrvUrl = nvsPrefs.getString("srv_url", "");
+    copyStringSafe(cloudServerUrl, sizeof(cloudServerUrl), savedSrvUrl.c_str());
+  }
+  if (nvsPrefs.isKey("srv_key")) {
+    String savedSrvKey = nvsPrefs.getString("srv_key", DEFAULT_GCS_ADMIN_TOKEN);
+    if (savedSrvKey.length() > 0) {
+      copyStringSafe(cloudApiKey, sizeof(cloudApiKey), savedSrvKey.c_str());
+    }
   }
   if (nvsPrefs.isKey("ph_ofs")) {
     float v = nvsPrefs.getFloat("ph_ofs", 0.0f);
@@ -470,6 +496,17 @@ void loop() {
     nvsPrefs.putString("gs_url", googleScriptUrl);
     Serial.printf("[USV-GSHEETS] Da luu Google Script URL vao NVS: %s\n", googleScriptUrl);
   }
+  if (reqSaveCloudCfg) {
+    reqSaveCloudCfg = false;
+    char srvUrlLocal[180], srvKeyLocal[64];
+    portENTER_CRITICAL(&dataMux);
+    copyStringSafe(srvUrlLocal, sizeof(srvUrlLocal), cloudServerUrl);
+    copyStringSafe(srvKeyLocal, sizeof(srvKeyLocal), cloudApiKey);
+    portEXIT_CRITICAL(&dataMux);
+    nvsPrefs.putString("srv_url", srvUrlLocal);
+    nvsPrefs.putString("srv_key", srvKeyLocal);
+    Serial.printf("[USV-CLOUD] Da luu Cloud Server NVS: %s\n", srvUrlLocal[0] ? srvUrlLocal : "(empty)");
+  }
   if (reqSaveNvsWifi) {
     reqSaveNvsWifi = false;
     portENTER_CRITICAL(&dataMux);
@@ -692,6 +729,23 @@ void loop() {
     nvsPrefs.putDouble("home_lng_d", homeGpsLng);
     nvsPrefs.end();
     if (loraReady) LoRa.sleep();
+    if (simModemOnline) {
+      Serial2.println("AT+CPOWD=1");
+      delay(100);
+    }
+    gpio_hold_en((gpio_num_t)PIN_CO2_TRIGGER);
+    gpio_hold_en((gpio_num_t)PIN_SIREN_BUZZER);
+    gpio_hold_en((gpio_num_t)PIN_MOTOR_PWM);
+    gpio_hold_en((gpio_num_t)PIN_MOTOR_IN1);
+    gpio_hold_en((gpio_num_t)PIN_MOTOR_IN2);
+#if USE_DUAL_MOTOR_L298N
+    gpio_hold_en((gpio_num_t)PIN_MOTOR_R_PWM);
+    gpio_hold_en((gpio_num_t)PIN_MOTOR_R_IN3);
+    gpio_hold_en((gpio_num_t)PIN_MOTOR_R_IN4);
+#endif
+    if (PIN_CLEAN_PUMP >= 0)  gpio_hold_en((gpio_num_t)PIN_CLEAN_PUMP);
+    if (PIN_SAMPLE_PUMP >= 0) gpio_hold_en((gpio_num_t)PIN_SAMPLE_PUMP);
+    gpio_deep_sleep_hold_en();
     Serial.flush();
     delay(50);
     esp_deep_sleep(BAT_DEEP_SLEEP_SOLAR_SEC * 1000000ULL);

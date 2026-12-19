@@ -1580,7 +1580,20 @@
         targetRudder = Math.sin(timeSec * 0.7) * 22;
       }
       buoyAnim.rudderDeg += (targetRudder - buoyAnim.rudderDeg) * Math.min(1, dtSec * 7.0);
-      buildBuoyMesh(buoyAnim.depth);
+      const meshMoving = (Math.abs(motL) > 1 || Math.abs(motR) > 1 ||
+        Math.abs(buoyAnim.depth - (buoyAnim._lastMeshDepth ?? -999)) > 0.005 ||
+        Math.abs(buoyAnim.roll - (buoyAnim._lastMeshRoll ?? 0)) > 0.15 ||
+        Math.abs(buoyAnim.pitch - (buoyAnim._lastMeshPitch ?? 0)) > 0.15 ||
+        Math.abs(buoyAnim.rudderDeg - (buoyAnim._lastMeshRud ?? 0)) > 0.25);
+      const buildDue = (buoyAnim._lastMeshBuildMs || 0) === 0 || (meshMoving && (nowMs - buoyAnim._lastMeshBuildMs) >= 125);
+      if (buildDue) {
+        buoyAnim._lastMeshBuildMs = nowMs;
+        buoyAnim._lastMeshDepth = buoyAnim.depth;
+        buoyAnim._lastMeshRoll = buoyAnim.roll;
+        buoyAnim._lastMeshPitch = buoyAnim.pitch;
+        buoyAnim._lastMeshRud = buoyAnim.rudderDeg;
+        buildBuoyMesh(buoyAnim.depth);
+      }
 
       if (autoRotate) {
         camera.theta += 0.004;

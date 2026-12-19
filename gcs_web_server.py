@@ -37,6 +37,8 @@ import zlib
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import water_analytics_ai as wai
+import hydrology_advanced_ai as hai
+import cloud_ops_extensions as cloud_ops
 import usv_cloud_db as cloud_db
 
 from usv_protocol import (
@@ -50,7 +52,9 @@ from usv_protocol import (
     calc_battery_percent,
     calc_keyed_crc8,
     calc_qcvn08_grade,
+    calc_tech_ref_grade,
     calc_wqi,
+    estimate_do_sat_ref,
     estimate_virtual_do,
     evaluate_qcvn_status,
     evaluate_stratification_anomaly,
@@ -104,6 +108,12 @@ CAM_CONFIG_FILE = os.path.join(BASE_DIR, "cam_config.json")
 BUOY_WIFI_CONFIG_PATH = os.path.join(DATA_DIR, "buoy_wifi_config.json")
 FIELD_NOTES_PATH = os.path.join(DATA_DIR, "field_notes.json")
 HMAC_SEQ_PATH = os.path.join(DATA_DIR, "hmac_seq.json")
+CALIBRATION_AUDIT_PATH = os.path.join(DATA_DIR, "calibration_audit.json")
+device_registry = cloud_ops.PerDeviceRegistry(os.path.join(DATA_DIR, "device_registry.json"))
+ota_registry = cloud_ops.OtaReleaseRegistry(os.path.join(DATA_DIR, "ota_manifest.json"))
+incident_escalator = cloud_ops.IncidentEscalator()
+fleet_manager = cloud_ops.MultiUsvFleetManager()
+_api_rate_limiter = cloud_ops.TokenBucketLimiter(rate_per_sec=20.0, burst=60.0)
 config_lock = threading.Lock()
 field_notes_lock = threading.Lock()
 showcase_sim = wai.ShowcaseSimulator()
@@ -125,12 +135,13 @@ _ALLOWED_CAM_PROXY_MIMES = frozenset({"image/jpeg", "image/jpg", "image/png", "i
 _ALLOWED_CAM_STREAM_MIMES = frozenset({"multipart/x-mixed-replace", "image/jpeg", "image/jpg", "image/png", "image/webp"})
 
 GCS_ADMIN_TOKEN = load_or_create_local_admin_token(GCS_CFG_PATH)
-GAS_DEFAULT_URL = "https://script.google.com/macros/s/AKfycbzcdsFjdE1jkOlEQcafJ4BhnYB4wLumgYNlLkmcj7EeUUatMWIqFr6OJZfGpW2uuB1hZg/exec"
+GAS_DEFAULT_URL = os.environ.get("GAS_DEFAULT_URL", "").strip()
 
 _OCTET_RE = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 ALLOWED_ORIGIN_RE = re.compile(
     rf"^https://usv-aqua-sentinel\.web\.app$"
-    rf"|^http://(?:localhost|127\.0\.0\.1|192\.168\.{_OCTET_RE}\.{_OCTET_RE})(?::\d{{1,5}})?$"
+    rf"|^https://[a-zA-Z0-9-]+\.(?:onrender\.com|up\.railway\.app|fly\.dev|trycloudflare\.com|ts\.net|ngrok-free\.app)$"
+    rf"|^http://(?:localhost|127\.0\.0\.1|192\.168\.{_OCTET_RE}\.{_OCTET_RE}|10\.{_OCTET_RE}\.{_OCTET_RE}\.{_OCTET_RE})(?::\d{{1,5}})?$"
 )
 
 _auth_lock = threading.Lock()
@@ -193,6 +204,9 @@ if serial is None:
 
 telemetry_lock = threading.Lock()
 cmd_queue = queue.Queue(maxsize=128)
+_cloud_cmd_lock = threading.Lock()
+_cloud_pending_cmds = collections.deque(maxlen=32)  # (mono_ts, cmd_str)
+CLOUD_CMD_TTL_SEC = 60.0
 raw_lines_buffer = collections.deque(maxlen=200)
 history_cache = collections.deque(maxlen=1000)
 raw_line_seq = 0
@@ -202,6 +216,53 @@ last_wifi_rx_ts = 0.0
 last_joy_state = {"thr": 0, "str": 0, "mot_l": 0, "mot_r": 0, "ts": 0}
 _joy_udp_seq = 0
 _buoy_wifi_cfg_cache = None
+_sse_lock = threading.Lock()
+_sse_clients_count = 0
+_active_bind_host = ""
+
+
+def _default_node_entry(device_id: str) -> dict:
+    return {
+        "last_seen_mono": 0.0,
+        "device_id": device_id,
+        "ip": "",
+        "link_tier": "",
+        "rssi": None,
+        "snr": None,
+        "temp_c": None,
+        "heap": 0,
+        "fw": "",
+        "seq": 0,
+        "src": "",
+        "s3_online_reported": None,
+        "s3_age_s": None,
+        "tft_page": 0,
+        "pkt_drop": 0,
+    }
+
+
+_node_registry = {
+    "esp32_s3": _default_node_entry("USV-BUOY-S3"),
+    "esp32_gcs": _default_node_entry("USV-GCS-ESP32"),
+}
+
+
+def _update_node_seen_locked(role: str, **fields) -> None:
+    """Update _node_registry[role] assuming telemetry_lock is already held."""
+    if role not in _node_registry:
+        _node_registry[role] = _default_node_entry(role.upper())
+    entry = _node_registry[role]
+    ts_mono = fields.pop("last_seen_mono", None)
+    entry["last_seen_mono"] = float(ts_mono) if ts_mono is not None else time.monotonic()
+    for k, v in fields.items():
+        if v is not None and k in entry:
+            entry[k] = v
+
+
+def _update_node_seen(role: str, **fields) -> None:
+    """Thread-safe update of _node_registry[role] under telemetry_lock."""
+    with telemetry_lock:
+        _update_node_seen_locked(role, **fields)
 
 latest_telemetry = {
     "online": False,
@@ -330,6 +391,10 @@ latest_telemetry = {
     "has_thermal": False,
     "ph_slope_pct": None,
     "thermal_max_c": 0.0,
+    "thermal_obj_c": None,
+    "thermal_amb_c": None,
+    "thermal_dt_c": None,
+    "thermal_sensor": "NONE",
     "lidar_pwm": 180,
     "geofence_violated": False,
     "cam_ai": {
@@ -482,6 +547,61 @@ def is_truthy(val) -> bool:
     if val is None:
         return False
     return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_cloud_only_mode() -> bool:
+    """Return True when running headless in Cloud-only mode (no local USB/UDP scan)."""
+    return is_truthy(os.environ.get("GCS_CLOUD_ONLY", "0"))
+
+
+def enqueue_cloud_cmd(line: str, priority: bool = False, cmd_id: str = "") -> bool:
+    """Queue a sanitized command for ESP32 devices polling cloud /api/ingest or /api/cloud_cmds."""
+    clean = sanitize_serial_line(line)
+    if not clean:
+        return False
+    now_m = time.monotonic()
+    entry = (now_m, clean, str(cmd_id or "").strip())
+    with _cloud_cmd_lock:
+        if priority:
+            _cloud_pending_cmds.clear()
+            _cloud_pending_cmds.appendleft(entry)
+        else:
+            _cloud_pending_cmds.append(entry)
+    return True
+
+
+def drain_cloud_pending_cmds_with_ids(max_items: int = 8) -> tuple:
+    """Purge expired cloud commands and pop up to max_items FIFO (cmds, cmd_ids)."""
+    now_m = time.monotonic()
+    cmds = []
+    cmd_ids = []
+    with _cloud_cmd_lock:
+        while _cloud_pending_cmds and (now_m - _cloud_pending_cmds[0][0]) > CLOUD_CMD_TTL_SEC:
+            _cloud_pending_cmds.popleft()
+        limit = max(1, min(int(max_items), 32))
+        while _cloud_pending_cmds and len(cmds) < limit:
+            item = _cloud_pending_cmds.popleft()
+            cmd_str = item[1]
+            c_id = item[2] if len(item) >= 3 else ""
+            cmds.append(cmd_str)
+            if c_id:
+                cmd_ids.append(c_id)
+    return cmds, cmd_ids
+
+
+def drain_cloud_pending_cmds(max_items: int = 8) -> list:
+    """Purge expired cloud commands and pop up to max_items FIFO commands."""
+    cmds, _ = drain_cloud_pending_cmds_with_ids(max_items=max_items)
+    return cmds
+
+
+def get_cloud_cmd_queue_len() -> int:
+    """Return number of unexpired commands waiting in the cloud command queue."""
+    now_m = time.monotonic()
+    with _cloud_cmd_lock:
+        while _cloud_pending_cmds and (now_m - _cloud_pending_cmds[0][0]) > CLOUD_CMD_TTL_SEC:
+            _cloud_pending_cmds.popleft()
+        return len(_cloud_pending_cmds)
 
 
 def _sanitize_json_val(obj):
@@ -1077,6 +1197,114 @@ def save_buoy_wifi_config(cfg: dict) -> bool:
         return ok
 
 
+def build_nodes_snapshot() -> dict:
+    """Build thread-safe multi-node health snapshot for esp32_s3, esp32_gcs, esp32_cam, and server."""
+    now_ts = time.time()
+    now_mono = time.monotonic()
+    with telemetry_lock:
+        s3 = dict(_node_registry["esp32_s3"])
+        gcs = dict(_node_registry["esp32_gcs"])
+        wifi_rx_ts = last_wifi_rx_ts
+        hwm = safe_int(latest_telemetry.get("hwm"), 0)
+        alr = safe_int(latest_telemetry.get("alr"), 0)
+        lt_link_tier = latest_telemetry.get("link_tier") or ""
+        lt_rssi = latest_telemetry.get("rssi")
+        lt_s3t = latest_telemetry.get("s3t")
+        lt_s3_heap = latest_telemetry.get("s3_heap", 0)
+        lt_seq = latest_telemetry.get("seq", 0)
+        lt_fw = latest_telemetry.get("fw") or FW_VERSION
+        lt_port = latest_telemetry.get("port") or ""
+        lt_gcs_temp = latest_telemetry.get("gcs_temp")
+        lt_gcs_heap = latest_telemetry.get("gcs_heap", 0)
+        lt_tft_page = latest_telemetry.get("tft_page", 0)
+        lt_pkt_drop = latest_telemetry.get("pkt_drop", 0)
+
+    wifi_buoy_online = (wifi_rx_ts > 0.0) and ((now_ts - wifi_rx_ts) < 3.5)
+    s3_mono = float(s3.get("last_seen_mono") or 0.0)
+    if s3_mono > 0.0:
+        s3_age_s = round(max(0.0, now_mono - s3_mono), 1)
+    elif wifi_buoy_online:
+        s3_age_s = round(max(0.0, now_ts - wifi_rx_ts), 1)
+    else:
+        s3_age_s = None
+    s3_online = bool((s3_age_s is not None and s3_age_s <= 15.0) or wifi_buoy_online)
+
+    ok_cnt = sum(1 for i in range(len(HW_NAMES)) if (hwm & (1 << i)))
+    hw_pct = (ok_cnt * 100) // len(HW_NAMES) if HW_NAMES else 100
+    if not s3_online:
+        s3_status = "OFFLINE"
+    elif hw_pct < 80 or alr != 0:
+        s3_status = "DEGRADED"
+    else:
+        s3_status = "ONLINE"
+
+    gcs_mono = float(gcs.get("last_seen_mono") or 0.0)
+    gcs_age_s = round(max(0.0, now_mono - gcs_mono), 1) if gcs_mono > 0.0 else None
+    gcs_online = bool(gcs_age_s is not None and gcs_age_s <= 15.0)
+    gcs_status = "ONLINE" if gcs_online else "OFFLINE"
+
+    with _cam_upload_lock:
+        cam_ts = float(_cam_latest_meta.get("ts_mono") or 0.0)
+        cam_age_s = round(max(0.0, now_mono - cam_ts), 1) if cam_ts > 0.0 else None
+        cam_online = bool(cam_ts > 0.0 and cam_age_s is not None and cam_age_s <= 30.0)
+        cam_frames_rx = int(_cam_latest_meta.get("frames_rx") or 0)
+        cam_ip = _cam_latest_meta.get("source_ip") or ""
+        cam_ai = dict(_cam_latest_meta.get("ai") or {})
+
+    with _ingest_lock:
+        ing_cnt = int(_ingest_rx_count)
+    with _sse_lock:
+        sse_cnt = int(_sse_clients_count)
+
+    eff_host = _active_bind_host or os.environ.get("GCS_BIND_HOST", "").strip() or ("0.0.0.0" if "--lan" in sys.argv else "127.0.0.1")
+    bind_mode = "LAN_CLOUD" if eff_host == "0.0.0.0" else ("LOCAL" if eff_host in ("127.0.0.1", "localhost") else eff_host)
+
+    return {
+        "esp32_s3": {
+            "online": s3_online,
+            "status": s3_status,
+            "age_s": s3_age_s,
+            "link_tier": s3.get("link_tier") or lt_link_tier,
+            "rssi": s3.get("rssi") if s3.get("rssi") is not None else lt_rssi,
+            "temp_c": s3.get("temp_c") if s3.get("temp_c") is not None else lt_s3t,
+            "heap": s3.get("heap") or lt_s3_heap,
+            "ip": s3.get("ip") or "",
+            "seq": s3.get("seq") or lt_seq,
+            "fw": s3.get("fw") or lt_fw,
+            "src": s3.get("src") or lt_port,
+        },
+        "esp32_gcs": {
+            "online": gcs_online,
+            "status": gcs_status,
+            "age_s": gcs_age_s,
+            "link_tier": gcs.get("link_tier") or lt_link_tier,
+            "rssi": gcs.get("rssi"),
+            "temp_c": gcs.get("temp_c") if gcs.get("temp_c") is not None else lt_gcs_temp,
+            "heap": gcs.get("heap") or lt_gcs_heap,
+            "ip": gcs.get("ip") or "",
+            "tft_page": gcs.get("tft_page") if gcs.get("tft_page") is not None else lt_tft_page,
+            "pkt_drop": gcs.get("pkt_drop") if gcs.get("pkt_drop") is not None else lt_pkt_drop,
+            "s3_online": gcs.get("s3_online_reported") if gcs.get("s3_online_reported") is not None else s3_online,
+        },
+        "esp32_cam": {
+            "online": cam_online,
+            "status": "ONLINE" if cam_online else "OFFLINE",
+            "age_s": cam_age_s,
+            "frames_rx": cam_frames_rx,
+            "ip": cam_ip,
+            "ai_label": cam_ai.get("label", "CHUA_CO"),
+            "person_detected": bool(cam_ai.get("person_detected", False)),
+        },
+        "server": {
+            "online": True,
+            "uptime_s": round(max(0.0, now_mono - _server_start_mono), 1),
+            "ingest_rx_count": ing_cnt,
+            "sse_clients": sse_cnt,
+            "bind_mode": bind_mode,
+        },
+    }
+
+
 def build_telemetry_snapshot() -> dict:
     """Build a thread-safe telemetry snapshot enriched with Wi-Fi buoy and joystick state."""
     wifi_cfg = load_buoy_wifi_config()
@@ -1105,6 +1333,7 @@ def build_telemetry_snapshot() -> dict:
     snap["wifi_buoy_online"] = wifi_online
     snap["wifi_buoy_ip"] = wifi_cfg.get("buoy_ip", "192.168.5.1")
     snap["wifi_rx_age_s"] = wifi_age
+    snap["nodes"] = build_nodes_snapshot()
     return snap
 
 
@@ -1566,6 +1795,28 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                     if detected_tier and detected_tier != latest_telemetry.get("link_tier"):
                         latest_telemetry["link_tier"] = detected_tier
                         latest_telemetry["ho_cnt"] = int(latest_telemetry.get("ho_cnt", 0)) + 1
+                    if not is_shared_log:
+                        _update_node_seen_locked(
+                            "esp32_s3",
+                            last_seen_mono=last_usv_rx_mono,
+                            link_tier=detected_tier or latest_telemetry.get("link_tier"),
+                            rssi=rssi_val,
+                            snr=snr_val,
+                            temp_c=tele_bin.get("s3t"),
+                            heap=tele_bin.get("s3_heap"),
+                            fw=FW_VERSION,
+                            seq=tele_bin.get("seq"),
+                            src=port_name,
+                        )
+                        if port_name not in ("WIFI", "WIFI-UDP") and not port_name.startswith("CLOUD"):
+                            _update_node_seen_locked(
+                                "esp32_gcs",
+                                link_tier=detected_tier or latest_telemetry.get("link_tier"),
+                                rssi=rssi_val,
+                                snr=snr_val,
+                                src=port_name,
+                                s3_online_reported=True,
+                            )
 
                     st_v = tele_bin.get("stage", 0)
                     layer_obj = {
@@ -1628,6 +1879,17 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                         if detected_tier and detected_tier != latest_telemetry.get("link_tier"):
                             latest_telemetry["link_tier"] = detected_tier
                             latest_telemetry["ho_cnt"] = int(latest_telemetry.get("ho_cnt", 0)) + 1
+                        if not is_shared_log:
+                            _update_node_seen_locked(
+                                "esp32_s3",
+                                last_seen_mono=last_usv_rx_mono,
+                                link_tier=detected_tier or latest_telemetry.get("link_tier"),
+                                rssi=rssi_val,
+                                snr=snr_val,
+                                src=port_name,
+                            )
+                            if port_name not in ("WIFI", "WIFI-UDP") and not port_name.startswith("CLOUD"):
+                                _update_node_seen_locked("esp32_gcs", src=port_name, s3_online_reported=True)
                         prf_snap = copy.deepcopy(latest_telemetry)
                     if not is_shared_log:
                         bridge_log.info(
@@ -1699,6 +1961,17 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                             latest_telemetry["lidar_pwm"] = lidar_pwm_val
                         if ads_ok:
                             latest_telemetry["s3_bflags"] = int(latest_telemetry.get("s3_bflags", 0) or 0) | 0x80
+                        if not is_shared_log:
+                            _update_node_seen_locked(
+                                "esp32_s3",
+                                last_seen_mono=last_usv_rx_mono,
+                                link_tier=detected_tier or latest_telemetry.get("link_tier"),
+                                rssi=rssi_val,
+                                snr=snr_val,
+                                src=port_name,
+                            )
+                            if port_name not in ("WIFI", "WIFI-UDP") and not port_name.startswith("CLOUD"):
+                                _update_node_seen_locked("esp32_gcs", src=port_name, s3_online_reported=True)
                     with _buoy_diag_cache_lock:
                         global _buoy_diag_cache_mono, _buoy_diag_cache_data
                         _buoy_diag_cache_mono = time.monotonic()
@@ -1772,6 +2045,10 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
                         latest_telemetry["online"] = True
                         latest_telemetry["crc_ok"] += 1
                         latest_telemetry["cam_ai"] = cam_ai_full
+                        if not is_shared_log:
+                            _update_node_seen_locked("esp32_s3", last_seen_mono=last_usv_rx_mono, src=port_name)
+                            if port_name not in ("WIFI", "WIFI-UDP") and not port_name.startswith("CLOUD"):
+                                _update_node_seen_locked("esp32_gcs", src=port_name, s3_online_reported=True)
                     return True
 
         if "[GCS-RX " in line and "USV:" not in line:
@@ -1942,6 +2219,29 @@ def parse_usv_telemetry(line: str, port_name: str = "SERIAL") -> bool:
             elif stage == 8:
                 latest_telemetry["prf"]["b"] = {"v": True, "ph": ph, "tds": tds, "ntu": ntu, "t": temp, "do": do_val}
 
+            if not is_shared_log:
+                _update_node_seen_locked(
+                    "esp32_s3",
+                    last_seen_mono=now_rx_m,
+                    link_tier=detected_tier or latest_telemetry.get("link_tier"),
+                    rssi=rssi_val,
+                    snr=snr_val,
+                    temp_c=s3t,
+                    heap=(s3_heap_kb * 1024) if len(f) >= 45 else None,
+                    fw=FW_VERSION,
+                    seq=seq,
+                    src=port_name,
+                )
+                if port_name not in ("WIFI", "WIFI-UDP") and not port_name.startswith("CLOUD"):
+                    _update_node_seen_locked(
+                        "esp32_gcs",
+                        link_tier=detected_tier or latest_telemetry.get("link_tier"),
+                        rssi=rssi_val,
+                        snr=snr_val,
+                        src=port_name,
+                        s3_online_reported=True,
+                    )
+
             snapshot = copy.deepcopy(latest_telemetry)
             is_bin_dup = (
                 (_last_bin_seq is not None)
@@ -1988,8 +2288,8 @@ def handle_raw_line(line: str, source: str = "SERIAL") -> bool:
 
 
 def buoy_wifi_udp_thread():
-    """Daemon UDP bridge for direct Wi-Fi buoy telemetry RX and PING_USV keepalive TX."""
-    global wifi_buoy_udp_sock, last_wifi_rx_ts
+    """Daemon UDP bridge for direct Wi-Fi buoy telemetry RX and signed PING_USV keepalive TX."""
+    global wifi_buoy_udp_sock, last_wifi_rx_ts, _joy_udp_seq
     while True:
         sock = None
         try:
@@ -2005,19 +2305,24 @@ def buoy_wifi_udp_thread():
             while True:
                 cfg = load_buoy_wifi_config()
                 now_m = time.monotonic()
-                target = (cfg.get("buoy_ip", ""), int(cfg.get("udp_port", 4210)))
+                buoy_ip_cfg = str(cfg.get("buoy_ip", "") or "").strip()
+                target = (buoy_ip_cfg, int(cfg.get("udp_port", 4210)))
                 if cfg.get("enabled") and target[0] and (
                     target != last_ping_target or (now_m - last_ping_mono) >= 2.0
                 ):
                     last_ping_mono = now_m
                     last_ping_target = target
                     try:
-                        sock.sendto(b"PING_USV", target)
+                        with telemetry_lock:
+                            _joy_udp_seq = max(int(time.time()) & 0xFFFFFFFF, _joy_udp_seq + 1)
+                            ping_seq = _joy_udp_seq
+                        signed_ping = sign_hmac_command("PING_USV", seq=ping_seq).encode("utf-8")
+                        sock.sendto(signed_ping, target)
                     except OSError:
                         pass
 
                 try:
-                    data, _addr = sock.recvfrom(4096)
+                    data, addr = sock.recvfrom(4096)
                 except (socket.timeout, BlockingIOError):
                     continue
                 except OSError:
@@ -2025,18 +2330,33 @@ def buoy_wifi_udp_thread():
 
                 if not data:
                     continue
+                src_ip = addr[0] if addr else ""
+                if buoy_ip_cfg and src_ip and src_ip not in (buoy_ip_cfg, "127.0.0.1", "::1"):
+                    bridge_log.debug("[WIFI-UDP] Rejected packet from unexpected source IP: %s", src_ip)
+                    continue
+
+                strict_hmac = os.environ.get("GCS_STRICT_UDP_HMAC", "0").strip() == "1"
                 decoded = data.decode("utf-8", errors="replace")
                 for raw_ln in decoded.splitlines():
                     ln = raw_ln.strip()
                     if not ln:
                         continue
+                    if strict_hmac and not ln.startswith("BIN:"):
+                        # Allow only packets carrying ~<seq>:<8HEX> valid HMAC when strict mode enabled
+                        m_hm = re.match(r"^(.*)~(\d+):([0-9A-Fa-f]{8})(?:\*([0-9A-Fa-f]{2}))?$", ln)
+                        if not m_hm or not verify_hmac_command(m_hm.group(1), m_hm.group(2), m_hm.group(3), last_seq=0):
+                            bridge_log.warning("[WIFI-UDP] Dropped unsigned/invalid HMAC UDP packet in strict mode")
+                            continue
+                        ln = m_hm.group(1)
                     if "USV:" in ln or "PRF:" in ln or "BIN:" in ln or "ENV:" in ln or "CAM_AI:" in ln:
                         if handle_raw_line(ln, source="WIFI"):
                             with telemetry_lock:
                                 last_wifi_rx_ts = time.time()
+                                _update_node_seen_locked("esp32_s3", ip=src_ip or None, link_tier="WIFI_20HZ", src="WIFI")
                     elif ln.startswith(("PONG", "ACK")):
                         with telemetry_lock:
                             last_wifi_rx_ts = time.time()
+                            _update_node_seen_locked("esp32_s3", ip=src_ip or None, link_tier="WIFI_20HZ", src="WIFI")
         except Exception as exc:
             bridge_log.debug("[WIFI-UDP] UDP bridge error: %s", exc)
         finally:
@@ -2155,6 +2475,15 @@ def _parse_gcs_diag_line(txt: str) -> bool:
         return False
     with telemetry_lock:
         latest_telemetry.update(upd)
+        _update_node_seen_locked(
+            "esp32_gcs",
+            temp_c=upd.get("gcs_temp"),
+            heap=upd.get("gcs_heap"),
+            tft_page=upd.get("tft_page"),
+            pkt_drop=upd.get("pkt_drop"),
+            link_tier=upd.get("link_tier"),
+            src="SERIAL_DIAG",
+        )
     return True
 
 
@@ -2257,6 +2586,7 @@ def serial_reader_thread(preferred_port=None):
                                     with telemetry_lock:
                                         latest_telemetry["ip"] = ip_str
                                         latest_telemetry["sta"] = True
+                                        _update_node_seen_locked("esp32_gcs", ip=ip_str, src=opened_port)
                                 except Exception:
                                     pass
 
@@ -2327,7 +2657,7 @@ def generate_ai_advice(t: dict) -> dict:
 
     diagnostics = []
     actions = []
-    risk_level = "AN TOÀN (A1)"
+    risk_level = "AN TOÀN (Mức A)"
     badge_color = "emerald"
 
     if ph <= 0.1 and tds <= 0.1:
@@ -2347,38 +2677,49 @@ def generate_ai_advice(t: dict) -> dict:
     if ph > 0.1:
         if ph < 5.5:
             diagnostics.append(f"Độ pH rất thấp ({ph:.2f}): Nước có tính axit mạnh, có thể do mưa axit hoặc nước thải công nghiệp.")
-            risk_level = "Ô NHIỄM NGUY HIỂM (B2)"
+            risk_level = "Ô NHIỄM NẶNG (Mức D)"
+            badge_color = "red"
+        elif ph < 6.0:
+            diagnostics.append(f"Độ pH dưới ngưỡng 6.0 ({ph:.2f}): Không đạt QCVN 08:2023 Mức A-C.")
+            risk_level = "Ô NHIỄM NẶNG (Mức D)"
             badge_color = "red"
         elif ph < 6.5:
-            diagnostics.append(f"Độ pH hơi thấp ({ph:.2f}): Tính axit nhẹ, cần theo dõi xu hướng biến thiên.")
-            if risk_level != "Ô NHIỄM NGUY HIỂM (B2)":
-                risk_level = "CẢNH BÁO (B1)"
+            diagnostics.append(f"Độ pH hơi thấp ({ph:.2f}): Thuộc dải Mức B/C (6.0-8.5), cần theo dõi xu hướng.")
+            if risk_level == "AN TOÀN (Mức A)":
+                risk_level = "CẢNH BÁO (Mức B)"
                 badge_color = "amber"
         elif ph > 9.0:
             diagnostics.append(f"Độ pH rất cao ({ph:.2f}): Môi trường kiềm mạnh hoặc hiện tượng tảo nở hoa (Eutrophication).")
-            risk_level = "Ô NHIỄM NGUY HIỂM (B2)"
+            risk_level = "Ô NHIỄM NẶNG (Mức D)"
+            badge_color = "red"
+        elif ph > 8.5:
+            diagnostics.append(f"Độ pH vượt 8.5 ({ph:.2f}): Vượt ngưỡng QCVN 08:2023.")
+            risk_level = "Ô NHIỄM NẶNG (Mức D)"
             badge_color = "red"
 
     if tds > 1200:
-        diagnostics.append(f"TDS vượt mức ({tds:.0f} ppm): Tổng chất rắn hòa tan cao, nguy cơ xâm nhập mặn hoặc nhiễm ion kim loại.")
-        risk_level = "Ô NHIỄM NGUY HIỂM (B2)"
+        diagnostics.append(f"TDS tham chiếu cao ({tds:.0f} ppm): Nguy cơ xâm nhập mặn hoặc nhiễm ion hòa tan.")
+        risk_level = "Ô NHIỄM NẶNG (Mức D)"
         badge_color = "red"
     elif tds > 500:
-        diagnostics.append(f"TDS ở mức khá cao ({tds:.0f} ppm): Vượt ngưỡng khuyến nghị sinh hoạt trực tiếp.")
-        if risk_level == "AN TOÀN (A1)":
-            risk_level = "CẢNH BÁO (B1)"
+        diagnostics.append(f"TDS tham chiếu khá cao ({tds:.0f} ppm): Khuyến nghị lọc khi cấp sinh hoạt.")
+        if risk_level == "AN TOÀN (Mức A)":
+            risk_level = "CẢNH BÁO (Mức B)"
             badge_color = "amber"
 
     if ntu > 150:
-        diagnostics.append(f"Độ đục cao ({ntu:.0f} NTU): Nước bị vẩn đục nặng do phù sa lơ lửng hoặc dòng xả đáy.")
-        risk_level = "Ô NHIỄM NGUY HIỂM (B2)"
+        diagnostics.append(f"Độ đục tham chiếu cao ({ntu:.0f} NTU): Phù sa lơ lửng cao.")
+        risk_level = "Ô NHIỄM NẶNG (Mức D)"
         badge_color = "red"
     elif ntu > 50:
-        diagnostics.append(f"Độ đục vừa phải ({ntu:.0f} NTU): Phù hợp tưới tiêu nhưng cần lắng lọc cho sinh hoạt.")
+        diagnostics.append(f"Độ đục tham chiếu vừa phải ({ntu:.0f} NTU): Phù hợp tưới tiêu, cần lắng lọc cho sinh hoạt.")
+        if risk_level == "AN TOÀN (Mức A)":
+            risk_level = "CẢNH BÁO (Mức C)"
+            badge_color = "amber"
 
     if do_val > 0.1 and do_val < 4.0:
-        diagnostics.append(f"Oxy hòa tan DO cạn kiệt ({do_val:.2f} mg/L): Nguy cơ ngạt thở cho thủy sinh vật và bốc mùi yếm khí.")
-        risk_level = "Ô NHIỄM NGUY HIỂM (B2)"
+        diagnostics.append(f"Oxy tham chiếu DO thấp ({do_val:.2f} mg/L): Dưới ngưỡng Mức C (4.0 mg/L) QCVN 08:2023.")
+        risk_level = "Ô NHIỄM NẶNG (Mức D)"
         badge_color = "red"
 
     if ct1 == 1:
@@ -2393,7 +2734,7 @@ def generate_ai_advice(t: dict) -> dict:
             actions.append("Kích hoạt lệnh Tự hành về Home GPS (GOTO_HOME) trước khi cạn pin.")
 
     if not diagnostics:
-        diagnostics.append(f"Mọi thông số (pH={ph:.2f}, TDS={tds:.0f}ppm, NTU={ntu:.0f}, DO={do_val:.2f}mg/L, T={temp:.1f}°C) đều nằm trong giới hạn QCVN 08:2023/BTNMT mức A1/A2.")
+        diagnostics.append(f"Mọi thông số (pH={ph:.2f}, TDS={tds:.0f}ppm, NTU={ntu:.0f}, DO_ref={do_val:.2f}mg/L, T={temp:.1f}°C) đều đạt QCVN 08:2023/BTNMT Mức A/B.")
 
     if not actions:
         if dep < 0.5:
@@ -2808,6 +3149,8 @@ def discord_auto_reporter_thread():
             if not is_valid_discord_webhook(url):
                 continue
             snap = build_synced_telemetry_snapshot()
+            if snap.get("is_demo") or showcase_sim.is_active():
+                continue
             with _cam_upload_lock:
                 cam_ai_snap = dict(_cam_latest_meta.get("ai") or {})
             if cam_ai_snap.get("ok") and not (isinstance(snap.get("cam_ai"), dict) and snap["cam_ai"].get("ok")):
@@ -2874,13 +3217,45 @@ def _compute_thermal_snapshot() -> dict:
             pass
 
     snap = build_telemetry_snapshot()
+    wifi_cfg = load_buoy_wifi_config()
+    buoy_ip = str(wifi_cfg.get("buoy_ip") or "").strip()
+    if wifi_cfg.get("enabled") and buoy_ip and snap.get("wifi_buoy_online"):
+        try:
+            buoy_therm_url = f"http://{buoy_ip}/api/thermal"
+            req = urllib.request.Request(buoy_therm_url, headers={"User-Agent": "USV-Thermal-Bridge/1.0"})
+            with urllib.request.urlopen(req, timeout=1.2) as resp:
+                if resp.status == 200:
+                    payload = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+                    if isinstance(payload, dict) and payload.get("has_thermal"):
+                        return {
+                            "ok": True,
+                            "source": "usv_buoy_wifi",
+                            "sensor": payload.get("sensor", "MLX90614"),
+                            "min_c": payload.get("min_c"),
+                            "max_c": payload.get("max_c"),
+                            "avg_c": payload.get("avg_c"),
+                            "obj_c": payload.get("obj_c", payload.get("max_c")),
+                            "amb_c": payload.get("amb_c", payload.get("min_c")),
+                            "delta_water_c": payload.get("delta_water_c"),
+                            "fov_deg": payload.get("fov_deg"),
+                            "hotspot_pct": payload.get("hotspot_pct"),
+                            "grid": payload.get("grid") if isinstance(payload.get("grid"), list) else [],
+                        }
+        except Exception:
+            pass
     if snap.get("has_thermal"):
+        obj_c = snap.get("thermal_obj_c") if snap.get("thermal_obj_c") is not None else snap.get("thermal_max_c")
+        dt_c = snap.get("thermal_dt_c") if snap.get("thermal_dt_c") is not None else snap.get("thermal_delta_water_c")
         return {
             "ok": True,
             "source": "telemetry_proxy",
-            "min_c": None,
+            "sensor": snap.get("thermal_sensor", "THERMAL"),
+            "min_c": snap.get("thermal_amb_c"),
             "max_c": snap.get("thermal_max_c"),
-            "avg_c": None,
+            "avg_c": obj_c,
+            "obj_c": obj_c,
+            "amb_c": snap.get("thermal_amb_c"),
+            "delta_water_c": dt_c,
             "hotspot_pct": None,
             "grid": [],
         }
@@ -3392,15 +3767,13 @@ def _calc_point_pollution(ph: float, tds: float, ntu: float, do_val: float, wqi:
     sev = round(min(100.0, max(0.0, sev)), 1)
 
     if sev < 15.0:
-        grade = "A1 (Rất sạch)"
-    elif sev < 30.0:
-        grade = "A2 (Tốt)"
-    elif sev < 55.0:
-        grade = "B1 (Trung bình)"
-    elif sev < 75.0:
-        grade = "B2 (Ô nhiễm nhẹ)"
+        grade = "Mức A (Tốt - Sinh hoạt)"
+    elif sev < 35.0:
+        grade = "Mức B (Trung bình - Thủy sản/Tưới tiêu)"
+    elif sev < 65.0:
+        grade = "Mức C (Xấu - Công nghiệp sau XL)"
     else:
-        grade = "Ô nhiễm nặng (>B2)"
+        grade = "Mức D (Ô nhiễm nặng)"
     return sev, grade
 
 
@@ -3773,6 +4146,9 @@ class GcsWebHandler(BaseHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(self), microphone=(), geolocation=(self)")
         super().end_headers()
 
     def send_cors_headers(self):
@@ -3871,6 +4247,7 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         if usv_key and (
             hmac.compare_digest(usv_key, GCS_ADMIN_TOKEN)
             or (env_key and hmac.compare_digest(usv_key, env_key))
+            or device_registry.verify_device_key(usv_key)
         ):
             return True
         self._send_json(401, {"ok": False, "err": "Unauthorized: Valid X-USV-Key or X-GCS-Token required"})
@@ -3896,11 +4273,18 @@ class GcsWebHandler(BaseHTTPRequestHandler):
 
         if path == "/api/cam_upload":
             if content_length <= 0 or content_length > 512 * 1024:
+                if 0 < content_length <= 65536:
+                    self.rfile.read(content_length)
                 self._send_json(413 if content_length > 512 * 1024 else 400, {"ok": False, "err": "Invalid JPEG size"})
                 return
-            if not self._is_ingest_authorized():
-                return
-            raw_img = self.rfile.read(content_length)
+            if content_length <= 65536:
+                raw_img = self.rfile.read(content_length)
+                if not self._is_ingest_authorized():
+                    return
+            else:
+                if not self._is_ingest_authorized():
+                    return
+                raw_img = self.rfile.read(content_length)
             if len(raw_img) < 128 or not raw_img.startswith(b"\xff\xd8"):
                 self._send_json(400, {"ok": False, "err": "Payload is not a valid JPEG"})
                 return
@@ -4119,6 +4503,112 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             global _ingest_rx_count, _ingest_last_mono
             client_ip = self.client_address[0] if self.client_address else ""
             device_id = sanitize_serial_line(str(req_data.get("device_id") or "USV-GCS-01")) or "USV-GCS-01"
+            node_role = str(req_data.get("node_role") or "").strip().lower()
+            heartbeat_only = is_truthy(req_data.get("heartbeat_only"))
+            raw_s3_on = req_data.get("s3_online")
+            if raw_s3_on is None:
+                s3_online_in = None
+            elif isinstance(raw_s3_on, bool):
+                s3_online_in = raw_s3_on
+            elif isinstance(raw_s3_on, str):
+                s3_online_in = is_truthy(raw_s3_on)
+            else:
+                s3_online_in = bool(raw_s3_on)
+
+            link_tier = sanitize_serial_line(str(req_data.get("link_tier") or "WIFI_CLOUD")) or "WIFI_CLOUD"
+            fw_in = sanitize_serial_line(str(req_data.get("fw") or ""))[:40]
+            s3_age_in = safe_float(req_data.get("s3_age_s"), None) if req_data.get("s3_age_s") is not None else None
+            gcs_rssi_in = safe_int(req_data.get("gcs_rssi"), None) if req_data.get("gcs_rssi") is not None else None
+
+            gcs_diag_in = req_data.get("gcs_diag") if isinstance(req_data.get("gcs_diag"), dict) else None
+            gcs_diag_upd = {}
+            if gcs_diag_in is not None:
+                for dk, lo, hi in (
+                    ("tft_page", 0, 20), ("gear", 0, 5), ("lora_prof", 0, 4), ("bin_mode", 0, 2),
+                    ("tft_ms", 0, None), ("tft_max_ms", 0, None),
+                    ("lora_poll_us", 0, None), ("gcs_heap", 0, None), ("gcs_min_heap", 0, None),
+                    ("max_alloc_heap", 0, None), ("pkt_drop", 0, None), ("lora_rec", 0, None), ("lora_lbt", 0, None),
+                ):
+                    if gcs_diag_in.get(dk) is not None:
+                        v = safe_int(gcs_diag_in.get(dk), None, lo, hi)
+                        if v is not None:
+                            gcs_diag_upd[dk] = v
+                for bk in ("auto", "obs_avoid", "rth", "anchor", "cam_flash", "adr", "sim4g_trb"):
+                    if bk in gcs_diag_in and gcs_diag_in.get(bk) is not None:
+                        gcs_diag_upd[bk] = is_truthy(gcs_diag_in.get(bk))
+                if gcs_diag_in.get("gcs_temp") is not None:
+                    gt = safe_float(gcs_diag_in.get("gcs_temp"), None)
+                    if gt is not None:
+                        gcs_diag_upd["gcs_temp"] = gt
+                        gcs_diag_upd["gcst"] = gt
+            for top_dk, lo, hi in (("tft_page", 0, 20), ("gcs_heap", 0, None), ("pkt_drop", 0, None)):
+                if top_dk not in gcs_diag_upd and req_data.get(top_dk) is not None:
+                    v = safe_int(req_data.get(top_dk), None, lo, hi)
+                    if v is not None:
+                        gcs_diag_upd[top_dk] = v
+            if "gcs_temp" not in gcs_diag_upd and req_data.get("gcs_temp") is not None:
+                gt = safe_float(req_data.get("gcs_temp"), None)
+                if gt is not None:
+                    gcs_diag_upd["gcs_temp"] = gt
+                    gcs_diag_upd["gcst"] = gt
+            if gcs_rssi_in is not None:
+                gcs_diag_upd["gcs_rssi"] = gcs_rssi_in
+
+            if heartbeat_only or (node_role == "gcs_esp32" and s3_online_in is False):
+                gcs_rssi_val = gcs_rssi_in if gcs_rssi_in is not None else (
+                    safe_int(req_data.get("rssi"), None) if req_data.get("rssi") is not None else None
+                )
+                with telemetry_lock:
+                    if gcs_diag_upd:
+                        latest_telemetry.update(gcs_diag_upd)
+                    _update_node_seen_locked(
+                        "esp32_gcs",
+                        device_id=device_id,
+                        ip=client_ip,
+                        link_tier=link_tier,
+                        rssi=gcs_rssi_val,
+                        temp_c=gcs_diag_upd.get("gcs_temp"),
+                        heap=gcs_diag_upd.get("gcs_heap"),
+                        fw=fw_in or None,
+                        src=f"CLOUD:{client_ip}",
+                        s3_online_reported=s3_online_in,
+                        s3_age_s=s3_age_in,
+                        tft_page=gcs_diag_upd.get("tft_page"),
+                        pkt_drop=gcs_diag_upd.get("pkt_drop"),
+                    )
+                cloud_db.record_telemetry(
+                    {
+                        **gcs_diag_upd,
+                        "link_tier": link_tier,
+                        "rssi": gcs_rssi_val if gcs_rssi_val is not None else 0,
+                    },
+                    device_id=device_id,
+                    client_ip=client_ip,
+                )
+                ack_in = req_data.get("ack_ids")
+                if isinstance(ack_in, list) and ack_in:
+                    try:
+                        cloud_db.ack_commands([str(x) for x in ack_in[:32]])
+                    except Exception:
+                        pass
+                with _ingest_lock:
+                    _ingest_rx_count += 1
+                    _ingest_last_mono = time.monotonic()
+                pending_cmds, pending_cmd_ids = drain_cloud_pending_cmds_with_ids()
+                if pending_cmd_ids:
+                    try:
+                        cloud_db.mark_commands_delivered(pending_cmd_ids)
+                    except Exception:
+                        pass
+                self._send_json(200, {
+                    "ok": True,
+                    "heartbeat": True,
+                    "pending_cmds": pending_cmds,
+                    "pending_cmd_ids": pending_cmd_ids,
+                    "nodes": build_nodes_snapshot(),
+                })
+                return
+
             ph = safe_float(req_data.get("ph"), 0.0)
             tds = safe_float(req_data.get("tds"), 0.0)
             ntu = safe_float(req_data.get("ntu"), 0.0)
@@ -4164,12 +4654,48 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 s3_bflags |= 0x80
             rssi = safe_int(req_data.get("rssi"), -70)
             snr = safe_float(req_data.get("snr"), 0.0)
-            link_tier = sanitize_serial_line(str(req_data.get("link_tier") or "WIFI_CLOUD")) or "WIFI_CLOUD"
             bat_cells = calc_battery_cell_count(bat) if bat > 0.5 else 3
-            bat_pct = calc_battery_percent(bat, bat_cells) if bat > 0.5 else 0
+            batpct_in = safe_int(req_data.get("batpct"), None, 0, 100) if req_data.get("batpct") is not None else None
+            bat_pct = batpct_in if batpct_in is not None else (calc_battery_percent(bat, bat_cells) if bat > 0.5 else 0)
             ec = round(tds * 2.0, 1) if tds > 0.0 else 0.0
             watt_val = round(bat * amp, 2)
             gps_fix = abs(lat) > 0.001 or abs(lng) > 0.001
+            sats_in = safe_int(req_data.get("sats"), None, 0, 99) if req_data.get("sats") is not None else None
+            spd_in = safe_float(req_data.get("spd"), None) if req_data.get("spd") is not None else None
+
+            s3_temp_raw = req_data.get("s3_temp") if req_data.get("s3_temp") is not None else req_data.get("s3t")
+            s3_temp_in = safe_float(s3_temp_raw, None) if s3_temp_raw is not None else None
+            s3_heap_in = safe_int(req_data.get("s3_heap"), None, 0, None) if req_data.get("s3_heap") is not None else None
+
+            winch_mode_raw = req_data.get("winch_mode")
+            winch_mode_val = None
+            if winch_mode_raw is not None and str(winch_mode_raw).strip() != "":
+                if isinstance(winch_mode_raw, int) and not isinstance(winch_mode_raw, bool):
+                    winch_mode_val = winch_mode_raw
+                else:
+                    winch_mode_val = sanitize_serial_line(str(winch_mode_raw))[:24]
+
+            th_obj_in = safe_float(req_data.get("thermal_obj_c"), None) if req_data.get("thermal_obj_c") is not None else None
+            th_amb_in = safe_float(req_data.get("thermal_amb_c"), None) if req_data.get("thermal_amb_c") is not None else None
+            th_max_in = safe_float(req_data.get("thermal_max_c"), None) if req_data.get("thermal_max_c") is not None else None
+            th_dt_raw = req_data.get("thermal_delta_water_c") if req_data.get("thermal_delta_water_c") is not None else req_data.get("thermal_dt_c")
+            th_dt_in = safe_float(th_dt_raw, None) if th_dt_raw is not None else None
+            th_sensor_in = sanitize_serial_line(str(req_data.get("thermal_sensor") or ""))[:24]
+            has_thermal_in = (
+                is_truthy(req_data.get("has_thermal"))
+                if req_data.get("has_thermal") is not None
+                else (th_obj_in is not None or th_amb_in is not None or th_max_in is not None)
+            )
+            if th_max_in is None and th_obj_in is not None:
+                th_max_in = th_obj_in
+            thermal_touched = bool(
+                req_data.get("has_thermal") is not None
+                or th_obj_in is not None
+                or th_amb_in is not None
+                or th_max_in is not None
+                or th_dt_in is not None
+                or th_sensor_in
+            )
 
             lidar_pwm_in = safe_int(req_data.get("lidar_pwm"), None, 0, 255) if req_data.get("lidar_pwm") is not None else None
             lidar_rpm_in = safe_int(req_data.get("lidar_rpm"), None, 0, 10000) if req_data.get("lidar_rpm") is not None else None
@@ -4220,27 +4746,17 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                     _cam_latest_meta["ai"].update(cam_upd)
                     cam_ai_snap = dict(_cam_latest_meta["ai"])
 
-            gcs_diag_in = req_data.get("gcs_diag") if isinstance(req_data.get("gcs_diag"), dict) else None
-            gcs_diag_upd = {}
-            if gcs_diag_in is not None:
-                for dk, lo, hi in (
-                    ("tft_page", 0, 20), ("gear", 0, 5), ("lora_prof", 0, 4), ("bin_mode", 0, 2),
-                    ("tft_ms", 0, None), ("tft_max_ms", 0, None),
-                    ("lora_poll_us", 0, None), ("gcs_heap", 0, None), ("gcs_min_heap", 0, None),
-                    ("max_alloc_heap", 0, None), ("pkt_drop", 0, None), ("lora_rec", 0, None), ("lora_lbt", 0, None),
-                ):
-                    if gcs_diag_in.get(dk) is not None:
-                        v = safe_int(gcs_diag_in.get(dk), None, lo, hi)
-                        if v is not None:
-                            gcs_diag_upd[dk] = v
-                for bk in ("auto", "obs_avoid", "rth", "anchor", "cam_flash", "adr", "sim4g_trb"):
-                    if bk in gcs_diag_in and gcs_diag_in.get(bk) is not None:
-                        gcs_diag_upd[bk] = is_truthy(gcs_diag_in.get(bk))
-                if gcs_diag_in.get("gcs_temp") is not None:
-                    gt = safe_float(gcs_diag_in.get("gcs_temp"), None)
-                    if gt is not None:
-                        gcs_diag_upd["gcs_temp"] = gt
-                        gcs_diag_upd["gcst"] = gt
+            is_s3_ingest = (
+                node_role == "buoy_s3"
+                or ("S3" in device_id.upper() and node_role != "gcs_esp32")
+                or (node_role == "gcs_esp32" and s3_online_in is True and not heartbeat_only)
+                or (node_role != "gcs_esp32" and not heartbeat_only and s3_online_in is not False)
+            )
+            is_gcs_ingest = (
+                node_role == "gcs_esp32"
+                or "GCS" in device_id.upper()
+                or gcs_diag_in is not None
+            )
 
             with telemetry_lock:
                 global last_usv_rx_mono
@@ -4272,11 +4788,74 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                     tele_upd["lidar_pwm"] = lidar_pwm_in
                 if cam_ai_snap is not None:
                     tele_upd["cam_ai"] = cam_ai_snap
+                if s3_temp_in is not None:
+                    tele_upd["s3t"] = round(s3_temp_in, 2)
+                if s3_heap_in is not None:
+                    tele_upd["s3_heap"] = s3_heap_in
+                if fw_in:
+                    tele_upd["fw"] = fw_in
+                if winch_mode_val is not None:
+                    tele_upd["winch_mode"] = winch_mode_val
+                if sats_in is not None:
+                    tele_upd["sats"] = sats_in
+                if spd_in is not None:
+                    tele_upd["spd"] = round(spd_in, 2)
+                if thermal_touched:
+                    tele_upd["has_thermal"] = bool(has_thermal_in)
+                    if th_obj_in is not None:
+                        tele_upd["thermal_obj_c"] = round(th_obj_in, 2)
+                    if th_amb_in is not None:
+                        tele_upd["thermal_amb_c"] = round(th_amb_in, 2)
+                    if th_max_in is not None:
+                        tele_upd["thermal_max_c"] = round(th_max_in, 2)
+                    if th_dt_in is not None:
+                        tele_upd["thermal_dt_c"] = round(th_dt_in, 2)
+                        tele_upd["thermal_delta_water_c"] = round(th_dt_in, 2)
+                    if th_sensor_in:
+                        tele_upd["thermal_sensor"] = th_sensor_in
                 if gcs_diag_upd:
                     tele_upd.update(gcs_diag_upd)
                 latest_telemetry.update(tele_upd)
-                last_usv_rx_mono = time.monotonic()
+                now_ing_mono = time.monotonic()
+                if is_s3_ingest:
+                    last_usv_rx_mono = now_ing_mono
+                    _update_node_seen_locked(
+                        "esp32_s3",
+                        last_seen_mono=now_ing_mono,
+                        device_id=device_id if node_role != "gcs_esp32" else None,
+                        ip=client_ip if node_role != "gcs_esp32" else None,
+                        link_tier=link_tier,
+                        rssi=rssi,
+                        snr=snr,
+                        temp_c=s3_temp_in,
+                        heap=s3_heap_in,
+                        fw=fw_in or None,
+                        seq=seq,
+                        src=f"CLOUD:{client_ip}",
+                    )
+                if is_gcs_ingest:
+                    _update_node_seen_locked(
+                        "esp32_gcs",
+                        last_seen_mono=now_ing_mono,
+                        device_id=device_id if (node_role == "gcs_esp32" or "GCS" in device_id.upper()) else None,
+                        ip=client_ip,
+                        link_tier=link_tier,
+                        rssi=gcs_rssi_in,
+                        temp_c=gcs_diag_upd.get("gcs_temp"),
+                        heap=gcs_diag_upd.get("gcs_heap"),
+                        fw=fw_in or None,
+                        src=f"CLOUD:{client_ip}",
+                        s3_online_reported=s3_online_in,
+                        s3_age_s=s3_age_in,
+                        tft_page=gcs_diag_upd.get("tft_page"),
+                        pkt_drop=gcs_diag_upd.get("pkt_drop"),
+                    )
                 snap_for_csv = dict(latest_telemetry)
+
+            if thermal_touched:
+                with _thermal_cache_lock:
+                    global _thermal_cache_data
+                    _thermal_cache_data = None
 
             if gps_fix:
                 check_geofence_violation(lat, lng)
@@ -4304,6 +4883,27 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 }
                 if lidar_pwm_in is not None:
                     bdiag_upd["lidar_pwm"] = lidar_pwm_in
+                if s3_temp_in is not None:
+                    bdiag_upd["s3_temp"] = round(s3_temp_in, 2)
+                if s3_heap_in is not None:
+                    bdiag_upd["s3_heap"] = s3_heap_in
+                if fw_in:
+                    bdiag_upd["fw"] = fw_in
+                if winch_mode_val is not None:
+                    bdiag_upd["winch_mode"] = winch_mode_val
+                if thermal_touched:
+                    bdiag_upd["has_thermal"] = bool(has_thermal_in)
+                    if th_obj_in is not None:
+                        bdiag_upd["thermal_obj_c"] = round(th_obj_in, 2)
+                    if th_amb_in is not None:
+                        bdiag_upd["thermal_amb_c"] = round(th_amb_in, 2)
+                    if th_max_in is not None:
+                        bdiag_upd["thermal_max_c"] = round(th_max_in, 2)
+                    if th_dt_in is not None:
+                        bdiag_upd["thermal_dt_c"] = round(th_dt_in, 2)
+                        bdiag_upd["thermal_delta_water_c"] = round(th_dt_in, 2)
+                    if th_sensor_in:
+                        bdiag_upd["thermal_sensor"] = th_sensor_in
                 _buoy_diag_cache_data.update(bdiag_upd)
 
             append_offline_csv(snap_for_csv, f"CLOUD-{device_id}")
@@ -4329,6 +4929,42 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                             daemon=True,
                         ).start()
 
+            ack_in = req_data.get("ack_ids")
+            if isinstance(ack_in, list) and ack_in:
+                try:
+                    cloud_db.ack_commands([str(x) for x in ack_in[:32]])
+                except Exception:
+                    pass
+            try:
+                cloud_db.update_shadow_reported(
+                    device_id,
+                    {
+                        "ph": round(ph, 2),
+                        "dep": round(dep, 2),
+                        "bat": round(bat, 2),
+                        "wqi": int(round(wqi)),
+                        "qcvn": qcvn_lbl,
+                        "lidar_pwm": lidar_pwm_in,
+                    },
+                )
+            except Exception:
+                pass
+            if is_s3_ingest:
+                try:
+                    fleet_manager.update_buoy(
+                        device_id, lat=lat, lng=lng, bat=bat, wqi=wqi, qcvn=qcvn_lbl, rssi=rssi or 0
+                    )
+                except Exception:
+                    pass
+            if is_s3_ingest or is_gcs_ingest:
+                pending_cmds, pending_cmd_ids = drain_cloud_pending_cmds_with_ids()
+                if pending_cmd_ids:
+                    try:
+                        cloud_db.mark_commands_delivered(pending_cmd_ids)
+                    except Exception:
+                        pass
+            else:
+                pending_cmds, pending_cmd_ids = [], []
             self._send_json(200, {
                 "ok": True,
                 "vn_wqi": int(round(wqi)),
@@ -4336,6 +4972,9 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 "pollution_sev": poll_sev,
                 "pollution_grade": poll_grade,
                 "db_rows": db_rows,
+                "pending_cmds": pending_cmds,
+                "pending_cmd_ids": pending_cmd_ids,
+                "nodes": build_nodes_snapshot(),
             })
             return
 
@@ -4481,11 +5120,16 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             if not self._is_authorized(query):
                 return
             cfg = load_gcs_config()
-            for k in ("url", "discord", "ssid", "wifi_pass"):
+            for k in ("url", "discord", "ssid", "wifi_pass", "firebase_rtdb_url"):
                 if k in req_data and req_data[k] is not None:
                     val = _sanitize_wifi_field(str(req_data[k])) if k in ("ssid", "wifi_pass") else sanitize_serial_line(str(req_data[k]))
                     if k == "url" and val and not val.startswith("https://"):
                         self._send_json(400, {"ok": False, "err": "url must start with https://"})
+                        return
+                    if k == "firebase_rtdb_url" and val and not (
+                        val.startswith("https://") and (".firebasedatabase.app" in val or ".firebaseio.com" in val)
+                    ):
+                        self._send_json(400, {"ok": False, "err": "Invalid Firebase RTDB URL"})
                         return
                     if k == "discord" and val and not (
                         val.startswith("https://discord.com/api/webhooks/")
@@ -4636,7 +5280,18 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                     seq_resp = _cmd_last_seq
                 out_cmd = sanitize_serial_line(cmd_part) if is_truthy(req_data.get("unwrap")) else sanitize_serial_line(packet_raw)
                 enq = 1 if (out_cmd and enqueue_serial_cmd(out_cmd)) else 0
-                self._send_json(200, {"ok": True, "enqueued": enq, "cmds": [out_cmd] if enq else [], "seq": seq_resp})
+                c_ids = []
+                if enq:
+                    is_estop = cmd_part.strip() == "CMD:0,90,8"
+                    c_id = ""
+                    try:
+                        c_id = cloud_db.record_command_queued(out_cmd, priority=is_estop)
+                    except Exception:
+                        c_id = ""
+                    enqueue_cloud_cmd(out_cmd, priority=is_estop, cmd_id=c_id)
+                    if c_id:
+                        c_ids.append(c_id)
+                self._send_json(200, {"ok": True, "enqueued": enq, "cmds": [out_cmd] if enq else [], "cmd_ids": c_ids, "seq": seq_resp})
                 return
 
             cmds_to_send = self._translate_query_cmds(query)
@@ -4671,14 +5326,24 @@ class GcsWebHandler(BaseHTTPRequestHandler):
 
             forward_signed = is_truthy(req_data.get("forward_signed"))
             clean_cmds = []
+            cmd_ids = []
             enqueued = 0
             for c_str in cmds_to_send:
                 out_c = sign_hmac_command(c_str, seq_used) if forward_signed else sanitize_serial_line(c_str)
-                ok_enq = enqueue_priority_estop(out_c) if (c_str == "CMD:0,90,8") else (bool(out_c) and enqueue_serial_cmd(out_c))
+                is_estop = c_str == "CMD:0,90,8"
+                ok_enq = enqueue_priority_estop(out_c) if is_estop else (bool(out_c) and enqueue_serial_cmd(out_c))
                 if ok_enq:
+                    c_id = ""
+                    try:
+                        c_id = cloud_db.record_command_queued(out_c, priority=is_estop)
+                    except Exception:
+                        c_id = ""
+                    enqueue_cloud_cmd(out_c, priority=is_estop, cmd_id=c_id)
                     enqueued += 1
                     clean_cmds.append(out_c)
-            self._send_json(200, {"ok": True, "enqueued": enqueued, "cmds": clean_cmds, "seq": seq_used})
+                    if c_id:
+                        cmd_ids.append(c_id)
+            self._send_json(200, {"ok": True, "enqueued": enqueued, "cmds": clean_cmds, "cmd_ids": cmd_ids, "seq": seq_used})
             return
 
         elif path == "/api/geofence":
@@ -4862,6 +5527,109 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             self._send_json(202, {"ok": True, "status": "started", "mode": mode, "epochs": epochs, "synth_count": synth_count})
             return
 
+        elif path == "/api/shadow/desired":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            dev_id = sanitize_serial_line(str(req_data.get("device_id") or "USV-S3-01")) or "USV-S3-01"
+            desired_in = req_data.get("desired") if isinstance(req_data.get("desired"), dict) else req_data
+            shadow = cloud_db.update_shadow_desired(dev_id, desired_in)
+            if isinstance(desired_in, dict):
+                if is_truthy(desired_in.get("estop")):
+                    enqueue_priority_estop("CMD:0,90,8")
+                    c_id = cloud_db.record_command_queued("CMD:0,90,8", device_id=dev_id, priority=True)
+                    enqueue_cloud_cmd("CMD:0,90,8", priority=True, cmd_id=c_id)
+                elif is_truthy(desired_in.get("rth")):
+                    enqueue_serial_cmd("CMD:0,90,10")
+                    c_id = cloud_db.record_command_queued("CMD:0,90,10", device_id=dev_id, priority=False)
+                    enqueue_cloud_cmd("CMD:0,90,10", priority=False, cmd_id=c_id)
+            self._send_json(200, {"ok": True, "shadow": shadow})
+            return
+
+        elif path == "/api/shadow/ack":
+            if not self._is_ingest_authorized():
+                return
+            ack_ids = req_data.get("ack_ids") if isinstance(req_data.get("ack_ids"), list) else []
+            acked = cloud_db.ack_commands([str(x) for x in ack_ids[:32]])
+            self._send_json(200, {"ok": True, "acked": acked})
+            return
+
+        elif path == "/api/calibration/nist":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            audit = hai.evaluate_nist_calibration(
+                ph_points=req_data.get("ph_points"),
+                ec_std_uscm=safe_float(req_data.get("ec_std_uscm"), 1413.0),
+                ec_meas_uscm=safe_float(req_data.get("ec_meas_uscm"), None) if req_data.get("ec_meas_uscm") is not None else None,
+                temp_c=safe_float(req_data.get("temp_c"), 25.0),
+                ntu_points=req_data.get("ntu_points"),
+                ph_opamp_gain=safe_float(req_data.get("ph_opamp_gain"), 3.0426),
+            )
+            atomic_write_json(CALIBRATION_AUDIT_PATH, audit)
+            self._send_json(200, audit)
+            return
+
+        elif path == "/api/fleet/voronoi_plan":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            poly = req_data.get("polygon") or []
+            n_buoys = safe_int(req_data.get("n_buoys", 2), 2, 1, 5)
+            self._send_json(200, cloud_ops.partition_polygon_for_fleet(poly, n_buoys=n_buoys))
+            return
+
+        elif path == "/api/incidents/ack":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            inc_id = str(req_data.get("id") or "").strip()
+            self._send_json(200, {"ok": incident_escalator.ack_incident(inc_id), "id": inc_id})
+            return
+
+        elif path == "/api/ota/register":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            entry = ota_registry.register_release(
+                role=str(req_data.get("role") or "usv_buoy"),
+                version=str(req_data.get("version") or "7.0.0"),
+                sha256_hex=str(req_data.get("sha256") or ""),
+                url=str(req_data.get("url") or ""),
+                signature=str(req_data.get("ed25519_sig") or ""),
+                min_bat_pct=safe_int(req_data.get("min_bat_pct", 60), 60, 20, 100),
+            )
+            self._send_json(200, {"ok": True, "release": entry})
+            return
+
+        elif path == "/api/devices/registry":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            action = str(req_data.get("action") or "register").strip().lower()
+            dev_id = sanitize_serial_line(str(req_data.get("device_id") or ""))
+            if not dev_id:
+                self._send_json(400, {"ok": False, "err": "device_id required"})
+                return
+            if action == "revoke":
+                ok_rev = device_registry.revoke_device(dev_id)
+                self._send_json(200, {"ok": ok_rev, "device_id": dev_id, "revoked": ok_rev})
+            else:
+                rec = device_registry.register_device(
+                    dev_id,
+                    role=str(req_data.get("role") or "buoy"),
+                    key=req_data.get("key"),
+                )
+                self._send_json(200, {"ok": True, "device": rec})
+            return
+
+        elif path == "/api/science/bathymetry_dod":
+            cur_pts = req_data.get("current_points") or []
+            base_pts = req_data.get("baseline_points")
+            cell_a = safe_float(req_data.get("cell_area_m2"), 4.0, 0.25, 1000.0)
+            self._send_json(200, hai.compute_bathymetry_volume_dod(cur_pts, base_pts, cell_area_m2=cell_a))
+            return
+
         self._send_json(404, {"ok": False, "err": "Not Found"})
 
     def _serve_public_file(self, rel_path: str, content_type_override: str = None) -> bool:
@@ -4906,6 +5674,7 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        global _sse_clients_count
         url_parts = urllib.parse.urlparse(self.path)
         path = url_parts.path
 
@@ -5021,6 +5790,12 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 "crc_err": snap.get("crc_err", 0),
                 "sim4g_trb": snap.get("sim4g_trb", None),
                 "trilink": snap.get("trilink", 0),
+                "has_thermal": bool(snap.get("has_thermal", False)),
+                "thermal_max_c": safe_float(snap.get("thermal_max_c"), 0.0),
+                "thermal_obj_c": snap.get("thermal_obj_c"),
+                "thermal_amb_c": snap.get("thermal_amb_c"),
+                "thermal_dt_c": snap.get("thermal_dt_c"),
+                "thermal_sensor": snap.get("thermal_sensor", "NONE"),
                 "tft_page": hw_snap.get("tft_page", 0),
                 "gear": hw_snap.get("gear", 1),
                 "auto": bool(hw_snap.get("auto", False)),
@@ -5088,6 +5863,8 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             if not SSE_STREAM_SEMAPHORE.acquire(blocking=False):
                 self._send_json(503, {"ok": False, "err": "Too many concurrent SSE streams"})
                 return
+            with _sse_lock:
+                _sse_clients_count += 1
             self.close_connection = True
             try:
                 self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -5128,6 +5905,8 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
                 pass
             finally:
+                with _sse_lock:
+                    _sse_clients_count = max(0, _sse_clients_count - 1)
                 SSE_STREAM_SEMAPHORE.release()
             return
 
@@ -5154,16 +5933,37 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         elif path == "/api/health":
             with telemetry_lock:
                 rx_mono = last_usv_rx_mono
+            with _ingest_lock:
+                ing_cnt = int(_ingest_rx_count)
             rx_age = round(max(0.0, time.monotonic() - rx_mono), 1) if rx_mono > 0 else 0.0
             self._send_json(200, {
                 "ok": True,
                 "pid": os.getpid(),
+                "cloud_only": is_cloud_only_mode(),
                 "uptime_s": round(max(0.0, time.monotonic() - _server_start_mono), 1),
                 "threads": threading.active_count(),
                 "rss_mb": _get_process_rss_mb(),
                 "serial_rx_age_s": rx_age,
+                "ingest_rx_count": ing_cnt,
                 "queue_len": cmd_queue.qsize(),
+                "cloud_cmd_queue_len": get_cloud_cmd_queue_len(),
             })
+            return
+
+        elif path == "/api/cloud_cmds":
+            if not self._is_ingest_authorized():
+                return
+            p_cmds, p_ids = drain_cloud_pending_cmds_with_ids()
+            if p_ids:
+                try:
+                    cloud_db.mark_commands_delivered(p_ids)
+                except Exception:
+                    pass
+            self._send_json(200, {"ok": True, "pending_cmds": p_cmds, "pending_cmd_ids": p_ids})
+            return
+
+        elif path == "/api/nodes":
+            self._send_json(200, {"ok": True, "ts": time.time(), **build_nodes_snapshot()})
             return
 
         elif path == "/api/auth_status":
@@ -5481,15 +6281,9 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             return
 
         elif path == "/api/lidar_pwm":
-            qs = urllib.parse.parse_qs(url_parts.query)
-            if not self._is_authorized(qs):
-                return
-            try:
-                val = int(qs.get("val", ["180"])[0])
-            except ValueError:
-                self._send_json(400, {"ok": False, "err": "Invalid val"})
-                return
-            self._send_json(200, _forward_lidar_pwm(val))
+            with telemetry_lock:
+                cur_pwm = safe_int(latest_telemetry.get("lidar_pwm"), 180, 0, 255)
+            self._send_json(200, {"ok": True, "pwm": cur_pwm, "lidar_pwm": cur_pwm, "readonly": True})
             return
 
         elif path == "/api/cloud_export_csv":
@@ -5511,6 +6305,9 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             return
 
         elif path == "/api/lidar_export_csv":
+            qs = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(qs):
+                return
             snap = _fetch_live_lidar_scan()
             usv = snap.get("usv") or {}
             lines = ["lat,lng,hdg,roll,pitch,angle_deg,dist_mm,x_m,z_m,intensity"]
@@ -5543,6 +6340,8 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             if not SSE_STREAM_SEMAPHORE.acquire(blocking=False):
                 self._send_json(503, {"ok": False, "err": "Too many concurrent SSE streams"})
                 return
+            with _sse_lock:
+                _sse_clients_count += 1
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -5560,6 +6359,8 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
             finally:
+                with _sse_lock:
+                    _sse_clients_count = max(0, _sse_clients_count - 1)
                 SSE_STREAM_SEMAPHORE.release()
 
         elif path == "/api/export/gpx":
@@ -5687,6 +6488,128 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             })
             return
 
+        elif path == "/api/science/intelligence":
+            query = urllib.parse.parse_qs(url_parts.query)
+            sample, rows, is_demo, _, sc_name = _get_analytics_context(query)
+            tan_v = safe_float((query.get("tan") or ["1.0"])[0], 1.0, 0.0, 50.0)
+            species_v = str((query.get("species") or ["shrimp"])[0] or "shrimp").strip().lower()
+            wb_v = str((query.get("water_body") or ["lake"])[0] or "lake").strip().lower()
+            intel = hai.build_full_science_intelligence(
+                sample, rows, profile=sample.get("prf"), tan_mgl=tan_v, species=species_v, water_body=wb_v
+            )
+            intel["is_demo"] = is_demo
+            intel["scenario"] = sc_name
+            intel["chain_status"] = cloud_db.verify_evidence_chain(limit=100)
+            intel["shadow"] = cloud_db.get_device_shadow("USV-S3-01")
+            self._send_json(200, intel)
+            return
+
+        elif path == "/api/legal_citations":
+            query = urllib.parse.parse_qs(url_parts.query)
+            sample, _, is_demo, _, _ = _get_analytics_context(query)
+            wb_v = str((query.get("water_body") or ["lake"])[0] or "lake").strip().lower()
+            res_cit = hai.evaluate_environmental_law_citations(sample, water_body=wb_v)
+            res_cit["is_demo"] = is_demo
+            self._send_json(200, res_cit)
+            return
+
+        elif path == "/api/audit/verify_chain":
+            query = urllib.parse.parse_qs(url_parts.query)
+            lim = safe_int((query.get("limit") or ["500"])[0], 500, 1, 5000)
+            self._send_json(200, cloud_db.verify_evidence_chain(limit=lim))
+            return
+
+        elif path == "/api/shadow":
+            query = urllib.parse.parse_qs(url_parts.query)
+            dev_id = sanitize_serial_line((query.get("device_id") or ["USV-S3-01"])[0]) or "USV-S3-01"
+            self._send_json(200, {
+                "ok": True,
+                "shadow": cloud_db.get_device_shadow(dev_id),
+                "commands": cloud_db.get_recent_commands(20),
+            })
+            return
+
+        elif path == "/api/calibration/nist":
+            if os.path.isfile(CALIBRATION_AUDIT_PATH):
+                try:
+                    with open(CALIBRATION_AUDIT_PATH, "r", encoding="utf-8") as cfh:
+                        self._send_json(200, json.load(cfh))
+                        return
+                except (OSError, ValueError):
+                    pass
+            self._send_json(200, {"ok": True, "calibrated": False})
+            return
+
+        elif path == "/api/export/fair_bundle":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            _, rows, _, _, _ = _get_analytics_context(query)
+            cal_data = None
+            if os.path.isfile(CALIBRATION_AUDIT_PATH):
+                try:
+                    with open(CALIBRATION_AUDIT_PATH, "r", encoding="utf-8") as cfh:
+                        cal_data = json.load(cfh)
+                except (OSError, ValueError):
+                    cal_data = None
+            chain_st = cloud_db.verify_evidence_chain(limit=500)
+            bundle = hai.build_fair_science_bundle(rows, cal_audit=cal_data, chain_status=chain_st)
+            raw_b = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="chemstation_fair_bundle.json"')
+            self.send_header("Content-Length", str(len(raw_b)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw_b)
+            return
+
+        elif path == "/metrics":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            with telemetry_lock:
+                snap = copy.deepcopy(latest_telemetry)
+                rx_mono = last_usv_rx_mono
+            with _ingest_lock:
+                ing_cnt = int(_ingest_rx_count)
+            health = {
+                "uptime_s": round(max(0.0, time.monotonic() - _server_start_mono), 1),
+                "ingest_rx_count": ing_cnt,
+                "rss_mb": _get_process_rss_mb(),
+                "serial_rx_age_s": round(max(0.0, time.monotonic() - rx_mono), 1) if rx_mono > 0 else 0.0,
+            }
+            prom_txt = cloud_ops.render_prometheus_metrics(
+                snap, health, cloud_db.verify_evidence_chain(limit=100), build_nodes_snapshot()
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Content-Length", str(len(prom_txt)))
+            self.end_headers()
+            self.wfile.write(prom_txt)
+            return
+
+        elif path == "/api/fleet":
+            self._send_json(200, fleet_manager.get_fleet_snapshot())
+            return
+
+        elif path == "/api/incidents":
+            self._send_json(200, {"ok": True, "incidents": incident_escalator.list_incidents()})
+            return
+
+        elif path == "/api/ota/manifest":
+            query = urllib.parse.parse_qs(url_parts.query)
+            role_q = (query.get("role") or [None])[0]
+            self._send_json(200, ota_registry.get_manifest(role=role_q))
+            return
+
+        elif path == "/api/devices/registry":
+            query = urllib.parse.parse_qs(url_parts.query)
+            if not self._is_authorized(query):
+                return
+            self._send_json(200, {"ok": True, "devices": device_registry.list_devices()})
+            return
+
         elif path == "/api/replay":
             query = urllib.parse.parse_qs(url_parts.query)
             sample, rows, is_demo, _, sc_name = _get_analytics_context(query)
@@ -5789,7 +6712,7 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             if self._serve_public_file("cockpit.html"):
                 return
 
-        elif path in ("/cloud", "/mobile", "/cloud.html"):
+        elif path in ("/cloud", "/mobile", "/app", "/cloud.html"):
             if self._serve_public_file("cloud_dashboard_mobile.html"):
                 return
 
@@ -5815,6 +6738,14 @@ class GcsWebHandler(BaseHTTPRequestHandler):
 
         elif path in ("/lcd", "/tft", "/mfd", "/lcd.html", "/lcd_screen.html"):
             if self._serve_public_file("lcd_screen.html"):
+                return
+
+        elif path in ("/twin", "/ar", "/sandbox", "/digital_twin_lab.html"):
+            if self._serve_public_file("digital_twin_lab.html"):
+                return
+
+        elif path in ("/public_widget", "/park", "/public_widget.html"):
+            if self._serve_public_file("public_widget.html"):
                 return
 
         elif path in ("/", "", "/sentinel", "/dashboard", "/studio", "/ai", "/sentinel.html", "/index.html"):
@@ -6043,14 +6974,24 @@ class GcsWebHandler(BaseHTTPRequestHandler):
 
         enqueued = 0
         clean_cmds = []
+        cmd_ids = []
         for cmd_str in cmds_to_send:
             sanitized = sanitize_serial_line(cmd_str)
-            ok_enq = enqueue_priority_estop(sanitized) if (sanitized == "CMD:0,90,8") else (bool(sanitized) and enqueue_serial_cmd(sanitized))
+            is_estop = sanitized == "CMD:0,90,8"
+            ok_enq = enqueue_priority_estop(sanitized) if is_estop else (bool(sanitized) and enqueue_serial_cmd(sanitized))
             if ok_enq:
+                c_id = ""
+                try:
+                    c_id = cloud_db.record_command_queued(sanitized, priority=is_estop)
+                except Exception:
+                    c_id = ""
+                enqueue_cloud_cmd(sanitized, priority=is_estop, cmd_id=c_id)
                 enqueued += 1
                 clean_cmds.append(sanitized)
+                if c_id:
+                    cmd_ids.append(c_id)
 
-        self._send_json(200, {"ok": True, "enqueued": enqueued, "cmds": clean_cmds})
+        self._send_json(200, {"ok": True, "enqueued": enqueued, "cmds": clean_cmds, "cmd_ids": cmd_ids})
 
     def load_3d_html(self):
         """Load 3D WebGL map HTML from public/water_map_3d.html or firmware gzip PROGMEM fallback."""
@@ -6227,20 +7168,27 @@ def google_sheets_sync_worker():
 
 
 def start_server(port=8080, bind_host=None):
-    t_wifi = threading.Thread(target=buoy_wifi_udp_thread, daemon=True)
-    t_wifi.start()
+    global _active_bind_host
+    cloud_only = is_cloud_only_mode()
+    if not cloud_only:
+        t_wifi = threading.Thread(target=buoy_wifi_udp_thread, daemon=True)
+        t_wifi.start()
     if bind_host is None:
         env_host = os.environ.get("GCS_BIND_HOST", "").strip()
-        bind_host = env_host if env_host else ("0.0.0.0" if "--lan" in sys.argv else "127.0.0.1")
+        bind_host = env_host if env_host else ("0.0.0.0" if ("--lan" in sys.argv or cloud_only) else "127.0.0.1")
+    _active_bind_host = bind_host
     server = ReusableThreadingHTTPServer((bind_host, port), GcsWebHandler)
     display_host = "localhost" if bind_host in ("0.0.0.0", "127.0.0.1") else bind_host
     url = f"http://{display_host}:{port}/3d"
     print("\n" + "=" * 65)
     print(" [✓] TRẠM ĐIỀU KHIỂN GCS WEB DASHBOARD & 3D MAP ĐÃ SẴN SÀNG!")
+    if cloud_only:
+        print(" [☁] CHE DO CLOUD-ONLY (Khong quet cong USB Serial / UDP LAN)")
     print(f" [👉] BIND HOST:          {bind_host}:{port}")
     print(f" [👉] BẢN ĐỒ 3D WEBGL:    {url}")
     print(f" [👉] DASHBOARD TỔNG HỢP: http://{display_host}:{port}")
-    print(f" [🔐] GCS_ADMIN_TOKEN:    {GCS_ADMIN_TOKEN}")
+    tok_masked = (GCS_ADMIN_TOKEN[:4] + "****" + GCS_ADMIN_TOKEN[-2:]) if len(GCS_ADMIN_TOKEN) >= 8 else "****"
+    print(f" [🔐] GCS_ADMIN_TOKEN:    {tok_masked} (lưu tại {os.path.basename(GCS_CFG_PATH)})")
     print("=" * 65)
 
     if "--no-browser" not in sys.argv:
@@ -6257,9 +7205,72 @@ def start_server(port=8080, bind_host=None):
         server.server_close()
 
 
+def firebase_rtdb_sync_worker():
+    """Background worker mirroring live node snapshots to Firebase RTDB when configured."""
+    fail_streak = 0
+    next_retry_mono = 0.0
+    while True:
+        time.sleep(3.0)
+        now_m = time.monotonic()
+        if now_m < next_retry_mono:
+            continue
+        cfg = load_gcs_config()
+        rtdb_url = (os.environ.get("FIREBASE_RTDB_URL") or cfg.get("firebase_rtdb_url") or "").strip().rstrip("/")
+        if not rtdb_url or not rtdb_url.startswith("https://") or (
+            ".firebasedatabase.app" not in rtdb_url and ".firebaseio.com" not in rtdb_url
+        ):
+            continue
+        ingest_key = (os.environ.get("USV_INGEST_KEY") or GCS_ADMIN_TOKEN or "").strip()
+        if not ingest_key:
+            continue
+        snap = build_telemetry_snapshot()
+        nodes = snap.get("nodes") or {}
+        if not isinstance(nodes, dict):
+            continue
+        try:
+            pushed_any = False
+            for node_name in ("esp32_s3", "esp32_gcs", "esp32_cam"):
+                nd = nodes.get(node_name) or {}
+                if not nd.get("online"):
+                    continue
+                if node_name == "esp32_s3":
+                    data_obj = {k: v for k, v in snap.items() if k not in ("nodes", "prf")}
+                    data_obj["node_role"] = "buoy_s3"
+                elif node_name == "esp32_gcs":
+                    data_obj = dict(nd)
+                    data_obj["node_role"] = "gcs_esp32"
+                    data_obj["gcs_online"] = True
+                else:
+                    data_obj = dict(nd)
+                    data_obj["cam_ai"] = snap.get("cam_ai") or {}
+                data_obj["server_ts"] = {".sv": "timestamp"}
+                body = json.dumps({"_k": ingest_key, "data": data_obj}, ensure_ascii=False).encode("utf-8")
+                req = urllib.request.Request(
+                    f"{rtdb_url}/live/{node_name}.json",
+                    data=body,
+                    method="PUT",
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=4) as resp:
+                    _ = resp.status
+                pushed_any = True
+            if pushed_any:
+                fail_streak = 0
+        except Exception as exc:
+            fail_streak = min(fail_streak + 1, 6)
+            next_retry_mono = time.monotonic() + min(3.0 * (2 ** fail_streak), 120.0)
+            bridge_log.debug("[RTDB-SYNC] Loi day Firebase RTDB: %s", exc)
+
+
 if __name__ == "__main__":
     pref_port = None
     port = 8080
+    try:
+        env_port = int(os.environ.get("PORT", "8080") or 8080)
+        if 1 <= env_port <= 65535:
+            port = env_port
+    except (TypeError, ValueError):
+        port = 8080
     for arg in sys.argv[1:]:
         if arg.upper().startswith("COM") or arg.startswith("/dev/"):
             pref_port = arg
@@ -6271,12 +7282,15 @@ if __name__ == "__main__":
 
     cloud_db.init_db()
     init_history_cache_from_csv()
-    t = threading.Thread(target=serial_reader_thread, args=(pref_port,), daemon=True)
-    t.start()
+    if not is_cloud_only_mode() or pref_port is not None:
+        t = threading.Thread(target=serial_reader_thread, args=(pref_port,), daemon=True)
+        t.start()
     t_hb = threading.Thread(target=heartbeat_writer_thread, daemon=True)
     t_hb.start()
     t_sync = threading.Thread(target=google_sheets_sync_worker, daemon=True)
     t_sync.start()
+    t_rtdb = threading.Thread(target=firebase_rtdb_sync_worker, daemon=True)
+    t_rtdb.start()
     t_dc = threading.Thread(target=discord_auto_reporter_thread, daemon=True)
     t_dc.start()
     start_server(port)

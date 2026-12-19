@@ -622,7 +622,10 @@ void updateCoulombAndTieredPower() {
     return;
   }
 
-  float loadA  = acs712Valid ? (max(0.0f, valSignedAmp) + 0.35f) : ((float)max(abs(curMotor), curMotorMaxAbs) / 255.0f * 1.4f + 0.35f);
+  float idleFloorA = (curMotor != 0 || curMotorMaxAbs > 0) ? 0.35f : 0.0f;
+  float loadA  = acs712Valid
+    ? (max(0.0f, valSignedAmp) + idleFloorA)
+    : (((curMotor != 0 || curMotorMaxAbs > 0) ? ((float)max(abs(curMotor), curMotorMaxAbs) / 255.0f * 1.4f + 0.35f) : 0.0f));
   float chargeA = solarChargingActive ? max(0.0f, valSolarAmp) : 0.0f;
   coulombState.updateSample(valVolt3S, loadA, chargeA, dtMs, forcedBatteryCells);
 

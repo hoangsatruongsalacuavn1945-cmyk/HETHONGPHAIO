@@ -1,0 +1,12 @@
+name = "usv-aqua-sentinel-edge"
+main = "cloudflare_worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+FIREBASE_RTDB_URL = "https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app"
+
+# Bind your Cloudflare D1 database ID before deploying: wrangler d1 create usv_edge_db
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "usv_edge_db"
+# database_id = "<YOUR_D1_DATABASE_ID>"

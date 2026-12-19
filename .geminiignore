@@ -1,0 +1,79 @@
+# FinOps .geminiignore — Block build noise, binaries, logs, secrets & legacy one-offs
+
+# Build & Python/Node caches
+.pio/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+node_modules/
+package-lock.json
+
+# Logs, offline dumps, scratch & runtime data
+*.log
+*.log.*
+logs/
+scratch/
+data/
+gsheets_offline.csv*
+gsheets_retry_queue.json
+
+# Secrets & OS/IDE noise
+.env
+.env.*
+!.env.example
+hisense_keys/
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+
+# Binary assets & compiled firmware artifacts
+*.xlsx
+docs/*.xlsx
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.ico
+*.webp
+*.pdf
+*.mp4
+*.bin
+*.elf
+*.map
+component_images/
+
+# Cold skill archive (if ever placed locally)
+.agents/skills-archive/
+
+# Legacy one-off patch/inspect scripts in tools/
+tools/patch_*.py
+tools/inspect_*.py
+tools/print_*.py
+tools/extract_*.py
+tools/build_unified_3d_map.py
+tools/_check_3d_syntax.js
+!tools/setup_agent_skills.ps1
+!tools/check_*.py
+
+# Unrelated legacy root scripts/files (mirrored from .gitignore)
+Chon
+check_mute.py
+debug_pyvidaa.py
+gui_lenh_tat_tivi.py
+set_vol0.py
+test_all_combos.py
+test_mute.py
+BAT_TAT_MAY_TU_XA.bat
+remote_shutdown_server.py
+PCCommandCenter.vbs
+SETUP_AUTORUN_FIREWALL.bat
+KICH_HOAT_VIRTUAL_MACHINE_PLATFORM.bat
+main.py
+nap_code.py
+NAP_CODE_ROBOT.bat
+ORC_2027_ROBOT_YOLO_UNO.json
+web_dieu_khien_robot.html

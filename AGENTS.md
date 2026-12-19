@@ -1,34 +1,31 @@
-# Antigravity Autonomous Agent & Multi-Agent Orchestration Rules
+# ChemStation AI — Workspace Agent & Token Guide
 
-## 1. Zero-Waste Token Protocol & Atomic Precision (`recursive-context-pruning-token-budgeting`)
-- **Atomic Precision**: Eliminate filler phrases, conversational fluff, and unnecessary preambles. Start responses directly with actionable code, results, or concise architectural decisions.
-- **Scoped Reads**: Never dump large files (>300 lines) into context unless strictly necessary. Use line-range parameters (`StartLine`, `EndLine`) to inspect only relevant functions/blocks.
-- **Prompt Cache Alignment (`prompt-caching`)**: Maintain stable prompt prefixes to maximize KV-cache hits, reducing repeated input token costs by up to 90%.
-- **Context Compression & Pruning (`context-compression`, `context-optimization`)**: When session history grows, summarize completed steps into compact state strings to prevent context degradation and token burnout.
+## 1. Project Core & Hard Invariants
+- **System**: USV Buoy (`ESP32-S3`) + Ground Station (`ESP32` + TFT) + ESP32-CAM (`TinyML`) + Python GCS/Cloud DB/AI/Sheets Bridge + Three.js 3D/LiDAR Maps + Firebase PWA.
+- **Data Integrity Rule**: NEVER fabricate or default missing sensor values (must show `CHUA CAM` / `THIEU` / `0`, never fake `7.0 pH`, `28 °C`, or mock GPS).
+- **LoRa / OTA Safety**: Keep LoRa Ra-02 packets `< 250 B` with keyed CRC-8; preserve `min_spiffs.csv` dual-slot OTA (`0xE9` + MD5) and Demo/Live isolation in 3D/web dashboards.
 
-## 2. Multi-Model Routing Hierarchy (`tokenwise`, `local-llm-expert`)
-- **Tier 0 (Zero-Token / Local Offline)**: Run local models (Ollama: Qwen 2.5 Coder, DeepSeek-R1, Llama 3.3) via the configured MCP server (`ollama-local-models`) for 100% offline, zero-token cost tasks.
-- **Tier 1 (Ultra-Low Token / High Speed)**: Use Gemini Flash / Flash-Lite for routine operations (file reading, formatting, unit test runs, git workflows, simple syntax fixes).
-- **Tier 2 (Deep Reasoning / Flagship)**: Use Gemini 4 Argon / Gemini Pro strictly for multi-domain architectural decomposition, complex algorithm design, and security reviews.
+## 2. Large-File Token Guardrails (Mandatory)
+| File | Size | Read Rule |
+|---|---|---|
+| `src/ground_station/main.cpp` | ~176 KB | Search symbol first; `read_file` <= 150 lines only |
+| `src/usv_buoy/main.cpp` | ~148 KB | Search symbol first; `read_file` <= 150 lines only |
+| `src/ground_station/web_3d_map.h` | ~127 KB | Search target block; never dump full header |
+| `*.html` (`index.html`, `water_map_3d.html`, `test_3d.html`, `public/*.html`) | 119–132 KB | Locate `<script>`/`<style>` lines first; read <= 150 lines |
 
-## 3. Intelligent Task Evaluation & Skill Routing (`antigravity-skill-orchestrator`)
-- **Simple / Contained Tasks**: Execute directly using standard file editing, search, and terminal tools without unnecessary skill or subagent overhead.
-- **Complex / Multi-Domain Tasks**: Decompose using `concise-planning`, route to specialized skills in `.agents/skills` (or `~/.gemini/config/skills`), and orchestrate via subagents when tasks are independent.
-- **Full Skill Library**: Backed by `C:\Users\chuno\.agents\skills` (1,860+ skills).
+## 3. Domain -> Subagent -> Skill -> Verification Matrix
+| Domain | Primary Subagent (Model) | Workspace Skills (`.agents/skills/`) | Mandatory Verification |
+|---|---|---|---|
+| ESP32 Firmware & Hardware | `firmware-iot-specialist` (`inherit`) | `cpp-pro`, `c-pro`, `firmware-analyst` | `pio run -e esp32-s3-devkitc-1` / `esp32dev_gcs` / `esp32cam` |
+| Python GCS, Cloud DB, AI & Sheets | `python-cloud-specialist` (`flash`) | `python-pro`, `google-sheets-automation`, `xlsx-official` | `python -m py_compile <file>` / `pytest tests/test_all_suite.py` |
+| 3D WebGL, LiDAR, Dashboards & PWA | `ui-3d-specialist` (`flash`) | `threejs-skills`, `3d-web-experience`, `frontend-design`, `progressive-web-app`, `firebase` | JS syntax check (`node --check`) |
+| Architecture & Security | `system-architect` / `security-auditor` (`inherit`) | Global core (`architecture-patterns`, `security-audit`) | Spec & threat review |
+| QA, Diff Review & Debug | `test-engineer` / `code-reviewer` (`flash`), `debugger` (`inherit`) | Global core (`systematic-debugging`, `verification-before-completion`) | Re-run exact failing/target checks |
 
-## 4. Multi-Agent & Subagent Orchestration (`subagent-driven-development`, `dispatching-parallel-agents`)
-When handling large features, multi-file debugging, or independent subsystems:
-1. **Define Clear Scopes**: Assign strict file/folder boundaries to each subagent so two agents never write to the same file simultaneously.
-2. **Specialized Subagent Roles**:
-   - `architect-planner`: System architecture, task decomposition, and Stage-1 Spec Compliance Review.
-   - `fullstack-coder`: Python backend, APIs, Google Sheets bridges, and C++/ESP32 firmware implementation.
-   - `ui-3d-specialist`: 3D WebGL/Three.js scenes (`water_map_3d.html`, `test_3d.html`), GCS dashboards, and UI/UX polish.
-   - `qa-debugger`: Root-cause debugging (`systematic-debugging`), syntax/runtime validation (`lint-and-validate`), and Stage-2 Code Quality Review.
-   - Built-in `research` / `self` / `image-generator` subagents for codebase exploration, isolated execution, and media generation.
-
-## 5. Evidence-Based Quality Gates (`verification-before-completion`)
-- Never claim a task is complete without verification evidence:
-  - Python files: verify syntax (`python -m py_compile <file>`) or run tests.
-  - JS/HTML files: verify scripts, DOM bindings, and check for console/syntax errors.
-  - C++/PlatformIO files: verify build/include integrity.
-- Preserve existing working features and comments unless explicitly asked to remove them.
+## 4. On-Demand Skill Archive Loader
+Keep `.agents\skills\` locked to the 12 active project skills. To search or temporarily load any skill from the 1,867-skill cold archive without bloating prompts:
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup_agent_skills.ps1 -Status
+powershell -ExecutionPolicy Bypass -File tools\setup_agent_skills.ps1 -Search "<keyword>"
+powershell -ExecutionPolicy Bypass -File tools\setup_agent_skills.ps1 -Add "<skill-name>"
+```

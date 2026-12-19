@@ -7,8 +7,13 @@
   'use strict';
 
   const DEFAULT_HOME = Object.freeze({ lat: 21.05482, lng: 105.82145 });
-  const GAS_DEFAULT_URL = 'https://script.google.com/macros/s/AKfycbzcdsFjdE1jkOlEQcafJ4BhnYB4wLumgYNlLkmcj7EeUUatMWIqFr6OJZfGpW2uuB1hZg/exec';
+  const GAS_DEFAULT_URL = (typeof localStorage !== 'undefined' && localStorage.getItem('usv_gas_url')) || '';
   const SHEETS_EDIT_URL = 'https://docs.google.com/spreadsheets/d/188ibulljtyfxsrM7BwbESRmD0rsrUSVqY60F3cL4FII/edit';
+  const FIREBASE_RTDB_URLS = Object.freeze([
+    'https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app',
+    'https://usv-aqua-sentinel-default-rtdb.firebaseio.com'
+  ]);
+  const RTDB_URL_STORAGE_KEY = 'usv_rtdb_url';
 
   function escapeHtml(str) {
     return String(str == null ? '' : str)
@@ -409,7 +414,18 @@
         sonar_f_cm: latest.sonar_f_cm,
         dist_src: latest.dist_src,
         cam_online: latest.cam_online,
-        cam_ai: latest.cam_ai
+        cam_ai: latest.cam_ai,
+        nodes: latest.nodes,
+        thermal_obj_c: latest.thermal_obj_c,
+        thermal_amb_c: latest.thermal_amb_c,
+        thermal_max_c: latest.thermal_max_c,
+        thermal_delta_water_c: latest.thermal_delta_water_c ?? latest.thermal_dt_c,
+        thermal_sensor: latest.thermal_sensor,
+        has_thermal: latest.has_thermal,
+        s3_temp: latest.s3_temp ?? latest.s3t,
+        s3_heap: latest.s3_heap,
+        gcs_temp: latest.gcs_temp ?? latest.gcst,
+        gcs_heap: latest.gcs_heap
       };
       if (input.sheets.Profile_3Tang && Array.isArray(input.sheets.Profile_3Tang.last)) {
         const pr = input.sheets.Profile_3Tang.last;
@@ -505,6 +521,46 @@
     const online = d.online !== undefined ? Boolean(d.online) : (freshTs === true);
     const stale = d.stale !== undefined ? Boolean(d.stale) : (!online || freshTs === false);
 
+    const s3Temp = finiteOrNull(d.s3_temp ?? d.s3t);
+    const s3Heap = finiteOrNull(d.s3_heap);
+    const gcsTemp = finiteOrNull(d.gcs_temp ?? d.gcst);
+    const gcsHeap = finiteOrNull(d.gcs_heap);
+    const thermalObjC = finiteOrNull(d.thermal_obj_c ?? d.obj_c);
+    const thermalAmbC = finiteOrNull(d.thermal_amb_c ?? d.amb_c);
+    const thermalMaxC = finiteOrNull(d.thermal_max_c ?? d.max_c);
+    const rawThermalDelta = finiteOrNull(d.thermal_delta_water_c ?? d.thermal_dt_c ?? d.delta_water_c);
+    const thermalDeltaWaterC = rawThermalDelta !== null
+      ? +rawThermalDelta.toFixed(2)
+      : ((thermalObjC !== null && temp !== null && temp > 0.1) ? +(thermalObjC - temp).toFixed(2) : null);
+    const thermalSensor = (d.thermal_sensor != null && String(d.thermal_sensor).trim())
+      ? String(d.thermal_sensor).trim()
+      : null;
+
+    const normNodeEntry = (rawNode, fallbackOnline, fallbackTier, fallbackRssi, fallbackTemp, fallbackHeap, fallbackFrames) => {
+      const n = (rawNode && typeof rawNode === 'object' && !Array.isArray(rawNode)) ? rawNode : null;
+      const isUp = n ? Boolean(n.online !== undefined ? n.online : (String(n.state || n.status || '').toUpperCase() === 'ONLINE')) : Boolean(fallbackOnline);
+      const rawState = n && (n.state || n.status) ? String(n.state || n.status).toUpperCase() : (isUp ? 'ONLINE' : 'OFFLINE');
+      const state = (rawState === 'ONLINE' || rawState === 'DEGRADED' || rawState === 'OFFLINE') ? rawState : (isUp ? 'ONLINE' : 'OFFLINE');
+      return Object.assign({}, n || {}, {
+        online: isUp,
+        state: state,
+        age_s: n ? finiteOrNull(n.age_s) : null,
+        link_tier: (n && n.link_tier) ? String(n.link_tier) : (fallbackTier || null),
+        rssi: n ? finiteOrNull(n.rssi) : finiteOrNull(fallbackRssi),
+        frames: n ? finiteOrNull(n.frames ?? n.frames_rx) : finiteOrNull(fallbackFrames),
+        temp_c: n ? finiteOrNull(n.temp_c ?? n.temp) : finiteOrNull(fallbackTemp),
+        heap_b: n ? finiteOrNull(n.heap_b ?? n.heap) : finiteOrNull(fallbackHeap)
+      });
+    };
+
+    const rawNodes = (d.nodes && typeof d.nodes === 'object' && !Array.isArray(d.nodes)) ? d.nodes : null;
+    const nodes = {
+      esp32_s3: normNodeEntry(rawNodes && (rawNodes.esp32_s3 || rawNodes.buoy || rawNodes.s3), online, d.link_tier || d.port || '4G/LORA', rssiDbm, s3Temp, s3Heap, finiteOrNull(d.seq)),
+      esp32_gcs: normNodeEntry(rawNodes && (rawNodes.esp32_gcs || rawNodes.gcs), Boolean((gcsTemp !== null && gcsTemp > 0) || (gcsHeap !== null && gcsHeap > 0) || (d.port && String(d.port) !== '4G-CLOUD' && online)), d.port || 'LORA_GCS', rssiDbm, gcsTemp, gcsHeap, finiteOrNull(d.crc_ok)),
+      esp32_cam: normNodeEntry(rawNodes && (rawNodes.esp32_cam || rawNodes.cam), Boolean(d.cam_online), 'WIFI_CAM', null, null, null, finiteOrNull(d.cam_frames_rx)),
+      server: normNodeEntry(rawNodes && rawNodes.server, Boolean(d.sync_ts || online || d.port), 'GCS_HTTP', null, null, null, finiteOrNull(d.ingest_rx_count))
+    };
+
     return {
       ts: rawTs,
       online: online,
@@ -526,6 +582,9 @@
       batpct: batPct !== null ? Math.round(batPct) : null,
       amp: amp !== null ? +amp.toFixed(2) : null,
       watt: watt !== null ? +watt.toFixed(2) : null,
+      solv: finiteOrNull(d.solv),
+      solw: finiteOrNull(d.solw),
+      bstv: finiteOrNull(d.bstv),
       roll: finiteOrNull(d.roll),
       pitch: finiteOrNull(d.pitch),
       hdg: hdg,
@@ -551,21 +610,50 @@
       dist_r: finiteOrNull(d.dist_r) ?? 0,
       hwm: finiteOrNull(d.hwm) ?? 0,
       adf: finiteOrNull(d.adf) ?? 0,
-      s3t: finiteOrNull(d.s3t),
-      gcst: finiteOrNull(d.gcst),
+      s3t: s3Temp,
+      s3_temp: s3Temp,
+      s3_heap: s3Heap,
+      gcst: gcsTemp,
+      gcs_temp: gcsTemp,
+      gcs_heap: gcsHeap,
       mtmp: finiteOrNull(d.mtmp),
       ph_mv: finiteOrNull(d.ph_mv),
+      ph_slope_pct: finiteOrNull(d.ph_slope_pct),
       mah: finiteOrNull(d.mah),
       rmin: finiteOrNull(d.rmin),
       lora_prof: finiteOrNull(d.lora_prof),
+      lora_ready: d.lora_ready !== undefined ? Boolean(d.lora_ready) : (rssiDbm !== null && rssiDbm < 0),
+      link_tier: d.link_tier ? String(d.link_tier) : null,
+      link_mode: d.link_mode ? String(d.link_mode) : null,
+      crc_ok: finiteOrNull(d.crc_ok),
+      crc_err: finiteOrNull(d.crc_err),
+      pkt_drop: finiteOrNull(d.pkt_drop),
+      pdr_pct: finiteOrNull(d.pdr_pct),
       mot_l: finiteOrNull(d.mot_l),
       mot_r: finiteOrNull(d.mot_r),
       rudder: finiteOrNull(d.rudder ?? d.rud),
+      gear: finiteOrNull(d.gear),
+      auto: Boolean(d.auto),
+      rth: Boolean(d.rth),
+      anchor: Boolean(d.anchor),
+      obs_avoid: Boolean(d.obs_avoid),
+      cam_flash: Boolean(d.cam_flash),
+      geofence_violated: Boolean(d.geofence_violated),
       rssi: rssiDbm,
       csq: csq,
       snr: finiteOrNull(d.snr),
       wqi: wqi,
+      vn_wqi: finiteOrNull(d.vn_wqi) ?? wqi,
+      vn_wqi_grade: d.vn_wqi_grade ? String(d.vn_wqi_grade) : null,
+      vn_wqi_color: d.vn_wqi_color ? String(d.vn_wqi_color) : null,
+      quality_flag: d.quality_flag ? String(d.quality_flag) : null,
       qcvn: qcvn,
+      qcvn_label: d.qcvn_label ? String(d.qcvn_label) : null,
+      strat_risk: d.strat_risk ? String(d.strat_risk) : null,
+      strat_delta_t: finiteOrNull(d.strat_delta_t),
+      strat_delta_do: finiteOrNull(d.strat_delta_do),
+      flood_level: d.flood_level ? String(d.flood_level) : null,
+      flood_score: finiteOrNull(d.flood_score),
       prf: prf,
       dht_ok: Boolean(d.dht_ok),
       air_temp: finiteOrNull(d.air_temp),
@@ -584,12 +672,123 @@
       sonar_ok: Boolean(d.sonar_ok),
       sonar_f_cm: finiteOrNull(d.sonar_f_cm),
       dist_src: (d.dist_src != null && String(d.dist_src).trim()) ? String(d.dist_src).trim() : null,
+      has_thermal: Boolean(d.has_thermal || thermalObjC !== null || thermalMaxC !== null),
+      thermal_obj_c: thermalObjC,
+      thermal_amb_c: thermalAmbC,
+      thermal_max_c: thermalMaxC,
+      thermal_delta_water_c: thermalDeltaWaterC,
+      thermal_sensor: thermalSensor,
+      nodes: nodes,
       cam_online: Boolean(d.cam_online),
+      cam_frames_rx: finiteOrNull(d.cam_frames_rx),
       cam_ai: (d.cam_ai && typeof d.cam_ai === 'object' && !Array.isArray(d.cam_ai)) ? d.cam_ai : null,
       is_demo: Boolean(d.is_demo),
       demo_scenario: d.demo_scenario ? String(d.demo_scenario) : 'off',
       demo_banner: d.demo_banner ? String(d.demo_banner) : ''
     };
+  }
+
+  const CLOUD_SERVER_STORAGE_KEY = 'usv_cloud_server';
+
+  function sanitizeCloudServerBase(rawUrl) {
+    const s = String(rawUrl == null ? '' : rawUrl).trim();
+    if (!s || s.toLowerCase() === 'off' || s.toLowerCase() === 'clear') return '';
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function setCloudServerBase(url) {
+    const clean = sanitizeCloudServerBase(url);
+    try {
+      if (global.localStorage) {
+        if (clean) global.localStorage.setItem(CLOUD_SERVER_STORAGE_KEY, clean);
+        else global.localStorage.removeItem(CLOUD_SERVER_STORAGE_KEY);
+      }
+    } catch (_) {}
+    return clean;
+  }
+
+  function getCloudServerBase() {
+    try {
+      if (global.location && global.location.search) {
+        const usp = new URLSearchParams(global.location.search);
+        if (usp.has('server')) {
+          const qVal = usp.get('server') || '';
+          const clean = sanitizeCloudServerBase(qVal);
+          if (qVal.trim().toLowerCase() === 'off' || qVal.trim().toLowerCase() === 'clear') {
+            return setCloudServerBase('');
+          }
+          if (clean) return setCloudServerBase(clean);
+        }
+      }
+    } catch (_) {}
+    try {
+      const stored = global.localStorage ? global.localStorage.getItem(CLOUD_SERVER_STORAGE_KEY) : '';
+      return sanitizeCloudServerBase(stored);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function buildApiUrl(path) {
+    const raw = String(path == null ? '' : path).trim();
+    if (/^https?:\/\//i.test(raw)) return raw;
+    const normPath = raw.startsWith('/') ? raw : ('/' + raw);
+    const base = getCloudServerBase();
+    return base ? (base + normPath) : normPath;
+  }
+
+  function sanitizeRtdbBase(url) {
+    const raw = String(url == null ? '' : url).trim().replace(/\/+$/, '');
+    if (!raw || !/^https:\/\/[a-zA-Z0-9.-]+(?:\.firebasedatabase\.app|\.firebaseio\.com)(?:\/.*)?$/i.test(raw)) {
+      return '';
+    }
+    try {
+      const u = new URL(raw);
+      return u.origin;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function setFirebaseRtdbBase(url) {
+    const raw = String(url == null ? '' : url).trim().toLowerCase();
+    if (raw === 'off' || raw === 'clear' || raw === '') {
+      try { if (global.localStorage) global.localStorage.removeItem(RTDB_URL_STORAGE_KEY); } catch (_) {}
+      return '';
+    }
+    const clean = sanitizeRtdbBase(url);
+    try {
+      if (global.localStorage && clean) global.localStorage.setItem(RTDB_URL_STORAGE_KEY, clean);
+    } catch (_) {}
+    return clean;
+  }
+
+  function getFirebaseRtdbBase() {
+    try {
+      if (global.location && global.location.search) {
+        const usp = new URLSearchParams(global.location.search);
+        if (usp.has('rtdb')) {
+          const qVal = usp.get('rtdb') || '';
+          if (qVal.trim().toLowerCase() === 'off' || qVal.trim().toLowerCase() === 'clear') {
+            return setFirebaseRtdbBase('');
+          }
+          const clean = sanitizeRtdbBase(qVal);
+          if (clean) return setFirebaseRtdbBase(clean);
+        }
+      }
+    } catch (_) {}
+    try {
+      const stored = global.localStorage ? global.localStorage.getItem(RTDB_URL_STORAGE_KEY) : '';
+      const cleanStored = sanitizeRtdbBase(stored);
+      if (cleanStored) return cleanStored;
+    } catch (_) {}
+    return FIREBASE_RTDB_URLS[0];
   }
 
   function isFirebaseHosted() {
@@ -660,13 +859,14 @@
   }
 
   async function loginGcsSession(token) {
-    if (!isLocalGcsHost()) return false;
+    const cloudBase = getCloudServerBase();
+    if (!isLocalGcsHost() && !cloudBase) return false;
     const clean = String(token != null ? token : getGcsToken() || '').trim();
     if (!clean) return false;
     try {
-      const res = await fetch('/api/login', {
+      const res = await fetch(buildApiUrl('/api/login'), {
         method: 'POST',
-        credentials: 'same-origin',
+        credentials: cloudBase ? 'omit' : 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'USV-GCS'
@@ -683,12 +883,13 @@
   }
 
   async function checkGcsAuthStatus() {
-    if (!isLocalGcsHost()) return false;
+    const cloudBase = getCloudServerBase();
+    if (!isLocalGcsHost() && !cloudBase) return false;
     try {
       const tok = getGcsToken();
       const hdrs = tok ? { 'X-GCS-Token': tok } : {};
-      const res = await fetch('/api/auth_status', {
-        credentials: 'same-origin',
+      const res = await fetch(buildApiUrl('/api/auth_status'), {
+        credentials: cloudBase ? 'omit' : 'same-origin',
         headers: hdrs,
         cache: 'no-store'
       });
@@ -699,8 +900,8 @@
         return Boolean(data && data.ok);
       }
       if (res.status === 404) {
-        const cfgRes = await fetch('/api/config', {
-          credentials: 'same-origin',
+        const cfgRes = await fetch(buildApiUrl('/api/config'), {
+          credentials: cloudBase ? 'omit' : 'same-origin',
           headers: hdrs,
           cache: 'no-store'
         });
@@ -756,10 +957,14 @@
       }
     } catch (_) {}
 
-    const defaultEps = ['/api/cmd', 'http://localhost:8080/api/cmd', 'http://192.168.4.1/api/cmd'];
+    const cloudBase = getCloudServerBase();
+    const defaultEps = cloudBase
+      ? [buildApiUrl('/api/cmd'), '/api/cmd', 'http://localhost:8080/api/cmd', 'http://192.168.4.1/api/cmd']
+      : ['/api/cmd', 'http://localhost:8080/api/cmd', 'http://192.168.4.1/api/cmd'];
     const list = Array.isArray(endpoints) && endpoints.length ? endpoints : defaultEps;
     const isHttps = global.location && global.location.protocol === 'https:';
     const localGcs = isLocalGcsHost();
+    const hasServerBase = Boolean(cloudBase);
     const token = getGcsToken();
 
     let mixedBlocked = false;
@@ -769,7 +974,7 @@
       if (!localGcs && ep.startsWith('/api/')) {
         continue;
       }
-      if (isHttps && ((!localGcs && /^http:\/\//i.test(ep)) || /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|[^/]+\.local)/i.test(ep))) {
+      if (isHttps && ((!localGcs && !/^https:\/\//i.test(ep) && /^http:\/\//i.test(ep)) || /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|[^/]+\.local)/i.test(ep))) {
         mixedBlocked = true;
         console.warn('[UsvCore] Bỏ qua endpoint HTTP nội bộ trên trang HTTPS (Mixed Content):', ep);
         continue;
@@ -787,7 +992,7 @@
       try {
         const res = await fetch(targetUrl, {
           method: 'POST',
-          credentials: 'same-origin',
+          credentials: (ep.startsWith('/') ? 'same-origin' : 'omit'),
           headers,
           body: JSON.stringify(payloadObj),
           signal: ctrl.signal,
@@ -819,7 +1024,7 @@
       }
     }
 
-    if (!localGcs || mixedBlocked) {
+    if ((!localGcs && !hasServerBase) || mixedBlocked) {
       return {
         ok: false,
         reason: mixedBlocked ? 'mixed_content' : 'firebase_cloud_readonly',
@@ -1172,13 +1377,14 @@
   async function openPdfReportBrief(fallbackSummary) {
     const token = getGcsToken();
     const headers = token ? { 'X-GCS-Token': token } : {};
-    if (isLocalGcsHost()) {
+    const cloudBase = getCloudServerBase();
+    if (isLocalGcsHost() || cloudBase) {
       try {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 3500);
-        const res = await fetch('/api/export/report_brief', {
+        const res = await fetch(buildApiUrl('/api/export/report_brief'), {
           method: 'GET',
-          credentials: 'same-origin',
+          credentials: cloudBase ? 'omit' : 'same-origin',
           headers,
           signal: ctrl.signal,
           cache: 'no-store'
@@ -1234,13 +1440,14 @@
   async function downloadStratifiedCsv(fallbackRows) {
     const token = getGcsToken();
     const headers = token ? { 'X-GCS-Token': token } : {};
-    if (isLocalGcsHost()) {
+    const cloudBase = getCloudServerBase();
+    if (isLocalGcsHost() || cloudBase) {
       try {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 3500);
-        const res = await fetch('/api/export/stratified_csv', {
+        const res = await fetch(buildApiUrl('/api/export/stratified_csv'), {
           method: 'GET',
-          credentials: 'same-origin',
+          credentials: cloudBase ? 'omit' : 'same-origin',
           headers,
           signal: ctrl.signal,
           cache: 'no-store'
@@ -1318,6 +1525,7 @@
     DEFAULT_HOME,
     GAS_DEFAULT_URL,
     SHEETS_EDIT_URL,
+    FIREBASE_RTDB_URLS,
     escapeHtml,
     sanitizeCsvCell: sanitizeCsvCellPublic,
     finiteOrNull,
@@ -1333,6 +1541,11 @@
     calcQcvn08Grade,
     getQcvnText,
     normalizeTelemetry,
+    getCloudServerBase,
+    setCloudServerBase,
+    buildApiUrl,
+    getFirebaseRtdbBase,
+    setFirebaseRtdbBase,
     isFirebaseHosted,
     isLocalGcsHost,
     getGcsToken,
