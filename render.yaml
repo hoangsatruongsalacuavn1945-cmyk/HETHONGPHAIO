@@ -20,3 +20,5 @@ services:
         sync: false
       - key: CHEM_HMAC_KEY
         sync: false
+      - key: DISCORD_WEBHOOK_URL
+        sync: false

@@ -635,7 +635,8 @@ def _is_allowed_origin(origin: str) -> bool:
 
 def load_gcs_config() -> dict:
     """Read gcs_local_config.json safely under config_lock (excludes admin_token)."""
-    cfg = {"url": GAS_DEFAULT_URL, "discord": "", "ssid": "", "wifi_pass": ""}
+    env_discord = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    cfg = {"url": GAS_DEFAULT_URL, "discord": env_discord, "ssid": "", "wifi_pass": ""}
     with config_lock:
         if os.path.exists(GCS_CFG_PATH):
             try:
@@ -647,6 +648,8 @@ def load_gcs_config() -> dict:
                             cfg[k] = loaded[k]
             except Exception:
                 pass
+    if not str(cfg.get("discord") or "").strip() and env_discord:
+        cfg["discord"] = env_discord
     return cfg
 
 

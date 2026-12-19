@@ -70,6 +70,26 @@ def resolve_ingest_key(cli_key: str | None = None, cfg_path: str = DEFAULT_CFG_P
     return ""
 
 
+def resolve_discord_url(cli_url: str | None = None, cfg_path: str = DEFAULT_CFG_PATH) -> str:
+    """Resolve Discord Webhook URL from CLI, DISCORD_WEBHOOK_URL env, or gcs_local_config.json."""
+    cand = (cli_url or "").strip()
+    if not cand:
+        cand = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
+    if not cand and os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as fh:
+                cfg = json.load(fh)
+            cand = str(cfg.get("discord") or "").strip()
+        except (OSError, ValueError):
+            cand = ""
+    if cand and not (
+        cand.startswith("https://discord.com/api/webhooks/")
+        or cand.startswith("https://discordapp.com/api/webhooks/")
+    ):
+        raise ValueError("Discord Webhook URL phai bat dau bang https://discord.com/api/webhooks/")
+    return cand
+
+
 def _mask_secret(secret: str) -> str:
     if not secret:
         return "<EMPTY>"
@@ -80,21 +100,29 @@ def _mask_secret(secret: str) -> str:
 
 def provision_port(
     port: str,
-    target_url: str,
+    target_url: str | None,
     ingest_key: str,
     role: str = "buoy",
     baud: int = 115200,
     timeout_s: float = 4.0,
+    discord_url: str = "",
+    test_discord: bool = False,
 ) -> dict:
-    """Send SRV_URL and optional SRV_KEY to an ESP32 board over USB Serial without DTR/RTS reset."""
+    """Send SRV_URL, optional SRV_KEY, and optional DC_URL / DISCORD_TEST over USB Serial without reset."""
     try:
         import serial  # type: ignore
     except ImportError as exc:
         raise RuntimeError("Thieu pyserial. Hay cai dat: pip install pyserial") from exc
 
-    cmds = [f"SRV_URL:{target_url}"]
-    if ingest_key:
+    cmds: list[str] = []
+    if target_url:
+        cmds.append(f"SRV_URL:{target_url}")
+    if ingest_key and target_url:
         cmds.append(f"SRV_KEY:{ingest_key}")
+    if discord_url:
+        cmds.append(f"DC_URL:{discord_url}")
+    if test_discord:
+        cmds.append("DISCORD_TEST")
 
     ser = serial.Serial()
     ser.port = port
@@ -117,7 +145,8 @@ def provision_port(
             ser.flush()
             time.sleep(0.25)
 
-        deadline = time.monotonic() + max(1.0, float(timeout_s))
+        wait_sec = max(8.0 if test_discord else 1.0, float(timeout_s))
+        deadline = time.monotonic() + wait_sec
         while time.monotonic() < deadline:
             raw = ser.readline()
             if not raw:
@@ -134,21 +163,24 @@ def provision_port(
 
     joined = "\n".join(lines)
     ack_url = ("SRV_URL" in joined) or ("srv_url" in joined) or ("Luu" in joined) or ("Da luu" in joined)
+    ack_dc = ("Discord Webhook URL" in joined) or ("DC_URL" in joined) or ("[GCS-DISCORD]" in joined)
     return {
         "port": port,
         "role": role,
-        "target_url": target_url,
-        "key_sent": bool(ingest_key),
+        "target_url": target_url or "",
+        "key_sent": bool(ingest_key and target_url),
+        "discord_sent": bool(discord_url),
         "ack_url": ack_url,
+        "ack_discord": ack_dc,
         "rx_lines": lines,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Cau hinh nhanh ESP32-S3 / ESP32 GCS / ESP32-CAM day du lieu thang len Cloud Server 24/7."
+        description="Cau hinh nhanh ESP32-S3 / ESP32 GCS / ESP32-CAM day du lieu thang len Cloud Server 24/7 va Discord."
     )
-    parser.add_argument("--url", required=True, help="URL Render Cloud (vd: https://app.onrender.com) hoac Firebase RTDB")
+    parser.add_argument("--url", default="", help="URL Render Cloud (vd: https://app.onrender.com) hoac Firebase RTDB")
     parser.add_argument("--port", required=True, help="Cong COM/tty, nhieu cong cach nhau bang dau phay (vd: COM13,COM14)")
     parser.add_argument(
         "--role",
@@ -157,26 +189,48 @@ def main(argv: list[str] | None = None) -> int:
         help="Loai bo mac dinh (buoy/gcs -> /api/ingest, cam -> /api/cam_upload)",
     )
     parser.add_argument("--key", default=None, help="USV_INGEST_KEY / GCS_ADMIN_TOKEN (tu dong doc env/config neu bo trong)")
+    parser.add_argument("--discord", default=None, help="Discord Webhook URL nap vao NVS Tram bo GCS (DC_URL)")
+    parser.add_argument("--sync-discord", action="store_true", help="Tu dong lay Discord Webhook tu env/gcs_local_config.json")
+    parser.add_argument("--test-discord", action="store_true", help="Gui lenh DISCORD_TEST kiem tra gui thu Discord ngay")
     parser.add_argument("--baud", type=int, default=115200, help="Toc do Serial baud (mac dinh 115200)")
     args = parser.parse_args(argv)
 
-    target_url = normalize_target_url(args.url, role=args.role)
-    ingest_key = resolve_ingest_key(args.key)
+    target_url = normalize_target_url(args.url, role=args.role) if args.url.strip() else ""
+    discord_url = resolve_discord_url(args.discord) if (args.discord is not None or args.sync_discord) else ""
+    if not target_url and not discord_url and not args.test_discord:
+        print("[!] Can cung cap --url hoac --discord / --sync-discord / --test-discord.", file=sys.stderr)
+        return 2
+
+    ingest_key = resolve_ingest_key(args.key) if target_url else ""
     ports = [p.strip() for p in args.port.split(",") if p.strip()]
     if not ports:
         print("[!] Khong co cong Serial hop le trong --port.", file=sys.stderr)
         return 2
 
-    print(f"[CLOUD-PROVISION] Target URL ({args.role}): {target_url}")
-    print(f"[CLOUD-PROVISION] Ingest Key: {_mask_secret(ingest_key)}")
+    if target_url:
+        print(f"[CLOUD-PROVISION] Target URL ({args.role}): {target_url}")
+        print(f"[CLOUD-PROVISION] Ingest Key: {_mask_secret(ingest_key)}")
+    if discord_url:
+        print(f"[CLOUD-PROVISION] Discord Webhook: CAU HINH ({len(discord_url)} ky tu, da an URL)")
 
     had_error = False
     for port in ports:
         try:
-            res = provision_port(port, target_url, ingest_key, role=args.role, baud=args.baud)
-            print(f"[OK] {port}: da gui SRV_URL{' + SRV_KEY' if res['key_sent'] else ''} (ACK={res['ack_url']})")
-            for ln in res["rx_lines"][:6]:
-                if "SRV_KEY" not in ln:
+            res = provision_port(
+                port,
+                target_url or None,
+                ingest_key,
+                role=args.role,
+                baud=args.baud,
+                discord_url=discord_url,
+                test_discord=bool(args.test_discord),
+            )
+            print(
+                f"[OK] {port}: SRV_URL={bool(res['target_url'])} (ACK={res['ack_url']}) | "
+                f"DC_URL={res['discord_sent']} (ACK={res['ack_discord']})"
+            )
+            for ln in res["rx_lines"][:12]:
+                if "SRV_KEY" not in ln and "DC_URL" not in ln and "discord.com/api/webhooks" not in ln:
                     print(f"     <- {ln}")
         except Exception as exc:
             had_error = True
