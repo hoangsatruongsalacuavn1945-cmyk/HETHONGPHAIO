@@ -821,6 +821,69 @@ void drawProgressBar(int x, int y, int w, int h, int percent, uint16_t fillCol) 
 }
 
 
+// Lightweight Single Root CA (GTS Root R4 ECC — ~566 B PEM, for Discord WE1 & Google Script ECDSA)
+static const char GCS_CA_GTS_R4_PEM[] PROGMEM =
+"-----BEGIN CERTIFICATE-----\n"
+"MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD\n"
+"VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG\n"
+"A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw\n"
+"WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz\n"
+"IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi\n"
+"AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi\n"
+"QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR\n"
+"HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW\n"
+"BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D\n"
+"9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8\n"
+"p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD\n"
+"-----END CERTIFICATE-----\n";
+
+// Google Root CAs (GTS Root R1 + GTS Root R4 — for Firebase RTDB & Google Apps Script)
+static const char GCS_CA_GOOGLE_PEM[] PROGMEM =
+"-----BEGIN CERTIFICATE-----\n"
+"MIIFVzCCAz+gAwIBAgINAgPlk28xsBNJiGuiFzANBgkqhkiG9w0BAQwFADBHMQsw\n"
+"CQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEU\n"
+"MBIGA1UEAxMLR1RTIFJvb3QgUjEwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAw\n"
+"MDAwWjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZp\n"
+"Y2VzIExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjEwggIiMA0GCSqGSIb3DQEBAQUA\n"
+"A4ICDwAwggIKAoICAQC2EQKLHuOhd5s73L+UPreVp0A8of2C+X0yBoJx9vaMf/vo\n"
+"27xqLpeXo4xL+Sv2sfnOhB2x+cWX3u+58qPpvBKJXqeqUqv4IyfLpLGcY9vXmX7w\n"
+"Cl7raKb0xlpHDU0QM+NOsROjyBhsS+z8CZDfnWQpJSMHobTSPS5g4M/SCYe7zUjw\n"
+"TcLCeoiKu7rPWRnWr4+wB7CeMfGCwcDfLqZtbBkOtdh+JhpFAz2weaSUKK0Pfybl\n"
+"qAj+lug8aJRT7oM6iCsVlgmy4HqMLnXWnOunVmSPlk9orj2XwoSPwLxAwAtcvfaH\n"
+"szVsrBhQf4TgTM2S0yDpM7xSma8ytSmzJSq0SPly4cpk9+aCEI3oncKKiPo4Zor8\n"
+"Y/kB+Xj9e1x3+naH+uzfsQ55lVe0vSbv1gHR6xYKu44LtcXFilWr06zqkUspzBmk\n"
+"MiVOKvFlRNACzqrOSbTqn3yDsEB750Orp2yjj32JgfpMpf/VjsPOS+C12LOORc92\n"
+"wO1AK/1TD7Cn1TsNsYqiA94xrcx36m97PtbfkSIS5r762DL8EGMUUXLeXdYWk70p\n"
+"aDPvOmbsB4om3xPXV2V4J95eSRQAogB/mqghtqmxlbCluQ0WEdrHbEg8QOB+DVrN\n"
+"VjzRlwW5y0vtOUucxD/SVRNuJLDWcfr0wbrM7Rv1/oFB2ACYPTrIrnqYNxgFlQID\n"
+"AQABo0IwQDAOBgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4E\n"
+"FgQU5K8rJnEaK0gnhS9SZizv8IkTcT4wDQYJKoZIhvcNAQEMBQADggIBAJ+qQibb\n"
+"C5u+/x6Wki4+omVKapi6Ist9wTrYggoGxval3sBOh2Z5ofmmWJyq+bXmYOfg6LEe\n"
+"QkEzCzc9zolwFcq1JKjPa7XSQCGYzyI0zzvFIoTgxQ6KfF2I5DUkzps+GlQebtuy\n"
+"h6f88/qBVRRiClmpIgUxPoLW7ttXNLwzldMXG+gnoot7TiYaelpkttGsN/H9oPM4\n"
+"7HLwEXWdyzRSjeZ2axfG34arJ45JK3VmgRAhpuo+9K4l/3wV3s6MJT/KYnAK9y8J\n"
+"ZgfIPxz88NtFMN9iiMG1D53Dn0reWVlHxYciNuaCp+0KueIHoI17eko8cdLiA6Ef\n"
+"MgfdG+RCzgwARWGAtQsgWSl4vflVy2PFPEz0tv/bal8xa5meLMFrUKTX5hgUvYU/\n"
+"Z6tGn6D/Qqc6f1zLXbBwHSs09dR2CQzreExZBfMzQsNhFRAbd03OIozUhfJFfbdT\n"
+"6u9AWpQKXCBfTkBdYiJ23//OYb2MI3jSNwLgjt7RETeJ9r/tSQdirpLsQBqvFAnZ\n"
+"0E6yove+7u7Y/9waLd64NnHi/Hm3lCXRSHNboTXns5lndcEZOitHTtNCjv0xyBZm\n"
+"2tIMPNuzjsmhDYAPexZ3FL//2wmUspO8IFgV6dtxQ/PeEMMA3KgqlbbC1j+Qa3bb\n"
+"bP6MvPJwNQzcmRk13NfIRmPVNnGuV/u3gm3c\n"
+"-----END CERTIFICATE-----\n"
+"-----BEGIN CERTIFICATE-----\n"
+"MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD\n"
+"VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG\n"
+"A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw\n"
+"WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz\n"
+"IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi\n"
+"AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi\n"
+"QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR\n"
+"HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW\n"
+"BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D\n"
+"9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8\n"
+"p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD\n"
+"-----END CERTIFICATE-----\n";
+
 // Pinned Root CA bundle (GTS Root R1 + GTS Root R4 + DigiCert Global Root G2 + ISRG Root X1)
 static const char GCS_ROOT_CA_PEM[] PROGMEM =
 "-----BEGIN CERTIFICATE-----\n"
@@ -847,7 +910,7 @@ static const char GCS_ROOT_CA_PEM[] PROGMEM =
 "h6f88/qBVRRiClmpIgUxPoLW7ttXNLwzldMXG+gnoot7TiYaelpkttGsN/H9oPM4\n"
 "7HLwEXWdyzRSjeZ2axfG34arJ45JK3VmgRAhpuo+9K4l/3wV3s6MJT/KYnAK9y8J\n"
 "ZgfIPxz88NtFMN9iiMG1D53Dn0reWVlHxYciNuaCp+0KueIHoI17eko8cdLiA6Ef\n"
-"MgfdG+RCzgwARWGAtQsgWSl4vflVy2PFPEz0tv/bal8xa5meLMFrUKTX5hgUvYU/n"
+"MgfdG+RCzgwARWGAtQsgWSl4vflVy2PFPEz0tv/bal8xa5meLMFrUKTX5hgUvYU/\n"
 "Z6tGn6D/Qqc6f1zLXbBwHSs09dR2CQzreExZBfMzQsNhFRAbd03OIozUhfJFfbdT\n"
 "6u9AWpQKXCBfTkBdYiJ23//OYb2MI3jSNwLgjt7RETeJ9r/tSQdirpLsQBqvFAnZ\n"
 "0E6yove+7u7Y/9waLd64NnHi/Hm3lCXRSHNboTXns5lndcEZOitHTtNCjv0xyBZm\n"
@@ -896,7 +959,7 @@ static const char GCS_ROOT_CA_PEM[] PROGMEM =
 "WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu\n"
 "ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY\n"
 "MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc\n"
-"h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+n"
+"h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+\n"
 "0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U\n"
 "A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW\n"
 "T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH\n"
@@ -939,7 +1002,7 @@ bool sendDiscordWebhookFromGCS(bool isProfile, bool isAlert, const char* customM
     portEXIT_CRITICAL(&gcsDataMux);
     return false;
   }
-  if (ESP.getMaxAllocHeap() < 42000) {
+  if (ESP.getMaxAllocHeap() < 36000) {
     portENTER_CRITICAL(&gcsDataMux);
     discordLastStatus = -5; // Heap phan manh -> Bo qua TLS tranh OOM
     portEXIT_CRITICAL(&gcsDataMux);
@@ -1148,21 +1211,28 @@ bool sendDiscordWebhookFromGCS(bool isProfile, bool isAlert, const char* customM
   }
 
   int httpCode = -1;
+  int tlsCode = 0;
+  char tlsErr[96] = {0};
   {
     esp_task_wdt_reset();
     WiFiClientSecure client;
-    client.setCACert(GCS_ROOT_CA_PEM);
-    client.setHandshakeTimeout(5);
+    client.setCACert(GCS_CA_GTS_R4_PEM);
+    client.setHandshakeTimeout(8);
 
     HTTPClient https;
-    https.setTimeout(5500);
-    https.setConnectTimeout(3500);
+    https.setReuse(false);
+    https.setTimeout(8000);
+    https.setConnectTimeout(5000);
 
     if (https.begin(client, dcUrlLocal)) {
       https.addHeader("Content-Type", "application/json");
-      httpCode = https.POST(jsonBuf);
+      httpCode = https.POST((uint8_t*)jsonBuf, strlen(jsonBuf));
       https.end();
     }
+    if (httpCode < 0) {
+      tlsCode = client.lastError(tlsErr, sizeof(tlsErr));
+    }
+    client.stop();
     esp_task_wdt_reset();
   }
   free(jsonBuf);
@@ -1178,7 +1248,10 @@ bool sendDiscordWebhookFromGCS(bool isProfile, bool isAlert, const char* customM
   if (ok) {
     Serial.printf("[GCS-DISCORD] Webhook POST OK (HTTP %d, Tong: %lu)\n", httpCode, (unsigned long)discordPushCount);
   } else {
-    Serial.printf("[GCS-DISCORD] Webhook POST FAIL (HTTP %d)\n", httpCode);
+    Serial.printf("[GCS-DISCORD] Webhook POST FAIL (HTTP %d, TLS(%d): %s | heap=%u maxblk=%u)\n",
+                  httpCode, tlsCode, tlsErr[0] ? tlsErr : "none",
+                  (unsigned)ESP.getFreeHeap(),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
   }
   return ok;
 }
@@ -1199,9 +1272,11 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
   unsigned int hwm, alr;
   uint16_t bflags;
   unsigned long seq, lastWifiRxMsSnap;
-  bool dhtOk, hullCond, camOk, camFlashSnap;
+  bool dhtOk, hullCond, camOk, camFlashSnap, dcSetSnap;
   uint8_t lidarPwm;
   CamTftFrameHdr camHdr;
+  unsigned long dcCntSnap;
+  int dcHttpSnap;
 
   portENTER_CRITICAL(&gcsDataMux);
   copyStringSafe(srvUrlLocal, sizeof(srvUrlLocal), cloudServerUrl);
@@ -1219,6 +1294,9 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
   seq = uS3SeqId; hwm = uHwHealth; alr = uAlertFlags; bflags = uS3BoardFlags;
   rssi = uRSSI; snr = uSNR;
   lastWifiRxMsSnap = lastWifiRxFromBuoyMs;
+  dcSetSnap = isValidDiscordWebhookUrl(discordWebhookUrl);
+  dcCntSnap = discordPushCount;
+  dcHttpSnap = discordLastStatus;
   portEXIT_CRITICAL(&gcsDataMux);
 
   if (WiFi.status() != WL_CONNECTED || strlen(srvUrlLocal) < 12) return;
@@ -1242,7 +1320,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       "\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"lidar_pwm\":%u,\"hcsr04_cm\":%.1f,"
       "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,\"thermal_max_c\":%.1f,"
       "\"cam_ai\":{\"ok\":%s,\"class_id\":%u,\"label\":\"%s\",\"algae_pct\":%u,\"mud_pct\":%u,\"oil_pct\":%u,\"debris_pct\":%u,\"bright_pct\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
-      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu},"
+      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu,\"dc_set\":%s,\"dc_cnt\":%lu,\"dc_http\":%d},"
       "\"ads1115\":%d,\"hwm\":%u,\"alr\":%u,\"s3_bflags\":%u}",
       s3AgeMs, dWifiBuoyOnline ? "true" : "false", gcsRssi,
       getActiveLinkTierName((uint8_t)gcsActiveLinkTier), seq, rssi, gcsSafeF(snr),
@@ -1264,6 +1342,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       (unsigned long)ESP.getFreeHeap(), (unsigned long)esp_get_minimum_free_heap_size(),
       (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), gcsSafeF(uGcsChipTemp),
       (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt,
+      dcSetSnap ? "true" : "false", dcCntSnap, dcHttpSnap,
       (bflags & USV_BFLAG_ADS1115_ACTIVE) ? 1 : 0, hwm, alr, (unsigned)bflags
     );
   } else {
@@ -1271,7 +1350,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       payload, sizeof(payload),
       "{\"device_id\":\"USV-GCS-01\",\"node_role\":\"gcs_esp32\",\"heartbeat_only\":true,"
       "\"gcs_online\":true,\"s3_online\":false,\"s3_age_ms\":%lu,\"wifi_buoy_online\":false,\"gcs_rssi\":%d,"
-      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu}}",
+      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu,\"dc_set\":%s,\"dc_cnt\":%lu,\"dc_http\":%d}}",
       s3AgeMs, gcsRssi,
       currentPage, (int)speedGear, autoModeRequested ? "true" : "false", gcsObsAvoidRequested ? "true" : "false",
       uReturnHomeActive ? "true" : "false", uVirtualAnchorActive ? "true" : "false", camFlashSnap ? "true" : "false",
@@ -1279,35 +1358,41 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       (unsigned long)gcsTftDrawLastMs, (unsigned long)gcsTftDrawMaxMs, (unsigned long)gcsLoraPollMaxUs,
       (unsigned long)ESP.getFreeHeap(), (unsigned long)esp_get_minimum_free_heap_size(),
       (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), gcsSafeF(uGcsChipTemp),
-      (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt
+      (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt,
+      dcSetSnap ? "true" : "false", dcCntSnap, dcHttpSnap
     );
   }
 
   bool ok = false;
   int code = -1;
   bool srvIsRtdb = isFirebaseRtdbUrl(srvUrlLocal);
-  HTTPClient http;
-  http.setTimeout(3500);
-  http.setConnectTimeout(2500);
   if (srvIsRtdb) {
     static char rtdbPayload[1792];
     static char gcsNodeUrl[220];
     static char s3NodeUrl[220];
     if (buildFirebaseRtdbNodeUrl(srvUrlLocal, "esp32_gcs", gcsNodeUrl, sizeof(gcsNodeUrl)) &&
         wrapFirebaseRtdbPayload(payload, srvKeyLocal, rtdbPayload, sizeof(rtdbPayload))) {
-      WiFiClientSecure secClient;
-      secClient.setCACert(GCS_ROOT_CA_PEM);
-      secClient.setHandshakeTimeout(6);
-      if (http.begin(secClient, gcsNodeUrl)) {
-        http.addHeader("Content-Type", "application/json");
-        code = http.PUT((uint8_t*)rtdbPayload, strlen(rtdbPayload));
-        ok = (code >= 200 && code < 300);
-        http.end();
+      if (ESP.getMaxAllocHeap() >= 36000) {
+        WiFiClientSecure secClient;
+        secClient.setCACert(GCS_CA_GOOGLE_PEM);
+        secClient.setHandshakeTimeout(6);
+        HTTPClient http;
+        http.setReuse(false);
+        http.setTimeout(3500);
+        http.setConnectTimeout(2500);
+        if (http.begin(secClient, gcsNodeUrl)) {
+          http.addHeader("Content-Type", "application/json");
+          code = http.PUT((uint8_t*)rtdbPayload, strlen(rtdbPayload));
+          ok = (code >= 200 && code < 300);
+          http.end();
+        }
+        secClient.stop();
       }
-      if (s3OnlineNow && buildFirebaseRtdbNodeUrl(srvUrlLocal, "esp32_s3", s3NodeUrl, sizeof(s3NodeUrl))) {
+      if (s3OnlineNow && ESP.getMaxAllocHeap() >= 36000 &&
+          buildFirebaseRtdbNodeUrl(srvUrlLocal, "esp32_s3", s3NodeUrl, sizeof(s3NodeUrl))) {
         esp_task_wdt_reset();
         WiFiClientSecure s3Sec;
-        s3Sec.setCACert(GCS_ROOT_CA_PEM);
+        s3Sec.setCACert(GCS_CA_GOOGLE_PEM);
         s3Sec.setHandshakeTimeout(6);
         HTTPClient httpS3;
         httpS3.setReuse(false);
@@ -1319,12 +1404,17 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
           ok = ok && (s3Code >= 200 && s3Code < 300);
           httpS3.end();
         }
+        s3Sec.stop();
       }
     }
   } else if (isHttps) {
     WiFiClientSecure secClient;
     secClient.setCACert(GCS_ROOT_CA_PEM);
     secClient.setHandshakeTimeout(6);
+    HTTPClient http;
+    http.setReuse(false);
+    http.setTimeout(3500);
+    http.setConnectTimeout(2500);
     if (http.begin(secClient, srvUrlLocal)) {
       http.addHeader("Content-Type", "application/json");
       if (strlen(srvKeyLocal) > 0) http.addHeader("X-USV-Key", srvKeyLocal);
@@ -1332,8 +1422,13 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       ok = (code >= 200 && code < 300);
       http.end();
     }
+    secClient.stop();
   } else {
     WiFiClient plainClient;
+    HTTPClient http;
+    http.setReuse(false);
+    http.setTimeout(3500);
+    http.setConnectTimeout(2500);
     if (http.begin(plainClient, srvUrlLocal)) {
       http.addHeader("Content-Type", "application/json");
       if (strlen(srvKeyLocal) > 0) http.addHeader("X-USV-Key", srvKeyLocal);
@@ -1341,6 +1436,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       ok = (code >= 200 && code < 300);
       http.end();
     }
+    plainClient.stop();
   }
   portENTER_CRITICAL(&gcsDataMux);
   srvLastHttpCode = code;
@@ -1445,9 +1541,10 @@ void googleSheetsWifiTask(void* pvParameters) {
           for (int hop = 0; hop < 2; hop++) {
             esp_task_wdt_reset();
             WiFiClientSecure client;
-            client.setCACert(GCS_ROOT_CA_PEM);
+            client.setCACert(GCS_CA_GOOGLE_PEM);
             client.setHandshakeTimeout(5);
             HTTPClient https;
+            https.setReuse(false);
             https.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
             https.setTimeout(5000);
             https.setConnectTimeout(3500);
@@ -1455,6 +1552,7 @@ void googleSheetsWifiTask(void* pvParameters) {
             https.collectHeaders(hdrKeys, 1);
 
             if (!https.begin(client, curUrl)) {
+              client.stop();
               httpCode = -1;
               break;
             }
@@ -1463,6 +1561,7 @@ void googleSheetsWifiTask(void* pvParameters) {
             if (httpCode == 301 || httpCode == 302 || httpCode == 303 || httpCode == 307 || httpCode == 308) {
               String loc = https.header("Location");
               https.end();
+              client.stop();
               if (loc.length() > 8 && hop == 0) {
                 curUrl = loc;
                 continue;
@@ -1489,6 +1588,7 @@ void googleSheetsWifiTask(void* pvParameters) {
               ok = (strncmp(p, "OK", 2) == 0);
             }
             https.end();
+            client.stop();
             break;
           }
           esp_task_wdt_reset();
@@ -1552,7 +1652,7 @@ void googleSheetsWifiTask(void* pvParameters) {
 
     bool s3OnlineNow = (snapLastRx > 0) && (nowMs >= snapLastRx) && ((nowMs - snapLastRx) < 15000UL);
     unsigned long s3AgeMs = (snapLastRx > 0 && nowMs >= snapLastRx) ? (nowMs - snapLastRx) : 0UL;
-    unsigned long pushIntervalMs = s3OnlineNow ? 2500UL : 5000UL;
+    unsigned long pushIntervalMs = s3OnlineNow ? 3500UL : 5000UL;
     if (wifiUp && strlen(srvUrlSnap) >= 12 &&
         (snapLastSrvMs == 0 || (nowMs - snapLastSrvMs >= pushIntervalMs))) {
       esp_task_wdt_reset();
@@ -1610,6 +1710,10 @@ void googleSheetsWifiTask(void* pvParameters) {
       bool camCutoff = ((snapS3BFlags & USV_BFLAG_CAM_CUTOFF) != 0);
       unsigned long basePeriodMs = (snapPage == 7) ? 450UL : 5000UL;
       unsigned long camPeriodMs  = (camBackoffMs > 0) ? max(basePeriodMs, camBackoffMs) : basePeriodMs;
+      if (snapPage == 7 && !camCutoff && gcsCamRgb565 == nullptr && ESP.getMaxAllocHeap() >= 48000) {
+        gcsCamRgb565 = (uint16_t*)malloc((size_t)CAM_TFT_W * (size_t)CAM_TFT_H * sizeof(uint16_t));
+        if (gcsCamRgb565) memset(gcsCamRgb565, 0, (size_t)CAM_TFT_W * (size_t)CAM_TFT_H * sizeof(uint16_t));
+      }
       if (!camCutoff && gcsCamRgb565 != nullptr && ESP.getMaxAllocHeap() >= 24576 && (nowMs - lastCamFetchMs >= camPeriodMs)) {
         lastCamFetchMs = nowMs;
         char tftUrl[160];

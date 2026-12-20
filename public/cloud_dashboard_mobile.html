@@ -109,6 +109,9 @@
               <span id="truthSourceBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-950/90 text-amber-300 border border-amber-500/40">
                 CHỜ TÍN HIỆU PHẦN CỨNG
               </span>
+              <span id="mobileDiscordBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900/90 text-slate-400 border border-slate-700">
+                Discord: --
+              </span>
             </div>
             <div class="text-[10px] font-mono text-slate-400 flex items-center gap-2 truncate">
               <span id="connMethodTxt">Zero-Login Auto</span>
@@ -1499,6 +1502,19 @@
                   amb_c: mergedRaw.thermal_amb_c ?? null,
                   delta_water_c: mergedRaw.thermal_delta_water_c ?? null
                 };
+              }
+              const mDcBadge = document.getElementById('mobileDiscordBadge');
+              if (mDcBadge) {
+                if (gcsDiag.dc_set && Number(gcsDiag.dc_http) >= 200 && Number(gcsDiag.dc_http) < 300) {
+                  mDcBadge.textContent = `🔔 Discord OK (${gcsDiag.dc_cnt || 0})`;
+                  mDcBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-500/50';
+                } else if (gcsDiag.dc_set) {
+                  mDcBadge.textContent = '🔔 Discord 24/7 Sẵn sàng';
+                  mDcBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-950/90 text-cyan-300 border border-cyan-500/50';
+                } else {
+                  mDcBadge.textContent = 'Discord: Chưa bật';
+                  mDcBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900/90 text-slate-400 border border-slate-700';
+                }
               }
               const norm = Core.normalizeTelemetry ? Core.normalizeTelemetry(mergedRaw) : mergedRaw;
               renderTelemetry(norm, mergedRaw);

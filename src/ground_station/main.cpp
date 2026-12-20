@@ -229,8 +229,7 @@ void setup() {
   sprHorizonCreated = (sprHorizon.createSprite(74, 54) != nullptr);
   sprDepthCreated   = (sprDepth.createSprite(14, 54) != nullptr);
   sprCanvasCreated  = (sprCanvas.createSprite(216, 144) != nullptr);
-  gcsCamRgb565      = (uint16_t*)malloc((size_t)CAM_TFT_W * (size_t)CAM_TFT_H * sizeof(uint16_t));
-  if (gcsCamRgb565) memset(gcsCamRgb565, 0, (size_t)CAM_TFT_W * (size_t)CAM_TFT_H * sizeof(uint16_t));
+  gcsCamRgb565      = nullptr; // Lazy-allocate 15.5KB only when Page 7 (Camera) is opened to preserve contiguous DRAM for TLS
   Serial.printf("[GCS-SPRITES] Horizon:%d Depth:%d Canvas:%d CamBuf:%d | Heap:%u\n",
                 sprHorizonCreated, sprDepthCreated, sprCanvasCreated, gcsCamRgb565 ? 1 : 0,
                 (unsigned int)ESP.getFreeHeap());

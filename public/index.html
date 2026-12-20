@@ -2229,6 +2229,16 @@
             });
             telemetry.latency_ms = Math.round(performance.now() - startTime);
             mergeIncomingApiJson(merged);
+            const dcBadge = document.getElementById('hubDiscordBadge');
+            if (dcBadge && typeof gcsDiag.dc_set === 'boolean') {
+              if (gcsDiag.dc_set && Number(gcsDiag.dc_http) >= 200 && Number(gcsDiag.dc_http) < 300) {
+                dcBadge.textContent = `🔔 Discord 24/7: ĐÃ BẬT (HTTP ${gcsDiag.dc_http} | đã gửi ${gcsDiag.dc_cnt || 0} lần)`;
+                dcBadge.className = 'px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/60 text-emerald-200 text-[11px] font-bold';
+              } else if (gcsDiag.dc_set) {
+                dcBadge.textContent = '🔔 Discord 24/7: ĐÃ LƯU NVS (tự gửi mỗi 60s)';
+                dcBadge.className = 'px-2.5 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/60 text-cyan-200 text-[11px] font-bold';
+              }
+            }
             if (s3On || gcsOn) {
               setConnectionBadge(s3On ? '🔥 FIREBASE RTDB 24/7 (ONLINE)' : '📡 FIREBASE TRẠM BỜ ONLINE (PHAO CHỜ)', true);
             } else {
