@@ -443,8 +443,14 @@
     try {
       var res = await fetch(url('/metrics'), { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
+      var ctype = res.headers.get('content-type') || '';
       var txt = await res.text();
       var pre = el('opsMetricsPre');
+      if (!/text\/plain/i.test(ctype)) {
+        if (pre) pre.textContent = 'Máy chủ hiện tại không phải GCS backend (Content-Type: ' + (ctype || 'không rõ') +
+          '). Hãy nhập "Máy chủ GCS" ở trên, ví dụ https://<ten>.trycloudflare.com';
+        return;
+      }
       if (pre) pre.textContent = txt.trim() || 'Không có số liệu.';
     } catch (err) {
       var pre2 = el('opsMetricsPre');
