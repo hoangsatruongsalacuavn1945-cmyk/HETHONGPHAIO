@@ -40,6 +40,7 @@ import water_analytics_ai as wai
 import hydrology_advanced_ai as hai
 import cloud_ops_extensions as cloud_ops
 import usv_cloud_db as cloud_db
+import gcs_ops_center as opsc
 
 from usv_protocol import (
     CAM_AI_LABELS,
@@ -116,6 +117,280 @@ fleet_manager = cloud_ops.MultiUsvFleetManager()
 _api_rate_limiter = cloud_ops.TokenBucketLimiter(rate_per_sec=20.0, burst=60.0)
 config_lock = threading.Lock()
 field_notes_lock = threading.Lock()
+
+# --- v7.2 Operations Center: audit log / backup / metrics -------------------
+OPS_BACKUP_DIR = os.path.join(BASE_DIR, "backups")
+OPS_AUDIT_PATH = os.path.join(LOG_DIR, "audit.jsonl")
+OPS_BACKUP_KEEP = max(1, min(60, safe_int(os.environ.get("GCS_BACKUP_KEEP"), 7)))
+OPS_BACKUP_INTERVAL_H = max(1.0, min(168.0, safe_float(os.environ.get("GCS_BACKUP_INTERVAL_H"), 12.0)))
+OPS_DIGEST_HOUR = max(0, min(23, safe_int(os.environ.get("GCS_DIGEST_HOUR"), 7)))
+OPS_RESTORE_MAX_BYTES = 16 * 1024 * 1024
+AUDIT_POST_PATHS = frozenset({
+    "/api/cmd", "/api/cmd_hmac", "/api/config", "/api/geofence", "/api/cam_config",
+    "/api/cam_control", "/api/field_notes", "/api/cloud_cmds", "/api/sar_victim",
+    "/api/sync_modules", "/api/wifi_buoy_config", "/api/lidar_pwm", "/api/ai_train",
+    "/api/discord_test", "/api/joy",
+})
+audit_log = opsc.AuditLog(OPS_AUDIT_PATH)
+metrics = opsc.MetricsRegistry(max_series=600)
+
+
+def _ops_actor(handler) -> str:
+    """Nhan dang actor da duoc che - khong bao gio ghi token that vao audit."""
+    try:
+        req_tok = (handler.headers.get("X-GCS-Token") or "").strip()
+        if req_tok and hmac.compare_digest(req_tok, GCS_ADMIN_TOKEN):
+            masked = (GCS_ADMIN_TOKEN[:2] + "****" + GCS_ADMIN_TOKEN[-2:]) if len(GCS_ADMIN_TOKEN) >= 8 else "****"
+            return f"token:{masked}"
+        if handler._get_session_cookie():
+            return "session"
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return "anonymous"
+
+
+def _restore_sqlite_from_file(src_path: str) -> bool:
+    """Phuc hoi DB: dong moi ket noi, thay file, mo lai. Tra ve True neu thanh cong."""
+    src = os.path.abspath(str(src_path or ""))
+    live = os.path.abspath(str(cloud_db.DB_PATH))
+    if not os.path.isfile(src):
+        return False
+    try:
+        cloud_db.close_all_connections()
+    except Exception:
+        pass
+    try:
+        os.replace(src, live)
+    except OSError:
+        return False
+    try:
+        cloud_db.init_db()
+    except Exception:
+        return False
+    return True
+
+
+backup_mgr = opsc.BackupManager(
+    OPS_BACKUP_DIR,
+    configs_dir=BASE_DIR,
+    data_dir=DATA_DIR,
+    db_path_fn=lambda: cloud_db.DB_PATH,
+    extra_files_fn=lambda: [
+        GCS_CFG_PATH,
+        CAM_CONFIG_FILE,
+        BUOY_WIFI_CONFIG_PATH,
+        FIELD_NOTES_PATH,
+        CALIBRATION_AUDIT_PATH,
+        HEALER_STATUS_PATH,
+        os.path.join(DATA_DIR, "device_registry.json"),
+        os.path.join(DATA_DIR, "ota_manifest.json"),
+    ],
+    db_restore_fn=_restore_sqlite_from_file,
+    keep=OPS_BACKUP_KEEP,
+)
+
+
+def _post_discord_plain(text: str, url: str) -> bool:
+    """Gui mot tin nhan van ban thuong len Discord webhook."""
+    if not is_valid_discord_webhook(url):
+        return False
+    payload = json.dumps({"content": str(text)[:1900]}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=payload, method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": "USV-OpsCenter/7.2"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return 200 <= int(resp.status) < 300
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def build_daily_digest_text() -> str:
+    """Tong hop bao cao van hanh ngay tu du lieu thuc te (khong bia so)."""
+    try:
+        snap = build_synced_telemetry_snapshot()
+    except Exception:
+        snap = {}
+    try:
+        nodes = build_nodes_snapshot()
+    except Exception:
+        nodes = {}
+    try:
+        db_sum = cloud_db.get_db_summary()
+    except Exception:
+        db_sum = {}
+    extra = []
+    try:
+        with _ingest_lock:
+            extra.append(f"Ban ghi ingest nhan duoc: `{_ingest_rx_count}`")
+    except Exception:
+        pass
+    diag = snap.get("gcs_diag") if isinstance(snap.get("gcs_diag"), dict) else {}
+    if diag:
+        extra.append(
+            "Google Sheets: OK `{ok}` - HTTP `{http}` - da day `{cnt}` lan".format(
+                ok=diag.get("gs_ok", "—"), http=diag.get("gs_http", "—"), cnt=diag.get("gs_cnt", "—")
+            )
+        )
+        extra.append(
+            "Discord: HTTP `{http}` - da gui `{cnt}` lan".format(
+                http=diag.get("dc_http", "—"), cnt=diag.get("dc_cnt", "—")
+            )
+        )
+    extra.append(f"Hang doi lenh: `{cmd_queue.qsize()}`")
+    return opsc.build_daily_digest(
+        uptime_s=time.monotonic() - _server_start_mono,
+        nodes=nodes,
+        db_summary=db_sum,
+        audit_stats=audit_log.stats(),
+        backups=backup_mgr.list_backups(),
+        telemetry=snap,
+        is_demo=bool(snap.get("is_demo")),
+        extra_lines=extra,
+    )
+
+
+def build_ops_status_payload() -> dict:
+    """Trang thai tong hop cho trang /ops."""
+    try:
+        snap = build_synced_telemetry_snapshot()
+    except Exception:
+        snap = {}
+    try:
+        nodes_raw = build_nodes_snapshot()
+    except Exception:
+        nodes_raw = {}
+    nodes = {}
+    for key in ("esp32_s3", "esp32_gcs", "esp32_cam"):
+        node = nodes_raw.get(key) if isinstance(nodes_raw.get(key), dict) else {}
+        nodes[key] = {
+            "online": bool(node.get("online")),
+            "age_s": node.get("age_s"),
+            "status": node.get("status") if node.get("status") is not None else None,
+        }
+    backups = backup_mgr.list_backups()
+    up_s = time.monotonic() - _server_start_mono
+    try:
+        db_sum = cloud_db.get_db_summary()
+    except Exception:
+        db_sum = {}
+    return {
+        "ok": True,
+        "ops_version": opsc.OPS_VERSION,
+        "fw": FW_VERSION,
+        "uptime_s": round(up_s, 1),
+        "uptime_human": opsc.format_uptime(up_s),
+        "nodes": nodes,
+        "db": db_sum,
+        "audit": audit_log.stats(),
+        "backups": backups[:10],
+        "backup_count": len(backups),
+        "backup_keep": backup_mgr.keep,
+        "backup_interval_h": OPS_BACKUP_INTERVAL_H,
+        "digest_hour": OPS_DIGEST_HOUR,
+        "cmd_queue_len": cmd_queue.qsize(),
+        "discord_configured": is_valid_discord_webhook(load_gcs_config().get("discord", "")),
+        "metrics_series": metrics.snapshot().get("_series", 0),
+        "retention_days": os.environ.get("GCS_DB_RETENTION_DAYS", "30"),
+        "offline_alert_min": os.environ.get("GCS_OFFLINE_ALERT_MIN", "15"),
+        "is_demo": bool(snap.get("is_demo")),
+        "demo_scenario": snap.get("demo_scenario", "off"),
+    }
+
+
+def build_metrics_snapshot_text() -> str:
+    """Cap nhat gauge va xuat Prometheus text exposition."""
+    try:
+        snap = build_synced_telemetry_snapshot()
+    except Exception:
+        snap = {}
+    try:
+        nodes = build_nodes_snapshot()
+    except Exception:
+        nodes = {}
+    metrics.set("gcs_uptime_seconds", round(time.monotonic() - _server_start_mono, 1))
+    metrics.set("gcs_is_demo", 1 if snap.get("is_demo") else 0)
+    try:
+        db_sum = cloud_db.get_db_summary()
+    except Exception:
+        db_sum = {}
+    if isinstance(db_sum, dict) and db_sum:
+        metrics.set("gcs_db_rows", safe_float(db_sum.get("row_count"), 0.0))
+        metrics.set("gcs_db_size_kb", safe_float(db_sum.get("size_kb"), 0.0))
+    ast = audit_log.stats()
+    metrics.set("gcs_audit_entries", safe_float(ast.get("entries"), 0.0))
+    metrics.set("gcs_audit_size_kb", safe_float(ast.get("size_kb"), 0.0))
+    backups = backup_mgr.list_backups()
+    metrics.set("gcs_backups_count", float(len(backups)))
+    if backups:
+        metrics.set("gcs_last_backup_size_kb", safe_float(backups[0].get("size_kb"), 0.0))
+    for key in ("esp32_s3", "esp32_gcs", "esp32_cam"):
+        node = nodes.get(key) if isinstance(nodes.get(key), dict) else {}
+        metrics.set("gcs_node_online", 1 if node.get("online") else 0, labels={"node": key})
+        if node.get("age_s") is not None:
+            metrics.set("gcs_node_data_age_seconds", safe_float(node.get("age_s"), 0.0), labels={"node": key})
+    metrics.set("gcs_cmd_queue_len", float(cmd_queue.qsize()))
+    for key, name in (
+        ("ph", "gcs_water_ph"), ("do", "gcs_water_do_mg_l"), ("tds", "gcs_water_tds_ppm"),
+        ("ntu", "gcs_water_ntu"), ("temp", "gcs_water_temp_c"), ("bat", "gcs_battery_volts"),
+        ("batpct", "gcs_battery_percent"), ("seq", "gcs_telemetry_seq"),
+    ):
+        raw = snap.get(key)
+        if isinstance(raw, (int, float)) and math.isfinite(float(raw)):
+            metrics.set(name, float(raw))
+    return metrics.render()
+
+
+def ops_backup_worker():
+    """Sao luu dinh ky SQLite + cau hinh moi GCS_BACKUP_INTERVAL_H gio."""
+    time.sleep(120)
+    while True:
+        try:
+            res = backup_mgr.create(tag="auto")
+            if res.get("ok"):
+                audit_log.write("backup_auto", actor="scheduler", ok=True,
+                                name=res.get("name"), size_kb=res.get("size_kb"))
+                bridge_log.info("Ops backup: %s (%.1f KB)", res.get("name"), safe_float(res.get("size_kb"), 0.0))
+            else:
+                audit_log.write("backup_auto", actor="scheduler", ok=False, err=res.get("err"))
+        except Exception as exc:
+            bridge_log.debug("Ops backup loop error: %s", exc)
+        time.sleep(max(3600.0, OPS_BACKUP_INTERVAL_H * 3600.0))
+
+
+def ops_daily_digest_worker():
+    """Gui bao cao van hanh ngay len Discord vao gio GCS_DIGEST_HOUR (mac dinh 07:00).
+
+    Trang thai ngay da gui duoc luu vao data/ops_digest_state.json de khong gui lap
+    khi khoi dong lai. Neu server tat luc 07:00 thi se gui bu khi bat lai.
+    """
+    state_path = os.path.join(DATA_DIR, "ops_digest_state.json")
+    while True:
+        try:
+            now = dt.datetime.now()
+            today = now.strftime("%Y-%m-%d")
+            last_sent = ""
+            try:
+                with open(state_path, "r", encoding="utf-8") as fh:
+                    last_sent = str((json.load(fh) or {}).get("last_digest_date") or "")
+            except (OSError, ValueError):
+                last_sent = ""
+            if now.hour >= OPS_DIGEST_HOUR and last_sent != today:
+                url = (load_gcs_config().get("discord") or "").strip()
+                if is_valid_discord_webhook(url) and _post_discord_plain(build_daily_digest_text(), url):
+                    try:
+                        with open(state_path, "w", encoding="utf-8") as fh:
+                            json.dump({"last_digest_date": today,
+                                       "sent_at": dt.datetime.now().isoformat(timespec="seconds")}, fh)
+                    except OSError:
+                        pass
+                    audit_log.write("digest_auto", actor="scheduler", ok=True, date=today)
+        except Exception as exc:
+            bridge_log.debug("Ops digest loop error: %s", exc)
+        time.sleep(300)
+
+
 showcase_sim = wai.ShowcaseSimulator()
 _server_start_mono = time.monotonic()
 
@@ -4259,6 +4534,10 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         return True
 
     def _send_json(self, code: int, obj: dict, extra_headers: list = None):
+        try:
+            metrics.inc("gcs_http_responses_total", labels={"code": str(code)})
+        except Exception:
+            pass
         clean_obj = _sanitize_json_val(obj)
         payload_bytes = json.dumps(clean_obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(code)
@@ -4281,6 +4560,16 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         self.send_cors_headers()
         self.end_headers()
         self.wfile.write(payload_bytes)
+
+    def _send_text(self, code: int, content_type: str, text: str):
+        payload = str(text).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_cors_headers()
+        self.end_headers()
+        self.wfile.write(payload)
 
     def _get_session_cookie(self) -> str:
         raw_cookie = self.headers.get("Cookie") or ""
@@ -4343,6 +4632,55 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             content_length = int(raw_len) if raw_len is not None else 0
         except ValueError:
             self._send_json(400, {"ok": False, "err": "Invalid Content-Length"})
+            return
+
+        # ---------------- v7.2 audit trail cho thao tac thay doi trang thai ----------------
+        if path in AUDIT_POST_PATHS:
+            audit_log.write("mutation_request", actor=_ops_actor(self), ip=self.client_address[0],
+                            ok=True, path=path, body_bytes=content_length)
+
+        # ---------------- v7.2 Operations Center ----------------
+        if path in ("/api/ops/backup", "/api/ops/restore", "/api/ops/digest"):
+            if not _api_rate_limiter.allow(self.client_address[0]):
+                self._send_json(429, {"ok": False, "err": "Qua nhieu yeu cau"})
+                return
+            if not self._is_authorized():
+                return
+            q = urllib.parse.parse_qs(url_parts.query)
+
+            if path == "/api/ops/backup":
+                res = backup_mgr.create(tag="manual")
+                audit_log.write("backup_create", actor=_ops_actor(self), ip=self.client_address[0],
+                                ok=bool(res.get("ok")), name=res.get("name"), size_kb=res.get("size_kb"))
+                self._send_json(200 if res.get("ok") else 500, res)
+                return
+
+            if path == "/api/ops/digest":
+                if 0 < content_length <= 65536:
+                    self.rfile.read(content_length)
+                send_it = is_truthy((q.get("send") or ["0"])[0])
+                text = build_daily_digest_text()
+                delivered = False
+                if send_it:
+                    url = (load_gcs_config().get("discord") or "").strip()
+                    delivered = _post_discord_plain(text, url)
+                audit_log.write("digest", actor=_ops_actor(self), ip=self.client_address[0],
+                                ok=True, sent=bool(delivered))
+                self._send_json(200, {"ok": True, "digest": text, "discord_sent": bool(delivered)})
+                return
+
+            if content_length <= 0:
+                self._send_json(400, {"ok": False, "err": "Thieu du lieu zip"})
+                return
+            if content_length > OPS_RESTORE_MAX_BYTES:
+                self._send_json(413, {"ok": False, "err": f"Tep qua lon (>{OPS_RESTORE_MAX_BYTES // (1024 * 1024)} MB)"})
+                return
+            raw = self.rfile.read(content_length)
+            res = backup_mgr.restore(raw, allow_db=True)
+            audit_log.write("backup_restore", actor=_ops_actor(self), ip=self.client_address[0],
+                            ok=bool(res.get("ok")), restored=res.get("restored"),
+                            db_restored=res.get("db_restored"), skipped=res.get("skipped"))
+            self._send_json(200 if res.get("ok") else 400, res)
             return
 
         if path == "/api/cam_upload":
@@ -5752,6 +6090,45 @@ class GcsWebHandler(BaseHTTPRequestHandler):
         url_parts = urllib.parse.urlparse(self.path)
         path = url_parts.path
 
+        # ---------------- v7.2 Operations Center ----------------
+        if path == "/metrics":
+            self._send_text(200, "text/plain; version=0.0.4; charset=utf-8", build_metrics_snapshot_text())
+            return
+
+        if path in ("/api/ops/status", "/api/ops/audit", "/api/ops/backups"):
+            if not _api_rate_limiter.allow(self.client_address[0]):
+                self._send_json(429, {"ok": False, "err": "Qua nhieu yeu cau"})
+                return
+            if not self._is_authorized():
+                return
+            if path == "/api/ops/audit":
+                q = urllib.parse.parse_qs(url_parts.query)
+                limit = safe_int((q.get("limit") or ["100"])[0], 100)
+                self._send_json(200, {"ok": True, "entries": audit_log.tail(limit), "stats": audit_log.stats()})
+                return
+            if path == "/api/ops/backups":
+                self._send_json(200, {"ok": True, "backups": backup_mgr.list_backups(), "keep": backup_mgr.keep})
+                return
+            self._send_json(200, build_ops_status_payload())
+            return
+
+        if path == "/api/ops/backup_file":
+            if not _api_rate_limiter.allow(self.client_address[0]):
+                self._send_json(429, {"ok": False, "err": "Qua nhieu yeu cau"})
+                return
+            if not self._is_authorized():
+                return
+            q = urllib.parse.parse_qs(url_parts.query)
+            nm = os.path.basename((q.get("name") or [""])[0])
+            blob = backup_mgr.open_backup(nm)
+            if blob is None:
+                self._send_json(404, {"ok": False, "err": "Khong tim thay ban sao luu"})
+                return
+            audit_log.write("backup_download", actor=_ops_actor(self), ip=self.client_address[0],
+                            ok=True, name=nm, bytes=len(blob))
+            self._send_download("application/zip", nm, blob)
+            return
+
         if path == "/api/telemetry":
             query = urllib.parse.parse_qs(url_parts.query)
             self._send_json(200, build_synced_telemetry_snapshot(query))
@@ -6800,6 +7177,10 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             self.wfile.write(html_bytes)
             return
 
+        elif path in ("/ops", "/ops.html", "/operations"):
+            if self._serve_public_file("ops.html"):
+                return
+
         elif path in ("/console", "/console.html"):
             if self._serve_public_file("console.html"):
                 return
@@ -7393,4 +7774,9 @@ if __name__ == "__main__":
     t_ret.start()
     t_wd = threading.Thread(target=node_offline_watchdog_thread, daemon=True)
     t_wd.start()
+    t_bk = threading.Thread(target=ops_backup_worker, daemon=True)
+    t_bk.start()
+    t_dg = threading.Thread(target=ops_daily_digest_worker, daemon=True)
+    t_dg.start()
+    audit_log.write("server_start", actor="system", ok=True, ops_version=opsc.OPS_VERSION, fw=FW_VERSION)
     start_server(port)

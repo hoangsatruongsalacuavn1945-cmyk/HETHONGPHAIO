@@ -3992,5 +3992,195 @@ class TestV71PlatformUpgrade(unittest.TestCase):
         self.assertIn("MẤT KẾT NỐI", mob)
 
 
+class TestV72OpsCenter(unittest.TestCase):
+    """v7.2 regression gate: audit log, backup/restore, Prometheus metrics, ops wiring."""
+
+    def _tmpdir(self):
+        import tempfile
+        return tempfile.mkdtemp(prefix="opsv72_")
+
+    def test_93_audit_log_append_tail_and_rotation(self):
+        import gcs_ops_center as opsc
+        d = self._tmpdir()
+        path = os.path.join(d, "audit.jsonl")
+        log = opsc.AuditLog(path, max_bytes=200000, keep=3)
+        for i in range(6):
+            log.write("cmd_dispatch", actor="token:ab****yz", ip="127.0.0.1", ok=True,
+                      detail={"i": i, "cmd": "CMD:1,90,8"})
+        tail = log.tail(3)
+        self.assertEqual(len(tail), 3)
+        self.assertGreaterEqual(tail[0]["epoch"], tail[-1]["epoch"])
+        self.assertTrue(all(e["action"] == "cmd_dispatch" for e in tail))
+        self.assertTrue(all(e["actor"] == "token:ab****yz" for e in tail))
+        stats = log.stats()
+        for key in ("path", "size_kb", "entries", "rotated_files", "max_bytes", "keep", "writes_session"):
+            self.assertIn(key, stats)
+        self.assertEqual(stats["entries"], 6)
+
+        log.write("long_detail", detail={"blob": "x" * 6000})
+        last = log.tail(1)[0]
+        self.assertEqual(last["action"], "long_detail")
+        self.assertTrue(last["detail"].get("_truncated"))
+
+        rot = opsc.AuditLog(os.path.join(d, "rot.jsonl"), max_bytes=65536, keep=2)
+        for i in range(45):
+            rot.write("noise", detail={"i": i, "pad": "y" * 1800})
+        self.assertTrue(os.path.exists(rot.path + ".1"))
+        self.assertGreaterEqual(rot.stats()["rotated_files"], 1)
+
+    def test_94_prometheus_metrics_render_and_bounds(self):
+        import gcs_ops_center as opsc
+        m = opsc.MetricsRegistry(max_series=60)
+        m.inc("gcs_http_responses_total", labels={"code": "200"})
+        m.inc("gcs_http_responses_total", labels={"code": "200"})
+        m.set("gcs_db_rows", 42)
+        m.set("gcs_node_online", 1, labels={"node": "esp32_s3"})
+        txt = m.render()
+        self.assertIn("# TYPE gcs_http_responses_total counter", txt)
+        self.assertIn('gcs_http_responses_total{code="200"} 2', txt)
+        self.assertIn("# TYPE gcs_db_rows gauge", txt)
+        self.assertIn("gcs_db_rows 42", txt)
+        self.assertIn('gcs_node_online{node="esp32_s3"} 1', txt)
+        self.assertIn("gcs_metrics_series_dropped_total", txt)
+        self.assertEqual(m.get("gcs_db_rows"), 42.0)
+
+        m.inc("bad-name with space", labels={"weird-label": 'a"b'})
+        txt2 = m.render()
+        self.assertIn("bad_name_with_space", txt2)
+        self.assertIn('weird_label="a\\"b"', txt2)
+
+        for i in range(60):
+            m.inc("flood_total", labels={"i": str(i)})
+        snap = m.snapshot()
+        self.assertLessEqual(snap["_series"], 60)
+        self.assertGreater(snap["_dropped"], 0)
+        self.assertFalse(m.inc("nan_total", value=float("nan")))
+
+    def test_95_backup_restore_roundtrip_and_secret_hygiene(self):
+        import gcs_ops_center as opsc
+        import io as _io
+        import sqlite3
+        import zipfile
+
+        d = self._tmpdir()
+        cfg_dir = os.path.join(d, "cfg")
+        data_dir = os.path.join(d, "data")
+        bk_dir = os.path.join(d, "backups")
+        for p in (cfg_dir, data_dir, bk_dir):
+            os.makedirs(p, exist_ok=True)
+
+        cfg_path = os.path.join(cfg_dir, "gcs_local_config.json")
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump({
+                "admin_token": "SUPER_SECRET_TOKEN",
+                "discord": "https://discord.com/api/webhooks/1/abc",
+                "url": "https://script.google.com/macros/s/X/exec",
+            }, fh)
+        notes_path = os.path.join(data_dir, "field_notes.json")
+        with open(notes_path, "w", encoding="utf-8") as fh:
+            json.dump({"notes": [{"text": "mau nuoc duc"}]}, fh)
+
+        db_path = os.path.join(data_dir, "usv_cloud_telemetry.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE t(a INTEGER)")
+        conn.execute("INSERT INTO t VALUES (7)")
+        conn.commit()
+        conn.close()
+
+        mgr = opsc.BackupManager(
+            bk_dir, configs_dir=cfg_dir, data_dir=data_dir,
+            db_path_fn=lambda: db_path,
+            extra_files_fn=lambda: [cfg_path, notes_path], keep=2,
+        )
+        res = mgr.create(tag="unit")
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["db_included"])
+        self.assertTrue(os.path.isfile(os.path.join(bk_dir, res["name"])))
+
+        with zipfile.ZipFile(os.path.join(bk_dir, res["name"])) as zf:
+            names = zf.namelist()
+            self.assertIn(opsc.DB_ARCNAME, names)
+            self.assertIn(opsc.MANIFEST_ARCNAME, names)
+            self.assertIn("configs/gcs_local_config.json", names)
+            self.assertIn("data/field_notes.json", names)
+            archived_cfg = json.loads(zf.read("configs/gcs_local_config.json").decode("utf-8"))
+            self.assertEqual(archived_cfg.get("admin_token"), "")
+            self.assertEqual(archived_cfg.get("discord"), "")
+            self.assertEqual(archived_cfg.get("url"), "https://script.google.com/macros/s/X/exec")
+            self.assertNotIn("SUPER_SECRET_TOKEN", zf.read(opsc.MANIFEST_ARCNAME).decode("utf-8"))
+
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump({"admin_token": "LIVE_TOKEN", "discord": "https://discord.com/api/webhooks/2/livehook", "url": ""}, fh)
+
+        blob = mgr.open_backup(res["name"])
+        self.assertIsNotNone(blob)
+        self.assertIsNone(mgr.open_backup("../evil.zip"))
+        rr = mgr.restore(blob)
+        self.assertTrue(rr["ok"])
+        self.assertTrue(rr["db_restored"])
+        self.assertGreaterEqual(len(rr["restored"]), 2)
+
+        with open(cfg_path, "r", encoding="utf-8") as fh:
+            after = json.load(fh)
+        self.assertEqual(after["admin_token"], "LIVE_TOKEN")
+        self.assertTrue(after["discord"].startswith("https://discord.com/api/webhooks/"))
+        self.assertEqual(after["url"], "https://script.google.com/macros/s/X/exec")
+
+        conn = sqlite3.connect(db_path)
+        self.assertEqual(conn.execute("SELECT a FROM t").fetchone()[0], 7)
+        conn.close()
+
+        for i in range(4):
+            mgr.create(tag="k%d" % i)
+        self.assertLessEqual(len(mgr.list_backups()), 2)
+
+        bad = _io.BytesIO()
+        with zipfile.ZipFile(bad, "w") as zf:
+            zf.writestr("../../evil.json", "{}")
+        bad_res = mgr.restore(bad.getvalue())
+        self.assertFalse(bad_res["ok"])
+        self.assertFalse(mgr.restore(b"not a zip")["ok"])
+
+    def test_96_server_ops_wiring_and_page_contracts(self):
+        with open(os.path.join(ROOT_DIR, "gcs_web_server.py"), "r", encoding="utf-8") as fh:
+            srv = fh.read()
+        for needle in (
+            "import gcs_ops_center as opsc",
+            '"/api/ops/status"', '"/api/ops/audit"', '"/api/ops/backups"',
+            '"/api/ops/backup"', '"/api/ops/restore"', '"/api/ops/digest"',
+            '"/api/ops/backup_file"', 'path == "/metrics"',
+            "def ops_backup_worker()", "def ops_daily_digest_worker()",
+            "AUDIT_POST_PATHS", "text/plain; version=0.0.4",
+            't_bk = threading.Thread(target=ops_backup_worker',
+            't_dg = threading.Thread(target=ops_daily_digest_worker',
+            "ops_digest_state.json",
+        ):
+            self.assertIn(needle, srv)
+
+        with open(os.path.join(ROOT_DIR, "public", "ops.html"), "r", encoding="utf-8") as fh:
+            ops_txt = fh.read()
+        for needle in (
+            'id="opsStatusGrid"', 'id="opsBackupRows"', 'id="opsAuditRows"',
+            'id="opsMetricsPre"', 'id="opsRestoreFile"', 'id="opsTokenInput"',
+            'id="opsNodeRows"', 'id="opsDigestPre"', 'id="opsDigestBox"',
+            "opsBackupNow", "opsDigestSend", "/api/ops/restore", "/api/ops/backup",
+        ):
+            self.assertIn(needle, ops_txt)
+        self.assertNotIn("admin_token", ops_txt)
+
+        with open(os.path.join(ROOT_DIR, "public", "sw.js"), "r", encoding="utf-8") as fh:
+            sw = fh.read()
+        self.assertIn("'/ops'", sw)
+
+        import gcs_ops_center as opsc
+        self.assertEqual(opsc.OPS_VERSION, "7.2")
+        self.assertTrue(callable(opsc.redact_secrets))
+        self.assertTrue(callable(opsc.merge_preserve_secrets))
+        self.assertEqual(opsc.format_uptime(3725), "1h 2m")
+        digest = opsc.build_daily_digest(uptime_s=60, nodes={}, db_summary={}, telemetry={})
+        self.assertIn("—", digest)
+        self.assertIn("Bao cao van hanh ngay", digest)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ops Center | ChemStation AI - Vận hành 24/7</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#070d18">
+<meta name="description" content="Trung tâm vận hành ChemStation AI: sao lưu, phục hồi, nhật ký kiểm toán và số liệu Prometheus.">
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  html, body { -webkit-tap-highlight-color: transparent; }
+  body { font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+  .card { background: linear-gradient(180deg, rgba(15,23,42,.92), rgba(2,6,23,.92)); border: 1px solid rgba(51,65,85,.7); }
+  .scroll-thin::-webkit-scrollbar { height: 8px; width: 8px; }
+  .scroll-thin::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+  .scroll-thin::-webkit-scrollbar-track { background: transparent; }
+  pre.metrics { max-height: 340px; overflow: auto; }
+  .row-flash { animation: flash 900ms ease-out; }
+  @keyframes flash { from { background-color: rgba(16,185,129,.18); } to { background-color: transparent; } }
+</style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+
+<header class="sticky top-0 z-20 backdrop-blur bg-slate-950/85 border-b border-slate-800">
+  <div class="max-w-7xl mx-auto px-3 sm:px-5 py-3 flex flex-wrap items-center gap-2 sm:gap-3">
+    <a href="/" class="text-slate-300 hover:text-white text-sm font-semibold flex items-center gap-2">
+      <span class="text-lg">🛠️</span><span class="hidden sm:inline">Ops Center</span>
+    </a>
+    <span id="opsUptimeChip" class="px-2 py-0.5 rounded-full text-[11px] mono bg-slate-900 text-slate-400 border border-slate-700">Uptime: --</span>
+    <span id="opsModeChip" class="px-2 py-0.5 rounded-full text-[11px] mono bg-slate-900 text-slate-400 border border-slate-700">--</span>
+    <span id="opsBuildChip" class="px-2 py-0.5 rounded-full text-[11px] mono bg-slate-900 text-slate-400 border border-slate-700">FW --</span>
+    <div class="flex-1"></div>
+    <button id="opsTokenBtn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white">🔐 Nhập token</button>
+  </div>
+</header>
+
+<main class="max-w-7xl mx-auto px-3 sm:px-5 py-4 space-y-4">
+
+  <section id="opsTokenPanel" class="hidden card rounded-2xl p-4">
+    <div class="flex flex-wrap items-end gap-3">
+      <label class="flex-1 min-w-[220px]">
+        <span class="block text-xs text-slate-400 mb-1">X-GCS-Token (chỉ lưu trong session của trình duyệt này)</span>
+        <input id="opsTokenInput" type="password" autocomplete="off" placeholder="Dán token quản trị GCS"
+          class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sm mono focus:outline-none focus:border-sky-500">
+      </label>
+      <label class="flex-1 min-w-[220px]">
+        <span class="block text-xs text-slate-400 mb-1">Máy chủ GCS (để trống khi mở trực tiếp từ server; ví dụ https://abc.trycloudflare.com)</span>
+        <input id="opsBaseInput" type="url" autocomplete="off" placeholder="https://..."
+          class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sm mono focus:outline-none focus:border-sky-500">
+      </label>
+      <button id="opsTokenSave" class="px-4 py-2 rounded-lg text-sm font-bold bg-emerald-600 hover:bg-emerald-500">Lưu token</button>
+      <button id="opsTokenClear" class="px-4 py-2 rounded-lg text-sm font-bold bg-slate-800 hover:bg-slate-700">Xoá</button>
+    </div>
+    <p class="text-[11px] text-slate-500 mt-2">Token không bao giờ được ghi vào URL hay nhật ký. Nếu chưa có, xem token đã che trong cửa sổ console của server.</p>
+  </section>
+
+  <section class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="opsStatusGrid">
+    <div class="card rounded-2xl p-3">
+      <div class="text-[11px] uppercase tracking-wide text-slate-400">Uptime</div>
+      <div id="statUptime" class="text-xl font-bold mono mt-1">--</div>
+      <div id="statUptimeSub" class="text-[11px] text-slate-500">--</div>
+    </div>
+    <div class="card rounded-2xl p-3">
+      <div class="text-[11px] uppercase tracking-wide text-slate-400">CSDL telemetry</div>
+      <div id="statDbRows" class="text-xl font-bold mono mt-1">--</div>
+      <div id="statDbSub" class="text-[11px] text-slate-500">--</div>
+    </div>
+    <div class="card rounded-2xl p-3">
+      <div class="text-[11px] uppercase tracking-wide text-slate-400">Nhật ký audit</div>
+      <div id="statAudit" class="text-xl font-bold mono mt-1">--</div>
+      <div id="statAuditSub" class="text-[11px] text-slate-500">--</div>
+    </div>
+    <div class="card rounded-2xl p-3">
+      <div class="text-[11px] uppercase tracking-wide text-slate-400">Bản sao lưu</div>
+      <div id="statBackups" class="text-xl font-bold mono mt-1">--</div>
+      <div id="statBackupsSub" class="text-[11px] text-slate-500">--</div>
+    </div>
+  </section>
+
+  <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <div class="card rounded-2xl p-4 lg:col-span-2">
+      <h2 class="text-sm font-bold text-slate-200 mb-3">Trạng thái node</h2>
+      <div class="overflow-x-auto scroll-thin">
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left text-[11px] uppercase text-slate-500 border-b border-slate-800">
+              <th class="py-1.5 pr-3">Node</th>
+              <th class="py-1.5 pr-3">Trạng thái</th>
+              <th class="py-1.5 pr-3">Dữ liệu cuối</th>
+            </tr>
+          </thead>
+          <tbody id="opsNodeRows" class="divide-y divide-slate-800/70"></tbody>
+        </table>
+      </div>
+      <p class="text-[11px] text-slate-500 mt-3">Không hiển thị số liệu giả: node mất kết nối sẽ ghi rõ thời điểm cuối cùng nhận được dữ liệu.</p>
+    </div>
+
+    <div class="card rounded-2xl p-4">
+      <h2 class="text-sm font-bold text-slate-200 mb-3">Hành động</h2>
+      <div class="space-y-2">
+        <button id="opsBackupNow" class="w-full px-3 py-2 rounded-lg text-sm font-bold bg-emerald-600 hover:bg-emerald-500">💾 Tạo bản sao lưu ngay</button>
+        <button id="opsDigestPreview" class="w-full px-3 py-2 rounded-lg text-sm font-bold bg-sky-600 hover:bg-sky-500">📄 Xem báo cáo ngày</button>
+        <button id="opsDigestSend" class="w-full px-3 py-2 rounded-lg text-sm font-bold bg-indigo-600 hover:bg-indigo-500">📨 Gửi báo cáo lên Discord</button>
+        <div class="pt-2 border-t border-slate-800">
+          <label class="block text-[11px] text-slate-400 mb-1">Phục hồi từ tệp .zip (tự tạo bản sao lưu trước khi ghi đè)</label>
+          <input id="opsRestoreFile" type="file" accept=".zip,application/zip"
+            class="block w-full text-xs text-slate-300 file:mr-2 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-amber-600 file:text-white file:font-bold">
+          <button id="opsRestoreBtn" class="mt-2 w-full px-3 py-2 rounded-lg text-sm font-bold bg-amber-600 hover:bg-amber-500">♻️ Phục hồi dữ liệu</button>
+        </div>
+      </div>
+      <p class="text-[11px] text-slate-500 mt-3">Bản sao lưu tự động: mỗi <span id="opsBackupInterval">--</span> giờ, giữ <span id="opsBackupKeep">--</span> bản. Bí mật (token/mật khẩu/webhook) bị loại khỏi tệp zip và được giữ nguyên khi phục hồi.</p>
+    </div>
+  </section>
+
+  <section class="card rounded-2xl p-4">
+    <div class="flex flex-wrap items-center gap-2 mb-3">
+      <h2 class="text-sm font-bold text-slate-200">Danh sách bản sao lưu</h2>
+      <div class="flex-1"></div>
+      <button id="opsBackupRefresh" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700">↻ Làm mới</button>
+    </div>
+    <div class="overflow-x-auto scroll-thin">
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="text-left text-[11px] uppercase text-slate-500 border-b border-slate-800">
+            <th class="py-1.5 pr-3">Tệp</th>
+            <th class="py-1.5 pr-3">Thời điểm</th>
+            <th class="py-1.5 pr-3">Kích thước</th>
+            <th class="py-1.5 pr-3 text-right">Tải</th>
+          </tr>
+        </thead>
+        <tbody id="opsBackupRows" class="divide-y divide-slate-800/70"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card rounded-2xl p-4">
+    <div class="flex flex-wrap items-center gap-2 mb-3">
+      <h2 class="text-sm font-bold text-slate-200">Nhật ký kiểm toán</h2>
+      <div class="flex-1"></div>
+      <label class="text-[11px] text-slate-400">Số dòng
+        <select id="opsAuditLimit" class="ml-1 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-xs">
+          <option value="25">25</option>
+          <option value="50" selected>50</option>
+          <option value="100">100</option>
+          <option value="200">200</option>
+        </select>
+      </label>
+      <button id="opsAuditRefresh" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700">↻ Làm mới</button>
+    </div>
+    <div class="overflow-x-auto scroll-thin max-h-[420px] overflow-y-auto">
+      <table class="w-full text-xs">
+        <thead class="sticky top-0 bg-slate-950">
+          <tr class="text-left text-[11px] uppercase text-slate-500 border-b border-slate-800">
+            <th class="py-1.5 pr-3">Thời gian</th>
+            <th class="py-1.5 pr-3">Hành động</th>
+            <th class="py-1.5 pr-3">Actor</th>
+            <th class="py-1.5 pr-3">IP</th>
+            <th class="py-1.5 pr-3">Chi tiết</th>
+          </tr>
+        </thead>
+        <tbody id="opsAuditRows" class="divide-y divide-slate-800/70 mono"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card rounded-2xl p-4">
+    <div class="flex flex-wrap items-center gap-2 mb-3">
+      <h2 class="text-sm font-bold text-slate-200">Prometheus metrics</h2>
+      <span class="text-[11px] text-slate-500 mono">GET /metrics</span>
+      <div class="flex-1"></div>
+      <button id="opsMetricsRefresh" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700">↻ Làm mới</button>
+    </div>
+    <pre id="opsMetricsPre" class="metrics mono text-[11px] leading-relaxed bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-emerald-200 scroll-thin">Chưa tải.</pre>
+  </section>
+
+  <section id="opsDigestBox" class="hidden card rounded-2xl p-4">
+    <div class="flex items-center gap-2 mb-2">
+      <h2 class="text-sm font-bold text-slate-200">Báo cáo vận hành</h2>
+      <span id="opsDigestSent" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">chưa gửi</span>
+      <div class="flex-1"></div>
+      <button id="opsDigestCopy" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700">Sao chép</button>
+    </div>
+    <pre id="opsDigestPre" class="mono text-[11px] whitespace-pre-wrap bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-slate-200">--</pre>
+  </section>
+
+  <footer class="text-[11px] text-slate-500 pb-6">
+    ChemStation AI v7.2 Ops Center · Audit append-only JSONL · Sao lưu SQLite bằng backup API · Metrics chuẩn Prometheus 0.0.4
+  </footer>
+</main>
+
+<div id="opsToast" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 hidden px-4 py-2 rounded-xl text-sm font-bold shadow-lg"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var TOKEN_KEY = 'gcs_ops_token_v1';
+  var BASE_KEY = 'gcs_api_base_v1';
+  var state = { token: '', base: '', timers: [], busy: false };
+
+  function el(id) { return document.getElementById(id); }
+
+  function setText(id, txt) {
+    var node = el(id);
+    if (node) node.textContent = txt;
+  }
+
+  function fmtNum(v, digits) {
+    var n = Number(v);
+    if (!isFinite(n)) return '—';
+    return n.toLocaleString('vi-VN', { minimumFractionDigits: digits || 0, maximumFractionDigits: digits || 0 });
+  }
+
+  function fmtAgo(sec) {
+    var s = Number(sec);
+    if (!isFinite(s) || s < 0) return 'không rõ';
+    if (s < 60) return Math.round(s) + ' giây trước';
+    if (s < 3600) return Math.round(s / 60) + ' phút trước';
+    if (s < 86400) return (s / 3600).toFixed(1) + ' giờ trước';
+    return (s / 86400).toFixed(1) + ' ngày trước';
+  }
+
+  function chip(cls) { return 'px-2 py-0.5 rounded-full text-[11px] mono border ' + cls; }
+
+  function toast(msg, ok) {
+    var t = el('opsToast');
+    if (!t) return;
+    t.textContent = msg;
+    t.className = 'fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl text-sm font-bold shadow-lg ' +
+      (ok ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white');
+    t.classList.remove('hidden');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { t.classList.add('hidden'); }, 4200);
+  }
+
+  function headers(extra) {
+    var h = Object.assign({}, extra || {});
+    if (state.token) h['X-GCS-Token'] = state.token;
+    return h;
+  }
+
+  function requireToken() {
+    if (!state.token) {
+      toast('Cần nhập X-GCS-Token trước', false);
+      el('opsTokenPanel').classList.remove('hidden');
+      return false;
+    }
+    return true;
+  }
+
+  async function jget(path) {
+    var res = await fetch(url(path), { headers: headers(), cache: 'no-store' });
+    if (!res.ok) throw new Error(path + ' → HTTP ' + res.status);
+    return res.json();
+  }
+
+  function url(path) { return state.base + path; }
+
+  function loadBase() {
+    try { state.base = (localStorage.getItem(BASE_KEY) || '').replace(/\/+$/, ''); } catch (e) { state.base = ''; }
+    var inp = el('opsBaseInput');
+    if (inp) inp.value = state.base;
+  }
+
+  function readBaseInput() {
+    var inp = el('opsBaseInput');
+    var v = inp ? (inp.value || '').trim().replace(/\/+$/, '') : '';
+    if (v && !/^https?:\/\//i.test(v)) return null;
+    return v;
+  }
+
+  function loadToken() {
+    try { state.token = sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) { state.token = ''; }
+    if (state.token) el('opsTokenPanel').classList.add('hidden');
+  }
+
+  function saveToken() {
+    var v = (el('opsTokenInput').value || '').trim();
+    var base = readBaseInput();
+    if (base === null) { toast('Địa chỉ máy chủ phải bắt đầu bằng http:// hoặc https://', false); return; }
+    state.base = base;
+    try { localStorage.setItem(BASE_KEY, base); } catch (e) { /* ignore */ }
+    state.token = v;
+    try { sessionStorage.setItem(TOKEN_KEY, v); } catch (e) { /* chế độ riêng tư */ }
+    el('opsTokenInput').value = '';
+    if (v) {
+      el('opsTokenPanel').classList.add('hidden');
+      toast('Đã lưu token cho phiên này', true);
+      refreshAll();
+    } else {
+      toast('Chưa nhập token', false);
+    }
+  }
+
+  function clearToken() {
+    state.token = '';
+    try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+    el('opsTokenInput').value = '';
+    toast('Đã xoá token khỏi phiên', true);
+  }
+
+  // ---------------- status ----------------
+  function renderStatus(d) {
+    setText('statUptime', d.uptime_human || '--');
+    setText('statUptimeSub', fmtNum(d.uptime_s, 0) + ' giây · queue ' + fmtNum(d.cmd_queue_len, 0));
+    var db = d.db || {};
+    var rows = (db.row_count !== undefined) ? db.row_count : db.rows;
+    setText('statDbRows', (rows !== undefined && rows !== null) ? fmtNum(rows, 0) : '—');
+    setText('statDbSub', fmtNum(db.size_kb, 1) + ' KB · giữ ' + (d.retention_days || '—') + ' ngày');
+    var aud = d.audit || {};
+    setText('statAudit', fmtNum(aud.entries, 0));
+    setText('statAuditSub', fmtNum(aud.size_kb, 1) + ' KB · ' + fmtNum(aud.rotated_files, 0) + ' tệp xoay vòng');
+    setText('statBackups', fmtNum(d.backup_count, 0));
+    var newest = (d.backups && d.backups.length) ? d.backups[0] : null;
+    setText('statBackupsSub', newest ? (newest.name + ' · ' + fmtNum(newest.size_kb, 1) + ' KB') : 'chưa có bản sao lưu');
+
+    var upChip = el('opsUptimeChip');
+    if (upChip) upChip.textContent = 'Uptime: ' + (d.uptime_human || '--');
+    var modeChip = el('opsModeChip');
+    if (modeChip) {
+      modeChip.textContent = d.is_demo ? 'DEMO · ' + (d.demo_scenario || 'off') : 'LIVE';
+      modeChip.className = chip(d.is_demo
+        ? 'bg-amber-950/90 text-amber-300 border-amber-500/50'
+        : 'bg-emerald-950/90 text-emerald-300 border-emerald-500/50');
+    }
+    var buildChip = el('opsBuildChip');
+    if (buildChip) buildChip.textContent = 'FW ' + (d.fw || '--') + ' · ops ' + (d.ops_version || '--');
+
+    setText('opsBackupInterval', String(d.backup_interval_h !== undefined ? d.backup_interval_h : '--'));
+    setText('opsBackupKeep', String(d.backup_keep !== undefined ? d.backup_keep : '--'));
+
+    var tbody = el('opsNodeRows');
+    if (tbody) {
+      tbody.textContent = '';
+      var labels = { esp32_s3: 'Phao ESP32-S3', esp32_gcs: 'Trạm bờ ESP32 GCS', esp32_cam: 'ESP32-CAM' };
+      var keys = Object.keys(labels);
+      keys.forEach(function (key) {
+        var node = (d.nodes && d.nodes[key]) || {};
+        var tr = document.createElement('tr');
+        var td1 = document.createElement('td');
+        td1.className = 'py-2 pr-3 text-slate-200';
+        td1.textContent = labels[key];
+        var td2 = document.createElement('td');
+        td2.className = 'py-2 pr-3';
+        var span = document.createElement('span');
+        span.className = chip(node.online
+          ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500/50'
+          : 'bg-rose-950/90 text-rose-300 border-rose-500/50');
+        span.textContent = node.online ? 'ONLINE' : 'OFFLINE';
+        td2.appendChild(span);
+        var td3 = document.createElement('td');
+        td3.className = 'py-2 pr-3 text-slate-400 mono';
+        td3.textContent = (node.age_s === null || node.age_s === undefined) ? 'chưa có dữ liệu' : fmtAgo(node.age_s);
+        tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+        tbody.appendChild(tr);
+      });
+    }
+    renderBackups(d.backups || []);
+  }
+
+  function renderBackups(list) {
+    var tbody = el('opsBackupRows');
+    if (!tbody) return;
+    tbody.textContent = '';
+    if (!list.length) {
+      var tr0 = document.createElement('tr');
+      var td0 = document.createElement('td');
+      td0.colSpan = 4;
+      td0.className = 'py-3 text-slate-500 text-xs';
+      td0.textContent = 'Chưa có bản sao lưu nào. Bấm "Tạo bản sao lưu ngay".';
+      tr0.appendChild(td0);
+      tbody.appendChild(tr0);
+      return;
+    }
+    list.forEach(function (item) {
+      var tr = document.createElement('tr');
+      var td1 = document.createElement('td');
+      td1.className = 'py-2 pr-3 mono text-[11px] text-slate-200 break-all';
+      td1.textContent = item.name;
+      var td2 = document.createElement('td');
+      td2.className = 'py-2 pr-3 text-[11px] text-slate-400 mono';
+      td2.textContent = item.mtime || '—';
+      var td3 = document.createElement('td');
+      td3.className = 'py-2 pr-3 text-[11px] text-slate-300 mono';
+      td3.textContent = fmtNum(item.size_kb, 1) + ' KB';
+      var td4 = document.createElement('td');
+      td4.className = 'py-2 pr-3 text-right';
+      var btn = document.createElement('button');
+      btn.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-600 hover:bg-sky-500';
+      btn.textContent = '⬇ Tải';
+      btn.addEventListener('click', function () { downloadBackup(item.name); });
+      td4.appendChild(btn);
+      tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4);
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ---------------- audit ----------------
+  function renderAudit(payload) {
+    var tbody = el('opsAuditRows');
+    if (!tbody) return;
+    var entries = (payload && payload.entries) || [];
+    tbody.textContent = '';
+    if (!entries.length) {
+      var tr0 = document.createElement('tr');
+      var td0 = document.createElement('td');
+      td0.colSpan = 5;
+      td0.className = 'py-3 text-slate-500';
+      td0.textContent = 'Chưa có bản ghi nào.';
+      tr0.appendChild(td0);
+      tbody.appendChild(tr0);
+      return;
+    }
+    entries.forEach(function (e) {
+      var tr = document.createElement('tr');
+      var when = document.createElement('td');
+      when.className = 'py-1.5 pr-3 text-slate-400 whitespace-nowrap';
+      when.textContent = (e.ts || '').replace('T', ' ').replace('+00:00', 'Z');
+      var act = document.createElement('td');
+      act.className = 'py-1.5 pr-3 text-slate-200';
+      act.textContent = e.action || '—';
+      var actor = document.createElement('td');
+      actor.className = 'py-1.5 pr-3 text-slate-400';
+      actor.textContent = e.actor || '—';
+      var ip = document.createElement('td');
+      ip.className = 'py-1.5 pr-3 text-slate-500';
+      ip.textContent = e.ip || '—';
+      var det = document.createElement('td');
+      det.className = 'py-1.5 pr-3 text-slate-500 break-all';
+      var raw = '';
+      try { raw = JSON.stringify(e.detail || {}); } catch (err) { raw = ''; }
+      det.textContent = raw.length > 160 ? raw.slice(0, 160) + '…' : raw;
+      det.title = raw;
+      tr.appendChild(when); tr.appendChild(act); tr.appendChild(actor); tr.appendChild(ip); tr.appendChild(det);
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ---------------- metrics ----------------
+  async function loadMetrics() {
+    try {
+      var res = await fetch(url('/metrics'), { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      var txt = await res.text();
+      var pre = el('opsMetricsPre');
+      if (pre) pre.textContent = txt.trim() || 'Không có số liệu.';
+    } catch (err) {
+      var pre2 = el('opsMetricsPre');
+      if (pre2) pre2.textContent = 'Không đọc được /metrics: ' + err.message;
+    }
+  }
+
+  // ---------------- actions ----------------
+  async function refreshStatus() {
+    if (!state.token) return;
+    try {
+      renderStatus(await jget('/api/ops/status'));
+    } catch (err) {
+      toast('Không tải được trạng thái: ' + err.message, false);
+    }
+  }
+
+  async function refreshAudit() {
+    if (!state.token) return;
+    try {
+      var limit = el('opsAuditLimit').value || '50';
+      renderAudit(await jget('/api/ops/audit?limit=' + encodeURIComponent(limit)));
+    } catch (err) {
+      toast('Không tải được nhật ký: ' + err.message, false);
+    }
+  }
+
+  async function refreshAll() {
+    if (!state.token) return;
+    await Promise.all([refreshStatus(), refreshAudit(), loadMetrics()]);
+  }
+
+  async function createBackup() {
+    if (!requireToken() || state.busy) return;
+    state.busy = true;
+    try {
+      var res = await fetch(url('/api/ops/backup'), { method: 'POST', headers: headers() });
+      var data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.err || ('HTTP ' + res.status));
+      toast('Đã tạo ' + data.name + ' (' + fmtNum(data.size_kb, 1) + ' KB)', true);
+      refreshStatus();
+      refreshAudit();
+    } catch (err) {
+      toast('Sao lưu thất bại: ' + err.message, false);
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function downloadBackup(name) {
+    if (!requireToken()) return;
+    try {
+      var res = await fetch(url('/api/ops/backup_file?name=' + encodeURIComponent(name)), { headers: headers() });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      var blob = await res.blob();
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      toast('Đã tải ' + name, true);
+    } catch (err) {
+      toast('Tải thất bại: ' + err.message, false);
+    }
+  }
+
+  async function restoreBackup() {
+    if (!requireToken()) return;
+    var picker = el('opsRestoreFile');
+    var file = picker && picker.files && picker.files[0];
+    if (!file) { toast('Chọn tệp .zip trước', false); return; }
+    if (!confirm('Phục hồi từ "' + file.name + '"? Hệ thống sẽ tự tạo bản sao lưu hiện trạng trước khi ghi đè.')) return;
+    state.busy = true;
+    try {
+      var buf = await file.arrayBuffer();
+      var res = await fetch(url('/api/ops/restore'), {
+        method: 'POST',
+        headers: headers({ 'Content-Type': 'application/zip' }),
+        body: buf
+      });
+      var data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.err || ('HTTP ' + res.status));
+      var msg = 'Đã phục hồi ' + (data.restored || []).length + ' tệp';
+      if (data.db_restored) msg += ' + CSDL';
+      if (data.pre_restore_backup) msg += ' · bản lưu trước: ' + data.pre_restore_backup;
+      toast(msg, true);
+      picker.value = '';
+      refreshAll();
+    } catch (err) {
+      toast('Phục hồi thất bại: ' + err.message, false);
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function showDigest(d, sent) {
+    var box = el('opsDigestBox');
+    var pre = el('opsDigestPre');
+    if (pre) pre.textContent = d.digest || '--';
+    if (box) {
+      box.classList.remove('hidden');
+      box.classList.add('row-flash');
+      setTimeout(function () { box.classList.remove('row-flash'); }, 1000);
+    }
+    var badge = el('opsDigestSent');
+    if (badge) {
+      badge.textContent = sent ? 'đã gửi Discord' : 'chưa gửi';
+      badge.className = chip(sent
+        ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500/50'
+        : 'bg-slate-800 text-slate-300 border-slate-700');
+    }
+  }
+
+  async function fetchDigest(send) {
+    if (!requireToken()) return;
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      var res = await fetch(url('/api/ops/digest') + (send ? '?send=1' : ''), { method: 'POST', headers: headers() });
+      var data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.err || ('HTTP ' + res.status));
+      showDigest(data, !!data.discord_sent);
+      if (send) {
+        toast(data.discord_sent ? 'Đã gửi báo cáo lên Discord' : 'Chưa gửi được: kiểm tra webhook Discord', !!data.discord_sent);
+      } else {
+        toast('Đã tạo báo cáo', true);
+      }
+      refreshAudit();
+    } catch (err) {
+      toast('Không tạo được báo cáo: ' + err.message, false);
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function copyDigest() {
+    var pre = el('opsDigestPre');
+    var txt = pre ? pre.textContent : '';
+    if (!txt || txt === '--') { toast('Chưa có báo cáo để sao chép', false); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { toast('Đã sao chép', true); })
+        .catch(function () { toast('Trình duyệt chặn sao chép', false); });
+    } else {
+      toast('Trình duyệt không hỗ trợ sao chép', false);
+    }
+  }
+
+  function wire() {
+    el('opsTokenBtn').addEventListener('click', function () {
+      el('opsTokenPanel').classList.toggle('hidden');
+    });
+    el('opsTokenSave').addEventListener('click', saveToken);
+    el('opsTokenClear').addEventListener('click', clearToken);
+    el('opsTokenInput').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') saveToken();
+    });
+    el('opsBackupNow').addEventListener('click', createBackup);
+    el('opsBackupRefresh').addEventListener('click', refreshStatus);
+    el('opsAuditRefresh').addEventListener('click', refreshAudit);
+    el('opsAuditLimit').addEventListener('change', refreshAudit);
+    el('opsMetricsRefresh').addEventListener('click', loadMetrics);
+    el('opsDigestPreview').addEventListener('click', function () { fetchDigest(false); });
+    el('opsDigestSend').addEventListener('click', function () { fetchDigest(true); });
+    el('opsDigestCopy').addEventListener('click', copyDigest);
+    el('opsRestoreBtn').addEventListener('click', restoreBackup);
+  }
+
+  function startTimers() {
+    state.timers.forEach(function (t) { clearInterval(t); });
+    state.timers = [];
+    state.timers.push(setInterval(function () {
+      if (!document.hidden) refreshStatus();
+    }, 12000));
+    state.timers.push(setInterval(function () {
+      if (!document.hidden) refreshAudit();
+    }, 10000));
+    state.timers.push(setInterval(function () {
+      if (!document.hidden) loadMetrics();
+    }, 20000));
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    loadToken();
+    loadBase();
+    wire();
+    startTimers();
+    loadMetrics();
+    if (state.token) refreshAll();
+  });
+})();
+</script>
+</body>
+</html>

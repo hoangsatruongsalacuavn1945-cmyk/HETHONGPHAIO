@@ -24,6 +24,8 @@ const ASSETS_TO_CACHE = [
   '/mobile',
   '/app',
   '/console',
+  '/ops',
+  '/ops.html',
   '/twin',
   '/digital_twin_lab.html',
   '/park',

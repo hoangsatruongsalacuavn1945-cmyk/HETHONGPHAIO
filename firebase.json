@@ -19,6 +19,12 @@
         ]
       },
       {
+        "source": "/ops.html",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+        ]
+      },
+      {
         "source": "/sw.js",
         "headers": [
           { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
@@ -159,6 +165,14 @@
       {
         "source": "/park",
         "destination": "/public_widget.html"
+      },
+      {
+        "source": "/ops",
+        "destination": "/ops.html"
+      },
+      {
+        "source": "/operations",
+        "destination": "/ops.html"
       },
       {
         "source": "**",

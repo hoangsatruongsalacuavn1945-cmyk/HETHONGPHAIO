@@ -431,3 +431,52 @@ Bản **v7.1** tập trung vào độ tin cậy vận hành thực địa (khôn
 - **Cảnh báo mất kết nối thật**: Mobile hiện thanh `⚠ MẤT KẾT NỐI – DỮ LIỆU CUỐI LÚC hh:mm:ss (cách đây X phút)` thay vì chỉ "chờ tín hiệu", luôn trung thực và không bịa số liệu.
 - **Backend 24/7 bền bỉ**: `/api/health` trả thêm trạng thái 3 nút, `discord_configured`, dung lượng SQLite, chính sách lưu trữ; thêm luồng **DB retention** (`GCS_DB_RETENTION_DAYS`, mặc định 30 ngày) và **watchdog offline** gửi Discord đúng 1 lần khi nút mất kết nối quá `GCS_OFFLINE_ALERT_MIN` phút (mặc định 15) + thông báo khi phục hồi.
 - **Kiểm thử**: bộ test tăng từ 89 lên **92** bài, khóa hồi quy cho backoff Sheets, retention SQLite, watchdog và các chip đồng bộ trên Web.
+
+## 14. Bản nâng cấp v7.2 — Ops Center: Kiểm toán, Sao lưu/Phục hồi & Prometheus
+
+### 14.1 Nhật ký kiểm toán (append-only)
+- Tệp `logs/audit.jsonl`, mỗi dòng một JSON, tự xoay vòng 4 MB và giữ 3 tệp (`audit.jsonl.1`, `.2`).
+- Ghi lại mọi thao tác thay đổi trạng thái: `/api/cmd`, `/api/cmd_hmac`, `/api/config`, `/api/geofence`,
+  `/api/cam_config`, `/api/cam_control`, `/api/field_notes`, `/api/cloud_cmds`, `/api/sar_victim`,
+  `/api/sync_modules`, `/api/wifi_buoy_config`, `/api/lidar_pwm`, `/api/ai_train`, `/api/discord_test`, `/api/joy`.
+- Actor luôn được che dạng `token:KH****26` hoặc `session`; **không bao giờ** ghi token thật vào tệp.
+- Đọc bằng `GET /api/ops/audit?limit=100` (cần `X-GCS-Token` hoặc cookie phiên).
+
+### 14.2 Sao lưu & phục hồi
+- `BackupManager` dùng **SQLite backup API** nên bản sao lưu nhất quán ngay cả khi server đang ghi.
+- Tệp zip gồm `manifest.json`, `db/usv_cloud_telemetry.db` và các JSON cấu hình (`configs/`, `data/`).
+- **Loại bỏ bí mật khỏi zip**: khóa chứa `token|pass|secret|key|webhook` và khóa `discord` bị thay bằng chuỗi rỗng;
+  giá trị dạng URL webhook Discord/Slack cũng bị loại. Khi phục hồi, giá trị bí mật **đang sống được giữ nguyên**.
+- Tự động mỗi `GCS_BACKUP_INTERVAL_H` giờ (mặc định 12), giữ `GCS_BACKUP_KEEP` bản (mặc định 7) trong `backups/`.
+- API: `POST /api/ops/backup`, `GET /api/ops/backups`, `GET /api/ops/backup_file?name=<ten>.zip`,
+  `POST /api/ops/restore` (body là zip thô, tối đa 16 MB).
+- Phục hồi luôn tạo trước một bản `prerestore`, chặn path traversal (`..`, đường dẫn tuyệt đối), chỉ nhận `*.json`.
+
+### 14.3 Prometheus & báo cáo ngày
+- `GET /metrics` xuất định dạng Prometheus `text/plain; version=0.0.4` (không cần token, không chứa bí mật):
+  `gcs_uptime_seconds`, `gcs_db_rows`, `gcs_db_size_kb`, `gcs_audit_entries`, `gcs_backups_count`,
+  `gcs_node_online{node=...}`, `gcs_node_data_age_seconds{node=...}`, `gcs_water_ph`, `gcs_water_do_mg_l`,
+  `gcs_water_tds_ppm`, `gcs_water_ntu`, `gcs_water_temp_c`, `gcs_battery_volts`, `gcs_battery_percent`,
+  `gcs_cmd_queue_len`, `gcs_http_responses_total{code=...}`.
+- `POST /api/ops/digest` trả báo cáo Markdown; thêm `?send=1` để gửi lên Discord.
+- Tự gửi mỗi ngày sau `GCS_DIGEST_HOUR` (mặc định 07:00); trạng thái lưu ở `data/ops_digest_state.json`
+  nên không gửi lặp, và sẽ gửi bù nếu server bật muộn trong ngày.
+
+### 14.4 Trang vận hành `/ops`
+- Nhập `X-GCS-Token` một lần (chỉ lưu trong `sessionStorage`, không lên URL).
+- Thẻ trạng thái: uptime, CSDL, nhật ký, bản sao lưu; bảng node ONLINE/OFFLINE kèm tuổi dữ liệu cuối.
+- Tạo/tải/phục hồi bản sao lưu, xem nhật ký kiểm toán (tự làm mới 10 giây), xem `/metrics`, xem và gửi báo cáo ngày.
+- Đã thêm `/ops` vào danh sách cache của Service Worker (`aqua-sentinel-v16`).
+
+### 14.5 Biến môi trường mới
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `GCS_BACKUP_INTERVAL_H` | `12` | Chu kỳ sao lưu tự động (giờ), tối thiểu 1 |
+| `GCS_BACKUP_KEEP` | `7` | Số bản sao lưu giữ lại (1..60) |
+| `GCS_DIGEST_HOUR` | `7` | Giờ gửi báo cáo ngày (0..23, giờ máy chủ) |
+| `GCS_DB_RETENTION_DAYS` | `30` | Số ngày giữ telemetry trong SQLite (≤0 tắt) |
+| `GCS_OFFLINE_ALERT_MIN` | `15` | Ngưỡng cảnh báo node mất kết nối (phút) |
+
+### 14.6 Kiểm thử
+- Bộ kiểm thử hiện có **96 test**: `test_93` audit/xoay vòng, `test_94` metrics + giới hạn series,
+  `test_95` sao lưu/phục hồi + loại bỏ bí mật + chặn path traversal, `test_96` hợp đồng API/trang/PWA.

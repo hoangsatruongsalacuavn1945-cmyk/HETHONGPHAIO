@@ -15,6 +15,7 @@ gsheets_retry_queue.json
 *.log
 *.log.*
 logs/
+backups/
 scratch/
 data/
 archive/
