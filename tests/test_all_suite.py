@@ -3950,5 +3950,47 @@ console.log('APPS_SCRIPT_VM_OK');
         self.assertIn("addEventListener('notificationclick'", sw_txt)
 
 
+class TestV71PlatformUpgrade(unittest.TestCase):
+    """v7.1 regression gate: Sheets backoff/telemetry, DB retention, offline watchdog, Web sync chips."""
+
+    def test_90_gcs_sheets_backoff_busy_and_telemetry(self):
+        with open(os.path.join(ROOT_DIR, "src", "ground_station", "gcs_comms.cpp"), "r", encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("gsheetRetryMs", src)
+        self.assertIn('strncmp(p, "BUSY", 4)', src)
+        self.assertIn("min(120000UL, gsheetRetryMs * 2UL)", src)
+        for key in ('\\"gs_ok\\":%s', '\\"gs_http\\":%d', '\\"gs_cnt\\":%lu'):
+            self.assertIn(key, src)
+        self.assertIn("static char payload[1792]", src)
+        self.assertIn("static char rtdbPayload[2048]", src)
+
+    def test_91_cloud_db_retention_and_health_watchdog(self):
+        import usv_cloud_db as db
+        self.assertTrue(callable(getattr(db, "prune_old_records", None)))
+        sig = db.prune_old_records.__code__.co_varnames[:2]
+        self.assertEqual(sig, ("retention_days", "max_rows"))
+
+        with open(os.path.join(ROOT_DIR, "gcs_web_server.py"), "r", encoding="utf-8") as fh:
+            srv = fh.read()
+        self.assertIn("def db_retention_worker()", srv)
+        self.assertIn("def node_offline_watchdog_thread()", srv)
+        self.assertIn("GCS_DB_RETENTION_DAYS", srv)
+        self.assertIn("GCS_OFFLINE_ALERT_MIN", srv)
+        self.assertIn('"discord_configured"', srv)
+        self.assertIn('"db_retention_days"', srv)
+
+    def test_92_web_sync_chips_and_stale_bar(self):
+        for page in ("index.html", "cloud_dashboard_mobile.html"):
+            with open(os.path.join(ROOT_DIR, "public", page), "r", encoding="utf-8") as fh:
+                html_txt = fh.read()
+            self.assertIn("gs_http", html_txt, page)
+            self.assertIn("gs_ok", html_txt, page)
+        with open(os.path.join(ROOT_DIR, "public", "cloud_dashboard_mobile.html"), "r", encoding="utf-8") as fh:
+            mob = fh.read()
+        self.assertIn('id="mobileSheetsBadge"', mob)
+        self.assertIn('id="staleBar"', mob)
+        self.assertIn("MẤT KẾT NỐI", mob)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

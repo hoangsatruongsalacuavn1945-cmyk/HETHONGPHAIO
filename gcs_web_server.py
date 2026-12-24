@@ -3185,6 +3185,77 @@ def discord_auto_reporter_thread():
             bridge_log.debug("Discord reporter loop error: %s", exc)
 
 
+def db_retention_worker():
+    """Prune old SQLite telemetry rows every 6h (GCS_DB_RETENTION_DAYS, 0 = disabled)."""
+    try:
+        days = int(os.environ.get("GCS_DB_RETENTION_DAYS", "30") or 30)
+    except Exception:
+        days = 30
+    if days <= 0:
+        return
+    while True:
+        try:
+            res = cloud_db.prune_old_records(retention_days=days)
+            if res.get("deleted"):
+                bridge_log.info(
+                    "DB retention: deleted=%s remaining=%s retention_days=%s",
+                    res.get("deleted"), res.get("remaining"), res.get("retention_days"),
+                )
+        except Exception as exc:
+            bridge_log.debug("DB retention loop error: %s", exc)
+        time.sleep(6 * 3600)
+
+
+def node_offline_watchdog_thread():
+    """Alert Discord once when a node drops offline longer than GCS_OFFLINE_ALERT_MIN minutes."""
+    try:
+        threshold_min = max(1, int(os.environ.get("GCS_OFFLINE_ALERT_MIN", "15") or 15))
+    except Exception:
+        threshold_min = 15
+    threshold_s = threshold_min * 60
+    ever_online = set()
+    offline_alerted = {}
+    time.sleep(45)
+    while True:
+        try:
+            url = (load_gcs_config().get("discord") or "").strip()
+            nodes = build_nodes_snapshot()
+            for key, label in (("esp32_s3", "Phao ESP32-S3"), ("esp32_gcs", "Tram bo ESP32 GCS")):
+                node = nodes.get(key) or {}
+                online = bool(node.get("online"))
+                age = node.get("age_s")
+                if online:
+                    ever_online.add(key)
+                    if offline_alerted.get(key):
+                        offline_alerted[key] = False
+                        if is_valid_discord_webhook(url):
+                            try:
+                                snap = build_synced_telemetry_snapshot()
+                                send_discord_webhook_py(
+                                    snap, mode="alert", webhook_url=url,
+                                    emergency_reasons=[f"{label} DA KET NOI LAI (RECOVERED)"],
+                                )
+                            except Exception:
+                                pass
+                elif key in ever_online and not offline_alerted.get(key):
+                    if age is None or float(age) >= threshold_s:
+                        offline_alerted[key] = True
+                        if is_valid_discord_webhook(url):
+                            try:
+                                snap = build_synced_telemetry_snapshot()
+                                reason = f"MAT KET NOI {label} > {threshold_min} phut"
+                                if age is not None:
+                                    reason += f" (lan cuoi {round(float(age) / 60.0, 1)} phut truoc)"
+                                send_discord_webhook_py(
+                                    snap, mode="alert", webhook_url=url, emergency_reasons=[reason]
+                                )
+                            except Exception:
+                                pass
+        except Exception as exc:
+            bridge_log.debug("Offline watchdog loop error: %s", exc)
+        time.sleep(30)
+
+
 _thermal_cache_lock = threading.Lock()
 _thermal_cache_mono = 0.0
 _thermal_cache_data = None
@@ -5939,6 +6010,15 @@ class GcsWebHandler(BaseHTTPRequestHandler):
             with _ingest_lock:
                 ing_cnt = int(_ingest_rx_count)
             rx_age = round(max(0.0, time.monotonic() - rx_mono), 1) if rx_mono > 0 else 0.0
+            nodes = build_nodes_snapshot()
+            cfg_h = load_gcs_config()
+            db_path_h = str(getattr(cloud_db, "DB_PATH", "") or "")
+            try:
+                db_mb = round(os.path.getsize(db_path_h) / (1024.0 * 1024.0), 2) if db_path_h and os.path.exists(db_path_h) else 0.0
+            except Exception:
+                db_mb = 0.0
+            with telemetry_lock:
+                dc_status_h = safe_int(latest_telemetry.get("discord_last_status"), 0)
             self._send_json(200, {
                 "ok": True,
                 "pid": os.getpid(),
@@ -5950,6 +6030,19 @@ class GcsWebHandler(BaseHTTPRequestHandler):
                 "ingest_rx_count": ing_cnt,
                 "queue_len": cmd_queue.qsize(),
                 "cloud_cmd_queue_len": get_cloud_cmd_queue_len(),
+                "nodes": {
+                    k: {
+                        "online": bool((nodes.get(k) or {}).get("online")),
+                        "status": (nodes.get(k) or {}).get("status"),
+                        "age_s": (nodes.get(k) or {}).get("age_s"),
+                    }
+                    for k in ("esp32_s3", "esp32_gcs", "esp32_cam")
+                },
+                "discord_configured": is_valid_discord_webhook((cfg_h.get("discord") or "").strip()),
+                "discord_last_status": dc_status_h,
+                "db_size_mb": db_mb,
+                "db_retention_days": safe_int(os.environ.get("GCS_DB_RETENTION_DAYS", "30"), 30),
+                "offline_alert_min": safe_int(os.environ.get("GCS_OFFLINE_ALERT_MIN", "15"), 15),
             })
             return
 
@@ -7296,4 +7389,8 @@ if __name__ == "__main__":
     t_rtdb.start()
     t_dc = threading.Thread(target=discord_auto_reporter_thread, daemon=True)
     t_dc.start()
+    t_ret = threading.Thread(target=db_retention_worker, daemon=True)
+    t_ret.start()
+    t_wd = threading.Thread(target=node_offline_watchdog_thread, daemon=True)
+    t_wd.start()
     start_server(port)

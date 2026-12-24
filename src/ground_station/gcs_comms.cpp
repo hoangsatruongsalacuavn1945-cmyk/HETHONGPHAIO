@@ -1272,11 +1272,11 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
   unsigned int hwm, alr;
   uint16_t bflags;
   unsigned long seq, lastWifiRxMsSnap;
-  bool dhtOk, hullCond, camOk, camFlashSnap, dcSetSnap;
+  bool dhtOk, hullCond, camOk, camFlashSnap, dcSetSnap, gsOkSnap;
   uint8_t lidarPwm;
   CamTftFrameHdr camHdr;
-  unsigned long dcCntSnap;
-  int dcHttpSnap;
+  unsigned long dcCntSnap, gsCntSnap;
+  int dcHttpSnap, gsHttpSnap;
 
   portENTER_CRITICAL(&gcsDataMux);
   copyStringSafe(srvUrlLocal, sizeof(srvUrlLocal), cloudServerUrl);
@@ -1297,6 +1297,9 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
   dcSetSnap = isValidDiscordWebhookUrl(discordWebhookUrl);
   dcCntSnap = discordPushCount;
   dcHttpSnap = discordLastStatus;
+  gsHttpSnap = gsheetLastStatus;
+  gsOkSnap = (gsHttpSnap >= 200 && gsHttpSnap < 300);
+  gsCntSnap = gsheetPushCount;
   portEXIT_CRITICAL(&gcsDataMux);
 
   if (WiFi.status() != WL_CONNECTED || strlen(srvUrlLocal) < 12) return;
@@ -1307,7 +1310,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
   bool dWifiBuoyOnline = s3OnlineNow && (lastWifiRxMsSnap > 0) && (nowMs >= lastWifiRxMsSnap) && ((nowMs - lastWifiRxMsSnap) < 3500UL);
   int gcsRssi = WiFi.RSSI();
 
-  static char payload[1536];
+  static char payload[1792];
   if (s3OnlineNow) {
     snprintf(
       payload, sizeof(payload),
@@ -1320,7 +1323,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       "\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"lidar_pwm\":%u,\"hcsr04_cm\":%.1f,"
       "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,\"thermal_max_c\":%.1f,"
       "\"cam_ai\":{\"ok\":%s,\"class_id\":%u,\"label\":\"%s\",\"algae_pct\":%u,\"mud_pct\":%u,\"oil_pct\":%u,\"debris_pct\":%u,\"bright_pct\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
-      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu,\"dc_set\":%s,\"dc_cnt\":%lu,\"dc_http\":%d},"
+      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu,\"dc_set\":%s,\"dc_cnt\":%lu,\"dc_http\":%d,\"gs_ok\":%s,\"gs_http\":%d,\"gs_cnt\":%lu},"
       "\"ads1115\":%d,\"hwm\":%u,\"alr\":%u,\"s3_bflags\":%u}",
       s3AgeMs, dWifiBuoyOnline ? "true" : "false", gcsRssi,
       getActiveLinkTierName((uint8_t)gcsActiveLinkTier), seq, rssi, gcsSafeF(snr),
@@ -1343,6 +1346,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), gcsSafeF(uGcsChipTemp),
       (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt,
       dcSetSnap ? "true" : "false", dcCntSnap, dcHttpSnap,
+      gsOkSnap ? "true" : "false", gsHttpSnap, gsCntSnap,
       (bflags & USV_BFLAG_ADS1115_ACTIVE) ? 1 : 0, hwm, alr, (unsigned)bflags
     );
   } else {
@@ -1350,7 +1354,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       payload, sizeof(payload),
       "{\"device_id\":\"USV-GCS-01\",\"node_role\":\"gcs_esp32\",\"heartbeat_only\":true,"
       "\"gcs_online\":true,\"s3_online\":false,\"s3_age_ms\":%lu,\"wifi_buoy_online\":false,\"gcs_rssi\":%d,"
-      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu,\"dc_set\":%s,\"dc_cnt\":%lu,\"dc_http\":%d}}",
+      "\"gcs_diag\":{\"tft_page\":%d,\"gear\":%d,\"auto\":%s,\"obs_avoid\":%s,\"rth\":%s,\"anchor\":%s,\"cam_flash\":%s,\"adr\":%s,\"lora_prof\":%u,\"bin_mode\":%d,\"sim4g_trb\":%s,\"tft_ms\":%lu,\"tft_max_ms\":%lu,\"lora_poll_us\":%lu,\"gcs_heap\":%lu,\"gcs_min_heap\":%lu,\"max_alloc_heap\":%lu,\"gcs_temp\":%.1f,\"pkt_drop\":%lu,\"lora_rec\":%lu,\"lora_lbt\":%lu,\"dc_set\":%s,\"dc_cnt\":%lu,\"dc_http\":%d,\"gs_ok\":%s,\"gs_http\":%d,\"gs_cnt\":%lu}}",
       s3AgeMs, gcsRssi,
       currentPage, (int)speedGear, autoModeRequested ? "true" : "false", gcsObsAvoidRequested ? "true" : "false",
       uReturnHomeActive ? "true" : "false", uVirtualAnchorActive ? "true" : "false", camFlashSnap ? "true" : "false",
@@ -1359,7 +1363,8 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
       (unsigned long)ESP.getFreeHeap(), (unsigned long)esp_get_minimum_free_heap_size(),
       (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), gcsSafeF(uGcsChipTemp),
       (unsigned long)gcsPktDropCount, (unsigned long)loraRecoveryCnt, (unsigned long)loraLbtDeferCnt,
-      dcSetSnap ? "true" : "false", dcCntSnap, dcHttpSnap
+      dcSetSnap ? "true" : "false", dcCntSnap, dcHttpSnap,
+      gsOkSnap ? "true" : "false", gsHttpSnap, gsCntSnap
     );
   }
 
@@ -1367,7 +1372,7 @@ static void pushTelemetryToCloudServer(bool s3OnlineNow, unsigned long s3AgeMs) 
   int code = -1;
   bool srvIsRtdb = isFirebaseRtdbUrl(srvUrlLocal);
   if (srvIsRtdb) {
-    static char rtdbPayload[1792];
+    static char rtdbPayload[2048];
     static char gcsNodeUrl[220];
     static char s3NodeUrl[220];
     if (buildFirebaseRtdbNodeUrl(srvUrlLocal, "esp32_gcs", gcsNodeUrl, sizeof(gcsNodeUrl)) &&
@@ -1452,6 +1457,7 @@ void googleSheetsWifiTask(void* pvParameters) {
   unsigned long lastAutoDiscordMs = 0;
   unsigned int lastAlertMask = 0;
   bool pendingDiscordProfile = false;
+  unsigned long gsheetRetryMs = 5000UL;
   for (;;) {
     esp_task_wdt_reset();
     if (gcsOtaInProgress || gcsWifiTransitionPause) {
@@ -1513,7 +1519,7 @@ void googleSheetsWifiTask(void* pvParameters) {
         endTls();
       }
     } else if (wifiUp && (doGsTele || doGsPrf) && hasGsUrl &&
-               (nowMs - lastGsheetAttemptMs >= 5000UL)) {
+               (nowMs - lastGsheetAttemptMs >= gsheetRetryMs)) {
       lastGsheetAttemptMs = nowMs;
 
       bool isPrf = doGsPrf && !doGsTele;
@@ -1523,6 +1529,7 @@ void googleSheetsWifiTask(void* pvParameters) {
       portEXIT_CRITICAL(&gcsDataMux);
 
       if (ESP.getMaxAllocHeap() < 42000) {
+        gsheetRetryMs = max(gsheetRetryMs, 15000UL);
         portENTER_CRITICAL(&gcsDataMux);
         gsheetLastStatus = -5;
         gsheetFailCnt++;
@@ -1535,6 +1542,7 @@ void googleSheetsWifiTask(void* pvParameters) {
 
         bool ok = false;
         int httpCode = -1;
+        bool gsBodyBusy = false;
         {
           esp_task_wdt_reset();
           String curUrl = url;
@@ -1585,7 +1593,11 @@ void googleSheetsWifiTask(void* pvParameters) {
               bodyBuf[bLen] = '\0';
               const char* p = bodyBuf;
               while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-              ok = (strncmp(p, "OK", 2) == 0);
+              gsBodyBusy = (strncmp(p, "BUSY", 4) == 0);
+              ok = (p[0] == 'O' && p[1] == 'K');
+              if (!ok && !gsBodyBusy) {
+                Serial.printf("[GCS-GSHEET] Body la: %.48s\n", p[0] ? p : "(rong)");
+              }
             }
             https.end();
             client.stop();
@@ -1596,7 +1608,7 @@ void googleSheetsWifiTask(void* pvParameters) {
         endTls();
 
         portENTER_CRITICAL(&gcsDataMux);
-        gsheetLastStatus = httpCode;
+        gsheetLastStatus = ok ? httpCode : (gsBodyBusy ? -6 : httpCode);
         if (ok) {
           gsheetPushCount++;
           lastGsheetPushMs = millis();
@@ -1611,13 +1623,19 @@ void googleSheetsWifiTask(void* pvParameters) {
           Serial.printf("[GCS-GSHEET] WiFi push OK (HTTP %d, %s, Tong: %lu)\n",
                         httpCode, isPrf ? "PROFILE" : "TELE",
                         (unsigned long)gsheetPushCount);
+          gsheetRetryMs = 5000UL;
           if (isPrf && hasDcUrl) {
             pendingDiscordProfile = true;
           }
+        } else if (gsBodyBusy) {
+          gsheetRetryMs = min(60000UL, gsheetRetryMs * 2UL);
+          Serial.printf("[GCS-GSHEET] Sheet dang BUSY (HTTP %d, %s) -> thu lai sau %lu ms\n",
+                        httpCode, isPrf ? "PROFILE" : "TELE", gsheetRetryMs);
         } else {
-          Serial.printf("[GCS-GSHEET] WiFi push FAIL (HTTP %d, %s, Loi: %lu)\n",
+          gsheetRetryMs = min(120000UL, gsheetRetryMs * 2UL);
+          Serial.printf("[GCS-GSHEET] WiFi push FAIL (HTTP %d, %s, Loi: %lu) -> backoff %lu ms\n",
                         httpCode, isPrf ? "PROFILE" : "TELE",
-                        (unsigned long)gsheetFailCnt);
+                        (unsigned long)gsheetFailCnt, gsheetRetryMs);
         }
       } else {
         portENTER_CRITICAL(&gcsDataMux);

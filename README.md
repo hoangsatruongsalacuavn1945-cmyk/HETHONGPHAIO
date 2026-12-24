@@ -417,3 +417,17 @@ Bản nâng cấp **`5.2-PRO-ULTIMATE`** bổ sung chuỗi tối ưu tác chiế
 - **Ổn định Tri-Link, LoRa TDMA & Anti-Floating ADS1115**: Sửa triệt để lỗi tràn số không dấu (`unsigned long` underflow) trong bộ chuyển mạch `LORA_RF ↔ SIM4G_LTE` của Trạm Bờ GCS và bộ lập lịch phát `lastLoraTx` của Phao S3 (giảm suy hao gói LoRa), mở rộng `Serial.setTxBufferSize(1024)` loại bỏ nghẽn 53 ms trên GCS, siết ngưỡng nhiễu 50 Hz hở chân `ADS_FLOAT_SPAN_MAX_MV = 40 mV` cho 4 kênh ADS1115 + ACS712 chống số đo pH/NTU/Solar ảo, và bổ sung chỉ số **PDR% / `rf_health`** vào `/api/diag`.
 - **Web Dashboard, Cảnh báo Giọng nói SAR, Self-Healing & Kiểm thử**: Bộ lọc **WebGL Digital CPL Polarizer & Ironbow Thermal Shader** (`public/omni_vision_ai.js`), cảnh báo giọng nói tiếng Việt (`speechSynthesis`) khi phát hiện người SAR hoặc QCVN mức D, bản đồ **3D LiDAR SLAM & Ô nhiễm** (`/lidar3d`), **Polygon Lawnmower + Geofence**, xác thực **HMAC-32** + điều khiển **Gamepad API**, **Auto-Healer v2.0 SQLite Vault** (`chemstation_auto_healer.py`), tối ưu **SPI TFT 10 MHz / ILI9342 Recovery (`TFT_RECOVER`)**, liên khóa an toàn tời-động cơ, nạp đa bo tự động (`python nap_code.py --all`), và bộ **75 Unit Tests** (`tests/test_all_suite.py`).
 - **Hồ sơ kỹ thuật đầy đủ**: Xem [Hồ sơ Thiết kế PRO & 6 Thực nghiệm KHKT](docs/HO_SO_THIET_KE_PRO_VA_6_THUC_NGHIEM_KHKT.md).
+
+
+---
+
+## 13. Bản nâng cấp v7.1 — Đồng bộ đa kênh, Vận hành 24/7 & Kiểm thử mở rộng
+
+Bản **v7.1** tập trung vào độ tin cậy vận hành thực địa (không thay đổi giao thức LoRa 86-byte):
+
+- **Google Sheets không còn báo lỗi giả**: Trạm bờ GCS phân biệt rõ `OK` / `BUSY` / lỗi HTTP, tự động **backoff 5s → 10s → 20s → 40s → 60s** khi Sheet đang ghi (trước đây retry mỗi 5s gây tốn heap TLS), reset về 5s ngay khi ghi thành công.
+- **Telemetry đồng bộ đa kênh**: `gcs_diag` bổ sung `dc_set/dc_cnt/dc_http` (Discord) và `gs_ok/gs_http/gs_cnt` (Google Sheets), giúp Web hiển thị trạng thái từng kênh mà không cần mở Serial.
+- **Web hiển thị trạng thái kênh**: Mobile có thêm chip `📊 Sheets OK (n)` cạnh chip `🔔 Discord OK (n)`; Desktop gộp cả hai vào huy hiệu trung tâm.
+- **Cảnh báo mất kết nối thật**: Mobile hiện thanh `⚠ MẤT KẾT NỐI – DỮ LIỆU CUỐI LÚC hh:mm:ss (cách đây X phút)` thay vì chỉ "chờ tín hiệu", luôn trung thực và không bịa số liệu.
+- **Backend 24/7 bền bỉ**: `/api/health` trả thêm trạng thái 3 nút, `discord_configured`, dung lượng SQLite, chính sách lưu trữ; thêm luồng **DB retention** (`GCS_DB_RETENTION_DAYS`, mặc định 30 ngày) và **watchdog offline** gửi Discord đúng 1 lần khi nút mất kết nối quá `GCS_OFFLINE_ALERT_MIN` phút (mặc định 15) + thông báo khi phục hồi.
+- **Kiểm thử**: bộ test tăng từ 89 lên **92** bài, khóa hồi quy cho backoff Sheets, retention SQLite, watchdog và các chip đồng bộ trên Web.

@@ -662,3 +662,50 @@ def get_recent_commands(limit: int = 20) -> list:
         }
         for r in rows
     ]
+
+
+def prune_old_records(retention_days: int = 30, max_rows: int = 400000) -> dict:
+    """Prune telemetry rows older than retention_days and cap total stored rows.
+
+    The newest rows (and therefore the newest SHA-256 evidence chain) are always
+    preserved; only the oldest rows are trimmed so the SQLite file stays bounded
+    on a 24/7 cloud server.
+
+    Returns {"ok", "deleted", "remaining", "retention_days"}.
+    """
+    global _cached_row_count
+    try:
+        days = max(0, int(retention_days or 0))
+    except Exception:
+        days = 30
+    try:
+        cap = max(1000, int(max_rows or 400000))
+    except Exception:
+        cap = 400000
+
+    deleted = 0
+    with _db_lock:
+        if not _db_ready:
+            init_db()
+        conn = _get_conn()
+        if days > 0:
+            cutoff = time.time() - (days * 86400.0)
+            cur = conn.execute("DELETE FROM telemetry_records WHERE ts_epoch < ?", (cutoff,))
+            deleted += int(cur.rowcount or 0)
+        total = int(conn.execute("SELECT COUNT(*) FROM telemetry_records").fetchone()[0])
+        if total > cap:
+            overflow = total - cap
+            cur = conn.execute(
+                "DELETE FROM telemetry_records WHERE id IN "
+                "(SELECT id FROM telemetry_records ORDER BY id ASC LIMIT ?)",
+                (overflow,),
+            )
+            deleted += int(cur.rowcount or 0)
+        conn.commit()
+        remaining = int(conn.execute("SELECT COUNT(*) FROM telemetry_records").fetchone()[0])
+        _cached_row_count = remaining
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except Exception:
+            pass
+    return {"ok": True, "deleted": deleted, "remaining": remaining, "retention_days": days}
