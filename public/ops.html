@@ -302,6 +302,32 @@
   }
 
   // ---------------- status ----------------
+  function renderPlaceholderRows() {
+    var tbody = el('opsNodeRows');
+    if (tbody && !tbody.children.length) {
+      var labels = { esp32_s3: 'Phao ESP32-S3', esp32_gcs: 'Trạm bờ ESP32 GCS', esp32_cam: 'ESP32-CAM' };
+      Object.keys(labels).forEach(function (key) {
+        var tr = document.createElement('tr');
+        var td1 = document.createElement('td');
+        td1.className = 'py-2 pr-3 text-slate-200';
+        td1.textContent = labels[key];
+        var td2 = document.createElement('td');
+        td2.className = 'py-2 pr-3';
+        var sp = document.createElement('span');
+        sp.className = chip('bg-slate-800 text-slate-300 border-slate-700');
+        sp.textContent = 'CHƯA KẾT NỐI';
+        td2.appendChild(sp);
+        var td3 = document.createElement('td');
+        td3.className = 'py-2 pr-3 text-slate-500 mono';
+        td3.textContent = '—';
+        tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+        tbody.appendChild(tr);
+      });
+    }
+    renderBackups([]);
+    renderAudit({ entries: [] });
+  }
+
   function renderStatus(d) {
     setText('statUptime', d.uptime_human || '--');
     setText('statUptimeSub', fmtNum(d.uptime_s, 0) + ' giây · queue ' + fmtNum(d.cmd_queue_len, 0));
@@ -639,6 +665,7 @@
     loadToken();
     loadBase();
     wire();
+    renderPlaceholderRows();
     startTimers();
     loadMetrics();
     if (state.token) refreshAll();
