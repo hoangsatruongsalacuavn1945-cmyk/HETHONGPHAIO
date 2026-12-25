@@ -140,6 +140,7 @@
             <span id="authLockTxt" class="hidden sm:inline">Đọc trực tiếp</span>
           </button>
           <a href="/?desktop=1" class="px-2.5 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-cyan-500/30 text-[11px] font-mono font-semibold text-cyan-300">PC</a>
+          <a href="/ops" class="px-2.5 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-sky-500/40 text-[11px] font-mono font-semibold text-sky-300" title="Ops Center">Ops</a>
         </div>
       </div>
 
@@ -349,6 +350,7 @@
         <a href="/model3d" class="touch-btn px-3.5 py-2 rounded-xl bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-200 text-xs font-mono font-bold flex items-center gap-1.5">🧩 3D Mạch</a>
         <a href="/lcd" class="touch-btn px-3.5 py-2 rounded-xl bg-teal-950/80 hover:bg-teal-900 border border-teal-500/40 text-teal-200 text-xs font-mono font-bold flex items-center gap-1.5">📺 LCD 8T</a>
         <a href="/?desktop=1" class="touch-btn px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-mono font-bold flex items-center gap-1.5">📊 PC Full</a>
+        <a href="/ops" class="touch-btn px-3.5 py-2 rounded-xl bg-sky-950/80 hover:bg-sky-900 border border-sky-500/40 text-sky-200 text-xs font-mono font-bold flex items-center gap-1.5">🛠️ Ops Center</a>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1527,13 +1529,20 @@
                   delta_water_c: mergedRaw.thermal_delta_water_c ?? null
                 };
               }
+              const isLiveNode = Boolean(s3On || gcsOn);
+              const staleSuffix = isLiveNode ? '' : ' (cũ)';
               const mDcBadge = document.getElementById('mobileDiscordBadge');
               if (mDcBadge) {
                 if (gcsDiag.dc_set && Number(gcsDiag.dc_http) >= 200 && Number(gcsDiag.dc_http) < 300) {
-                  mDcBadge.textContent = `🔔 Discord OK (${gcsDiag.dc_cnt || 0})`;
-                  mDcBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-500/50';
+                  mDcBadge.textContent = `🔔 Discord OK (${gcsDiag.dc_cnt || 0})${staleSuffix}`;
+                  mDcBadge.title = isLiveNode
+                    ? `Discord 24/7 hoạt động tốt (HTTP ${gcsDiag.dc_http}, ${gcsDiag.dc_cnt || 0} lần)`
+                    : `Báo cáo cuối trước khi phần cứng offline: Discord OK (${gcsDiag.dc_cnt || 0} lần)`;
+                  mDcBadge.className = isLiveNode
+                    ? 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-500/50'
+                    : 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-950/90 text-amber-300 border border-amber-500/50';
                 } else if (gcsDiag.dc_set) {
-                  mDcBadge.textContent = '🔔 Discord 24/7 Sẵn sàng';
+                  mDcBadge.textContent = `🔔 Discord 24/7 Sẵn sàng${staleSuffix}`;
                   mDcBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-950/90 text-cyan-300 border border-cyan-500/50';
                 } else {
                   mDcBadge.textContent = 'Discord: Chưa bật';
@@ -1544,9 +1553,13 @@
               const mGsBadge = document.getElementById('mobileSheetsBadge');
               if (mGsBadge) {
                 if (gcsDiag.gs_ok) {
-                  mGsBadge.textContent = `📊 Sheets OK (${gcsDiag.gs_cnt || 0})`;
-                  mGsBadge.title = `Đã đẩy ${gcsDiag.gs_cnt || 0} lần, HTTP ${gcsDiag.gs_http}`;
-                  mGsBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-500/50';
+                  mGsBadge.textContent = `📊 Sheets OK (${gcsDiag.gs_cnt || 0})${staleSuffix}`;
+                  mGsBadge.title = isLiveNode
+                    ? `Đã đẩy ${gcsDiag.gs_cnt || 0} lần, HTTP ${gcsDiag.gs_http}`
+                    : `Báo cáo cuối trước khi phần cứng offline: Sheets OK (${gcsDiag.gs_cnt || 0} lần)`;
+                  mGsBadge.className = isLiveNode
+                    ? 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-500/50'
+                    : 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-950/90 text-amber-300 border border-amber-500/50';
                 } else if (Number(gcsDiag.gs_http) === -6) {
                   mGsBadge.textContent = '📊 Sheets BUSY';
                   mGsBadge.title = 'Google Apps Script đang bận ghi dữ liệu, GCS sẽ tự thử lại (backoff) - không mất dữ liệu';

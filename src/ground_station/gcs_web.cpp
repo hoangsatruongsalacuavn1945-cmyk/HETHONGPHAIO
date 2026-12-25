@@ -1758,11 +1758,12 @@ void setupWebServer() {
 #endif
     char rsnLocal[36], rsnEsc[48];
     char bIp[24];
-    static char diagJsonBuf[2560];
+    static char diagJsonBuf[2816];
     bool dCamOk = false, dDhtOk = false, dHullCond = false, dSr04Ok = false;
+    bool dDcSet = false, dGsOk = false;
     CamTftFrameHdr dCamHdr;
-    uint32_t dSrvOk = 0, dSrvFail = 0;
-    int dSrvHttp = 0, dRssi = 0;
+    uint32_t dSrvOk = 0, dSrvFail = 0, dDcCnt = 0, dGsCnt = 0;
+    int dSrvHttp = 0, dDcHttp = 0, dGsHttp = 0, dRssi = 0;
     float dAirT = 0.0f, dAirH = 0.0f, dDewP = 0.0f, dSr04 = 0.0f, dLidar = 0.0f, dLidarHz = 0.0f;
     float dSnr = 0.0f, dThermalMax = 0.0f, dS3Temp = 0.0f;
     uint8_t dAdsMask = 0, dLidarPwm = 0, dPhSlope = 0;
@@ -1809,6 +1810,12 @@ void setupWebServer() {
     dNtuMv      = uNtuMv;
     dAcsMv      = uAcsMv;
     dBatMv      = uBatMv;
+    dDcSet      = isValidDiscordWebhookUrl(discordWebhookUrl);
+    dDcCnt      = discordPushCount;
+    dDcHttp     = discordLastStatus;
+    dGsHttp     = gsheetLastStatus;
+    dGsOk       = (dGsHttp >= 200 && dGsHttp < 300);
+    dGsCnt      = gsheetPushCount;
     portEXIT_CRITICAL(&gcsDataMux);
     jsonEscapeInto(rsnEsc, sizeof(rsnEsc), rsnLocal);
     unsigned long wifiAge = (dLastWifiMs > 0 && nowMs >= dLastWifiMs) ? (nowMs - dLastWifiMs) : 0UL;
@@ -1830,7 +1837,7 @@ void setupWebServer() {
       "\"air_temp\":%.1f,\"air_hum\":%.1f,\"dew_point\":%.1f,\"dht_ok\":%s,\"hull_cond_warn\":%s,"
       "\"hcsr04_cm\":%.1f,\"hcsr04_ok\":%s,\"lidar_cm\":%.1f,\"lidar_hz\":%.1f,\"lidar_rpm\":%d,\"ads_mask\":%u,"
       "\"lidar_pwm\":%u,\"wifi_stack_free\":%u,\"max_alloc_heap\":%u,\"cam_ai\":{\"ok\":%s,\"class\":%u,\"class_id\":%u,\"label\":\"%s\",\"algae\":%u,\"algae_pct\":%u,\"mud\":%u,\"mud_pct\":%u,\"oil\":%u,\"oil_pct\":%u,\"debris\":%u,\"debris_pct\":%u,\"bright\":%u,\"bright_pct\":%u,\"fps_x10\":%u,\"flash_duty\":%u,\"flags\":%u,\"anomaly\":%s,\"person_detected\":%s},"
-      "\"srv_ok\":%lu,\"srv_fail\":%lu,\"srv_http\":%d}",
+      "\"srv_ok\":%lu,\"srv_fail\":%lu,\"srv_http\":%d,\"dc_set\":%s,\"dc_cnt\":%lu,\"dc_http\":%d,\"gs_ok\":%s,\"gs_http\":%d,\"gs_cnt\":%lu}",
       dS3Online ? "true" : "false", dWifiBuoyOnline ? "true" : "false", bIp, (unsigned int)((unsigned long)dS3HeapKb * 1024UL),
       getActiveLinkTierName((uint8_t)gcsActiveLinkTier), (unsigned int)gcsTriLinkMode,
       (unsigned long)gcsHandoverCount, rsnEsc,
@@ -1864,7 +1871,9 @@ void setupWebServer() {
       (unsigned int)dCamHdr.brightPct, (unsigned int)dCamHdr.brightPct, (unsigned int)dCamHdr.fpsX10, (unsigned int)dCamHdr.flashDuty, (unsigned int)dCamHdr.flags,
       (dCamHdr.flags & 0x04U) ? "true" : "false",
       (((dCamHdr.flags & 0x08U) != 0) || (dCamHdr.aiClass == CAM_AI_PERSON)) ? "true" : "false",
-      (unsigned long)dSrvOk, (unsigned long)dSrvFail, dSrvHttp
+      (unsigned long)dSrvOk, (unsigned long)dSrvFail, dSrvHttp,
+      dDcSet ? "true" : "false", (unsigned long)dDcCnt, dDcHttp,
+      dGsOk ? "true" : "false", dGsHttp, (unsigned long)dGsCnt
     );
     webServer.send_P(200, "application/json", diagJsonBuf, strlen(diagJsonBuf));
   });

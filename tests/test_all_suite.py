@@ -4182,5 +4182,51 @@ class TestV72OpsCenter(unittest.TestCase):
         self.assertIn("Bao cao van hanh ngay", digest)
 
 
+class TestV73FullStackParity(unittest.TestCase):
+    """v7.3 regression gate: Buoy BUSY backoff, GCS /api/diag parity, Ops Firebase sync, honest stale badges."""
+
+    def test_97_buoy_sheets_busy_backoff_and_gcs_diag_parity(self):
+        with open(os.path.join(ROOT_DIR, "src", "usv_buoy", "comms_lora_4g.cpp"), "r", encoding="utf-8") as fh:
+            buoy = fh.read()
+        for needle in (
+            "cloudRetryMs",
+            "gsheetRetryMs",
+            'strncmp(p, "BUSY", 4)',
+            "usvWifiCloudLastHttp = ok ? httpCode : (gsBodyBusy ? -6 : httpCode);",
+        ):
+            self.assertIn(needle, buoy)
+
+        with open(os.path.join(ROOT_DIR, "src", "ground_station", "gcs_web.cpp"), "r", encoding="utf-8") as fh:
+            gweb = fh.read()
+        self.assertIn("static char diagJsonBuf[2816];", gweb)
+        for key in ('\\"dc_set\\":%s', '\\"dc_cnt\\":%lu', '\\"dc_http\\":%d', '\\"gs_ok\\":%s', '\\"gs_http\\":%d', '\\"gs_cnt\\":%lu'):
+            self.assertIn(key, gweb)
+
+    def test_98_ops_status_healer_channels_and_web_nav_parity(self):
+        with open(os.path.join(ROOT_DIR, "gcs_web_server.py"), "r", encoding="utf-8") as fh:
+            srv = fh.read()
+        for needle in ('"healer": healer_info', '"channels": {', "gcs_healer_restarts_total"):
+            self.assertIn(needle, srv)
+
+        for page in ("index.html", "cloud_dashboard_mobile.html", "console.html", "diag.html"):
+            with open(os.path.join(ROOT_DIR, "public", page), "r", encoding="utf-8") as fh:
+                html_txt = fh.read()
+            self.assertIn('href="/ops"', html_txt, page)
+
+    def test_99_ops_firebase_readonly_and_honest_stale_badges(self):
+        with open(os.path.join(ROOT_DIR, "public", "ops.html"), "r", encoding="utf-8") as fh:
+            ops_txt = fh.read()
+        self.assertIn("firebasedatabase.app/live", ops_txt)
+        self.assertIn("/data.json", ops_txt)
+        self.assertNotIn("/live.json", ops_txt)
+        self.assertIn("loadFirebaseCloudReadOnly", ops_txt)
+        self.assertNotIn("\u00b7", ops_txt)
+
+        for page in ("index.html", "cloud_dashboard_mobile.html"):
+            with open(os.path.join(ROOT_DIR, "public", page), "r", encoding="utf-8") as fh:
+                html_txt = fh.read()
+            self.assertIn(" (cũ)", html_txt, page)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

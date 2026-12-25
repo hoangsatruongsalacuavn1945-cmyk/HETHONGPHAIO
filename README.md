@@ -480,3 +480,14 @@ Bản **v7.1** tập trung vào độ tin cậy vận hành thực địa (khôn
 ### 14.6 Kiểm thử
 - Bộ kiểm thử hiện có **96 test**: `test_93` audit/xoay vòng, `test_94` metrics + giới hạn series,
   `test_95` sao lưu/phục hồi + loại bỏ bí mật + chặn path traversal, `test_96` hợp đồng API/trang/PWA.
+
+## 15. Bản nâng cấp v7.3 — Đồng bộ Phao BUSY Backoff, /api/diag Parity & Ops Firebase Read-Only
+
+- **Phao USV ESP32-S3 (`src/usv_buoy/comms_lora_4g.cpp`)**: bổ sung exponential backoff `cloudRetryMs` (3s→30s) cho Cloud Server ingest và `gsheetRetryMs` (10s→60s khi Google Apps Script trả `BUSY`, tới 120s khi lỗi HTTP khác), đồng bộ mã trạng thái `-6` cho `BUSY`.
+- **Trạm bờ GCS (`src/ground_station/gcs_web.cpp`)**: `/api/diag` mở rộng buffer `diagJsonBuf[2816]` và xuất đủ 6 trường đa kênh `dc_set`, `dc_cnt`, `dc_http`, `gs_ok`, `gs_http`, `gs_cnt` đồng nhất với `gcs_diag` trên Firebase RTDB.
+- **Python Backend (`gcs_web_server.py`)**: `/api/ops/status` bổ sung trạng thái `healer` (từ `auto_healer_status.json`) và `channels` (`discord`/`sheets`); `/metrics` thêm gauge `gcs_healer_restarts_total`.
+- **Web & Ops (`public/ops.html`, `public/index.html`, `public/cloud_dashboard_mobile.html`, `public/console.html`, `public/diag.html`)**:
+  - `/ops` tự đọc Firebase RTDB `/live/{esp32_s3,esp32_gcs,esp32_cam}/data.json` ở chế độ chỉ đọc khi chưa nhập `X-GCS-Token`, hiển thị trung thực `ONLINE`/`OFFLINE` + thời gian trễ thực tế của 3 node và bộ đếm Discord/Sheets (không thay dữ liệu thật bằng số giả).
+  - Bổ sung liên kết `/ops` từ trang chủ, mobile, console và diag.
+  - Chip Discord & Sheets trên mobile/desktop gắn nhãn `(cũ)` và đổi màu hổ phách khi phần cứng đang offline để không gây hiểu nhầm.
+- **Kiểm thử**: bổ sung `test_97`..`test_99` (tổng 99 test).

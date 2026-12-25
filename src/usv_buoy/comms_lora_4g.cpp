@@ -4237,6 +4237,8 @@ static void taskUsvWifiCloud(void* pvParam) {
   (void)pvParam;
   unsigned long lastPushMs = 0;
   unsigned long lastCloudPostMs = 0;
+  unsigned long cloudRetryMs = 3000UL;
+  unsigned long gsheetRetryMs = 10000UL;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     if (otaInProgress || batTier3CutoffActive || usvWifiTransitionPaused) continue;
@@ -4251,10 +4253,10 @@ static void taskUsvWifiCloud(void* pvParam) {
     bool srvValid = isValidCloudServerUrl(srvUrlLocal);
     bool srvIsHttps = srvValid && (strncmp(srvUrlLocal, "https://", 8) == 0);
     bool dueCloudPost = srvValid &&
-                        (lastCloudPostMs == 0 || (now - lastCloudPostMs >= 3000UL)) &&
+                        (lastCloudPostMs == 0 || (now - lastCloudPostMs >= cloudRetryMs)) &&
                         (ESP.getMaxAllocHeap() >= (srvIsHttps ? 40000U : 20000U));
     bool dueGsheet = !dueCloudPost &&
-                     (lastPushMs == 0 || (now - lastPushMs >= 10000UL)) &&
+                     (lastPushMs == 0 || (now - lastPushMs >= gsheetRetryMs)) &&
                      (ESP.getMaxAllocHeap() >= 40000U);
     if (!dueCloudPost && !dueGsheet) continue;
 
@@ -4343,11 +4345,12 @@ static void taskUsvWifiCloud(void* pvParam) {
       int rssiNow = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -100;
       unlockUsvWifiCtrl(tookEnd, false);
 
+      cloudRetryMs = ok ? 3000UL : min(30000UL, cloudRetryMs * 2UL);
       if (ok) {
         Serial.printf("[USV-WIFI-SRV] POST OK (HTTP %d, Tong=%lu, RSSI=%d)\n",
                       httpCode, (unsigned long)usvSrvPushOkCnt, rssiNow);
       } else {
-        Serial.printf("[USV-WIFI-SRV] POST ERR (HTTP %d)\n", httpCode);
+        Serial.printf("[USV-WIFI-SRV] POST ERR (HTTP %d, backoff=%lums)\n", httpCode, cloudRetryMs);
       }
       continue;
     }
@@ -4372,14 +4375,27 @@ static void taskUsvWifiCloud(void* pvParam) {
     https.setConnectTimeout(4000);
 
     int httpCode = -1;
+    bool gsBodyBusy = false;
     bool ok = false;
     if (!usvWifiTransitionPaused && https.begin(client, url)) {
       httpCode = https.GET();
-      ok = (httpCode == 200 || httpCode == 302);
+      if (httpCode == 200) {
+        String body = https.getString();
+        const char* p = body.c_str();
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (strncmp(p, "BUSY", 4) == 0) {
+          gsBodyBusy = true;
+          ok = false;
+        } else {
+          ok = true;
+        }
+      } else if (httpCode == 302) {
+        ok = true;
+      }
       https.end();
     }
     client.stop();
-    usvWifiCloudLastHttp = httpCode;
+    usvWifiCloudLastHttp = ok ? httpCode : (gsBodyBusy ? -6 : httpCode);
 
     bool tookEnd = lockUsvWifiCtrl(false, pdMS_TO_TICKS(150));
     usvWifiCloudBusy = false;
@@ -4387,11 +4403,16 @@ static void taskUsvWifiCloud(void* pvParam) {
     unlockUsvWifiCtrl(tookEnd, false);
 
     if (ok) {
+      gsheetRetryMs = 10000UL;
       usvWifiCloudPushCount++;
       Serial.printf("[USV-WIFI-CLOUD] Push OK (HTTP %d, Tong=%lu, RSSI=%d)\n",
                     httpCode, (unsigned long)usvWifiCloudPushCount, rssiNow);
+    } else if (gsBodyBusy) {
+      gsheetRetryMs = min(60000UL, gsheetRetryMs * 2UL);
+      Serial.printf("[USV-WIFI-CLOUD] Sheets BUSY -> backoff %lums\n", gsheetRetryMs);
     } else {
-      Serial.printf("[USV-WIFI-CLOUD] Push ERR (HTTP %d)\n", httpCode);
+      gsheetRetryMs = min(120000UL, gsheetRetryMs * 2UL);
+      Serial.printf("[USV-WIFI-CLOUD] Push ERR (HTTP %d, backoff %lums)\n", httpCode, gsheetRetryMs);
     }
   }
 }

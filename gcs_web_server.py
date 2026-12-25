@@ -275,6 +275,27 @@ def build_ops_status_payload() -> dict:
         db_sum = cloud_db.get_db_summary()
     except Exception:
         db_sum = {}
+    healer_info = {"available": False}
+    if os.path.isfile(HEALER_STATUS_PATH):
+        try:
+            with open(HEALER_STATUS_PATH, "r", encoding="utf-8") as hf:
+                loaded_h = json.load(hf)
+            if isinstance(loaded_h, dict):
+                restarts = loaded_h.get("restarts")
+                if restarts is None:
+                    restarts = loaded_h.get("server_restarts")
+                if restarts is None:
+                    restarts = loaded_h.get("restart_count")
+                healer_info = {
+                    "available": True,
+                    "status": loaded_h.get("status"),
+                    "restarts": restarts,
+                    "issues_healed": loaded_h.get("issues_healed"),
+                    "last_check": loaded_h.get("last_check"),
+                }
+        except (OSError, ValueError):
+            healer_info = {"available": False}
+    gcs_diag = snap.get("gcs_diag") if isinstance(snap.get("gcs_diag"), dict) else {}
     return {
         "ok": True,
         "ops_version": opsc.OPS_VERSION,
@@ -291,6 +312,19 @@ def build_ops_status_payload() -> dict:
         "digest_hour": OPS_DIGEST_HOUR,
         "cmd_queue_len": cmd_queue.qsize(),
         "discord_configured": is_valid_discord_webhook(load_gcs_config().get("discord", "")),
+        "healer": healer_info,
+        "channels": {
+            "discord": {
+                "configured": is_valid_discord_webhook(load_gcs_config().get("discord", "")),
+                "http": gcs_diag.get("dc_http"),
+                "cnt": gcs_diag.get("dc_cnt"),
+            },
+            "sheets": {
+                "ok": gcs_diag.get("gs_ok"),
+                "http": gcs_diag.get("gs_http"),
+                "cnt": gcs_diag.get("gs_cnt"),
+            },
+        },
         "metrics_series": metrics.snapshot().get("_series", 0),
         "retention_days": os.environ.get("GCS_DB_RETENTION_DAYS", "30"),
         "offline_alert_min": os.environ.get("GCS_OFFLINE_ALERT_MIN", "15"),
@@ -331,6 +365,20 @@ def build_metrics_snapshot_text() -> str:
         if node.get("age_s") is not None:
             metrics.set("gcs_node_data_age_seconds", safe_float(node.get("age_s"), 0.0), labels={"node": key})
     metrics.set("gcs_cmd_queue_len", float(cmd_queue.qsize()))
+    if os.path.isfile(HEALER_STATUS_PATH):
+        try:
+            with open(HEALER_STATUS_PATH, "r", encoding="utf-8") as hf:
+                loaded_h = json.load(hf)
+            if isinstance(loaded_h, dict):
+                restarts = loaded_h.get("restarts")
+                if restarts is None:
+                    restarts = loaded_h.get("server_restarts")
+                if restarts is None:
+                    restarts = loaded_h.get("restart_count")
+                if restarts is not None:
+                    metrics.set("gcs_healer_restarts_total", float(safe_int(restarts, 0)))
+        except (OSError, ValueError, TypeError):
+            pass
     for key, name in (
         ("ph", "gcs_water_ph"), ("do", "gcs_water_do_mg_l"), ("tds", "gcs_water_tds_ppm"),
         ("ntu", "gcs_water_ntu"), ("temp", "gcs_water_temp_c"), ("bat", "gcs_battery_volts"),

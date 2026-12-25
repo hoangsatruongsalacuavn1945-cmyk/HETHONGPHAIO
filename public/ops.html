@@ -186,7 +186,7 @@
   </section>
 
   <footer class="text-[11px] text-slate-500 pb-6">
-    ChemStation AI v7.2 Ops Center · Audit append-only JSONL · Sao lưu SQLite bằng backup API · Metrics chuẩn Prometheus 0.0.4
+    ChemStation AI v7.2 Ops Center | Audit append-only JSONL | Sao lưu SQLite bằng backup API | Metrics chuẩn Prometheus 0.0.4
   </footer>
 </main>
 
@@ -198,6 +198,7 @@
 
   var TOKEN_KEY = 'gcs_ops_token_v1';
   var BASE_KEY = 'gcs_api_base_v1';
+  var FIREBASE_RTDB_BASE = 'https://usv-aqua-sentinel-default-rtdb.asia-southeast1.firebasedatabase.app/live';
   var state = { token: '', base: '', timers: [], busy: false };
 
   function el(id) { return document.getElementById(id); }
@@ -330,29 +331,29 @@
 
   function renderStatus(d) {
     setText('statUptime', d.uptime_human || '--');
-    setText('statUptimeSub', fmtNum(d.uptime_s, 0) + ' giây · queue ' + fmtNum(d.cmd_queue_len, 0));
+    setText('statUptimeSub', fmtNum(d.uptime_s, 0) + ' giây | queue ' + fmtNum(d.cmd_queue_len, 0));
     var db = d.db || {};
     var rows = (db.row_count !== undefined) ? db.row_count : db.rows;
     setText('statDbRows', (rows !== undefined && rows !== null) ? fmtNum(rows, 0) : '—');
-    setText('statDbSub', fmtNum(db.size_kb, 1) + ' KB · giữ ' + (d.retention_days || '—') + ' ngày');
+    setText('statDbSub', fmtNum(db.size_kb, 1) + ' KB | giữ ' + (d.retention_days || '—') + ' ngày');
     var aud = d.audit || {};
     setText('statAudit', fmtNum(aud.entries, 0));
-    setText('statAuditSub', fmtNum(aud.size_kb, 1) + ' KB · ' + fmtNum(aud.rotated_files, 0) + ' tệp xoay vòng');
+    setText('statAuditSub', fmtNum(aud.size_kb, 1) + ' KB | ' + fmtNum(aud.rotated_files, 0) + ' tệp xoay vòng');
     setText('statBackups', fmtNum(d.backup_count, 0));
     var newest = (d.backups && d.backups.length) ? d.backups[0] : null;
-    setText('statBackupsSub', newest ? (newest.name + ' · ' + fmtNum(newest.size_kb, 1) + ' KB') : 'chưa có bản sao lưu');
+    setText('statBackupsSub', newest ? (newest.name + ' | ' + fmtNum(newest.size_kb, 1) + ' KB') : 'chưa có bản sao lưu');
 
     var upChip = el('opsUptimeChip');
     if (upChip) upChip.textContent = 'Uptime: ' + (d.uptime_human || '--');
     var modeChip = el('opsModeChip');
     if (modeChip) {
-      modeChip.textContent = d.is_demo ? 'DEMO · ' + (d.demo_scenario || 'off') : 'LIVE';
+      modeChip.textContent = d.is_demo ? 'DEMO | ' + (d.demo_scenario || 'off') : 'LIVE';
       modeChip.className = chip(d.is_demo
         ? 'bg-amber-950/90 text-amber-300 border-amber-500/50'
         : 'bg-emerald-950/90 text-emerald-300 border-emerald-500/50');
     }
     var buildChip = el('opsBuildChip');
-    if (buildChip) buildChip.textContent = 'FW ' + (d.fw || '--') + ' · ops ' + (d.ops_version || '--');
+    if (buildChip) buildChip.textContent = 'FW ' + (d.fw || '--') + ' | ops ' + (d.ops_version || '--');
 
     setText('opsBackupInterval', String(d.backup_interval_h !== undefined ? d.backup_interval_h : '--'));
     setText('opsBackupKeep', String(d.backup_keep !== undefined ? d.backup_keep : '--'));
@@ -484,9 +485,87 @@
     }
   }
 
+  async function loadFirebaseCloudReadOnly() {
+    try {
+      var keys = ['esp32_s3', 'esp32_gcs', 'esp32_cam'];
+      var fetched = await Promise.all(keys.map(function (k) {
+        return fetch(FIREBASE_RTDB_BASE + '/' + k + '/data.json', { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .catch(function () { return null; });
+      }));
+      var nodeMap = { esp32_s3: fetched[0], esp32_gcs: fetched[1], esp32_cam: fetched[2] };
+      if (!nodeMap.esp32_s3 && !nodeMap.esp32_gcs && !nodeMap.esp32_cam) return;
+      var nowMs = Date.now();
+      var labels = { esp32_s3: 'Phao ESP32-S3', esp32_gcs: 'Trạm bờ ESP32 GCS', esp32_cam: 'ESP32-CAM' };
+      var anyOnline = false;
+      var tbody = el('opsNodeRows');
+      if (tbody) tbody.textContent = '';
+      keys.forEach(function (key) {
+        var d = (nodeMap[key] && typeof nodeMap[key] === 'object') ? nodeMap[key] : null;
+        var tsMs = d ? Number(d.server_ts) : 0;
+        var hasTs = isFinite(tsMs) && tsMs > 1e12;
+        var ageS = hasTs ? Math.max(0, Math.round((nowMs - tsMs) / 1000)) : null;
+        var online = (ageS !== null && ageS <= 90);
+        if (online) anyOnline = true;
+        if (tbody) {
+          var tr = document.createElement('tr');
+          var td1 = document.createElement('td');
+          td1.className = 'py-2 pr-3 text-slate-200';
+          td1.textContent = labels[key];
+          var td2 = document.createElement('td');
+          td2.className = 'py-2 pr-3';
+          var span = document.createElement('span');
+          span.className = chip(online
+            ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500/50'
+            : (hasTs
+                ? 'bg-rose-950/90 text-rose-300 border-rose-500/50'
+                : 'bg-slate-800 text-slate-300 border-slate-700'));
+          span.textContent = online ? 'ONLINE' : (hasTs ? 'OFFLINE' : 'CHƯA CÓ DỮ LIỆU');
+          td2.appendChild(span);
+          var td3 = document.createElement('td');
+          td3.className = 'py-2 pr-3 text-slate-400 mono';
+          td3.textContent = ageS !== null ? fmtAgo(ageS) : 'chưa có dữ liệu';
+          tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+          tbody.appendChild(tr);
+        }
+      });
+
+      var s3d = nodeMap.esp32_s3 || {};
+      var gcsd = nodeMap.esp32_gcs || {};
+      var diag = (gcsd && gcsd.gcs_diag && typeof gcsd.gcs_diag === 'object') ? gcsd.gcs_diag : {};
+      var modeChip = el('opsModeChip');
+      if (modeChip) {
+        modeChip.textContent = 'FIREBASE CLOUD (CHỈ ĐỌC)';
+        modeChip.className = chip('bg-cyan-950/90 text-cyan-300 border-cyan-500/50');
+      }
+      var fwTxt = s3d.fw || gcsd.fw || '';
+      var buildChip = el('opsBuildChip');
+      if (buildChip && fwTxt) buildChip.textContent = 'FW ' + fwTxt;
+
+      setText('statUptime', 'Cloud RTDB');
+      setText('statUptimeSub', 'Nhập token để xem server');
+
+      var upChip = el('opsUptimeChip');
+      if (upChip) {
+        var staleTag = anyOnline ? '' : ' (cũ)';
+        var parts = [];
+        if (diag.dc_set && Number(diag.dc_http) >= 200 && Number(diag.dc_http) < 300) {
+          parts.push('Discord OK (' + (diag.dc_cnt || 0) + ')' + staleTag);
+        }
+        if (diag.gs_ok) {
+          parts.push('Sheets OK (' + (diag.gs_cnt || 0) + ')' + staleTag);
+        }
+        upChip.textContent = parts.length ? parts.join(' | ') : 'Firebase Cloud (chỉ đọc)';
+      }
+    } catch (e) { /* giu nguyen UI khi mat mang */ }
+  }
+
   // ---------------- actions ----------------
   async function refreshStatus() {
-    if (!state.token) return;
+    if (!state.token) {
+      await loadFirebaseCloudReadOnly();
+      return;
+    }
     try {
       renderStatus(await jget('/api/ops/status'));
     } catch (err) {
@@ -564,7 +643,7 @@
       if (!res.ok || !data.ok) throw new Error(data.err || ('HTTP ' + res.status));
       var msg = 'Đã phục hồi ' + (data.restored || []).length + ' tệp';
       if (data.db_restored) msg += ' + CSDL';
-      if (data.pre_restore_backup) msg += ' · bản lưu trước: ' + data.pre_restore_backup;
+      if (data.pre_restore_backup) msg += ' | bản lưu trước: ' + data.pre_restore_backup;
       toast(msg, true);
       picker.value = '';
       refreshAll();
@@ -668,7 +747,11 @@
     renderPlaceholderRows();
     startTimers();
     loadMetrics();
-    if (state.token) refreshAll();
+    if (state.token) {
+      refreshAll();
+    } else {
+      loadFirebaseCloudReadOnly();
+    }
   });
 })();
 </script>
